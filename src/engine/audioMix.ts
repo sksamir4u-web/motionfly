@@ -40,6 +40,55 @@ export function base64WavToBlob(base64: string): Blob {
   return new Blob([bytes], { type: 'audio/wav' });
 }
 
+/**
+ * Downsamples an already-decoded AudioBuffer into a compact 16 kHz mono 16-bit PCM WAV
+ * (~960 KB for 30s) strictly for speech recognition upload under Vercel's 4.5 MB payload limit.
+ * The original AudioBuffer remains untouched locally for final video export.
+ */
+export async function encodeAudioBufferToCompactWavBlob(
+  source: AudioBuffer,
+  targetSampleRate = 16000
+): Promise<Blob> {
+  const frameCount = Math.max(1, Math.ceil(source.duration * targetSampleRate));
+  const offline = new OfflineAudioContext(1, frameCount, targetSampleRate);
+  const src = offline.createBufferSource();
+  src.buffer = source;
+  src.connect(offline.destination);
+  src.start(0);
+  const rendered = await offline.startRendering();
+  const samples = rendered.getChannelData(0);
+
+  const dataSize = samples.length * 2;
+  const buf = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buf);
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, targetSampleRate, true);
+  view.setUint32(28, targetSampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  let offset = 44;
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, s < 0 ? Math.round(s * 32768) : Math.round(s * 32767), true);
+    offset += 2;
+  }
+
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
 interface AudioGraphHandle {
   stop: () => void;
   setMuted: (muted: boolean) => void;

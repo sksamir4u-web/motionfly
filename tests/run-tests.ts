@@ -16,9 +16,12 @@ import {
   classifyOpenAIError,
   generateScenePlanWithOpenAI,
   isOpenAIConfigured,
+  resetOpenAIConnectionCache,
   synthesizeSpeechWithOpenAI,
   transcribeAudioWithOpenAI,
+  verifyOpenAIConnection,
 } from '../server/adapters/openai.ts';
+import { createApiApp } from '../server/app.ts';
 
 function makeWav(durationSec: number, amplitude = 0.25, sampleRate = 16000): Buffer {
   const numSamples = Math.round(durationSec * sampleRate);
@@ -295,8 +298,58 @@ async function runTests() {
       assert.equal(planRes.reason, 'openai_not_configured');
       assert.equal(planRes.plan.plannerSource, 'deterministic');
       assert.equal(validateScenePlan(planRes.plan, 7800).ok, true);
+
+      resetOpenAIConnectionCache();
+      const connRes = await verifyOpenAIConnection({ forceRefresh: true });
+      assert.equal(connRes.configured, false);
+      assert.equal(connRes.connected, false);
+      assert.equal(connRes.code, 'OPENAI_DISCONNECTED');
     } finally {
       if (prevKey !== undefined) process.env.OPENAI_API_KEY = prevKey;
+    }
+  });
+
+  await test('Express API app exposes Vercel routes and protects /api/diagnostics/openai', async () => {
+    const app = createApiApp();
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // Missing header -> 403
+      const noHeader = await fetch(`${base}/api/diagnostics/openai`, { method: 'POST' });
+      assert.equal(noHeader.status, 403);
+
+      // Cross-origin with header -> 403
+      const crossOrigin = await fetch(`${base}/api/diagnostics/openai`, {
+        method: 'POST',
+        headers: {
+          'X-MotionFly-Diagnostic': '1',
+          Origin: 'https://evil.example.com',
+        },
+      });
+      assert.equal(crossOrigin.status, 403);
+
+      // Unknown /api/* -> JSON 404
+      const unknown = await fetch(`${base}/api/does-not-exist`);
+      assert.equal(unknown.status, 404);
+      const unknownJson = (await unknown.json()) as { code?: string };
+      assert.equal(unknownJson.code, 'API_NOT_FOUND');
+
+      // /api/plan works with deterministic fallback
+      const planRes = await fetch(`${base}/api/plan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transcript: EXAMPLE_SCRIPT, durationMs: 7800, style: 'auto' }),
+      });
+      assert.equal(planRes.status, 200);
+      const planJson = (await planRes.json()) as { jobId?: string; plan?: { scenes?: unknown[] } };
+      assert.ok(planJson.jobId);
+      assert.ok(Array.isArray(planJson.plan?.scenes) && planJson.plan!.scenes!.length >= 1);
+    } finally {
+      server.close();
     }
   });
 

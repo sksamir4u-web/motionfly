@@ -1,10 +1,13 @@
 // server.ts
 import "dotenv/config";
-import express from "express";
-import multer from "multer";
+import express2 from "express";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
+
+// server/app.ts
+import express from "express";
+import multer from "multer";
 import { z as z2 } from "zod";
 
 // src/shared/sceneSchema.ts
@@ -888,6 +891,88 @@ function isOpenAIConfigured() {
 function getApiKey() {
   return isOpenAIConfigured() ? process.env.OPENAI_API_KEY.trim() : null;
 }
+async function fetchWithTimeout(url, init, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+var CONNECTION_CACHE_OK_MS = 6e4;
+var CONNECTION_CACHE_ERR_MS = 15e3;
+var connectionCache = null;
+async function verifyOpenAIConnection(options) {
+  const apiKey = getApiKey();
+  const checkedAt = (/* @__PURE__ */ new Date()).toISOString();
+  if (!apiKey) {
+    connectionCache = null;
+    return {
+      configured: false,
+      connected: false,
+      code: "OPENAI_DISCONNECTED",
+      httpStatus: 503,
+      message: "OPENAI_API_KEY is not configured on the server.",
+      fix: "Add an active OPENAI_API_KEY in your server or Vercel Environment Variables.",
+      checkedAt
+    };
+  }
+  let sum = 0;
+  for (let i = 0; i < apiKey.length; i++) sum = sum * 31 + apiKey.charCodeAt(i) >>> 0;
+  const keyFingerprint = `${apiKey.length}:${sum.toString(16)}`;
+  if (!options?.forceRefresh && connectionCache && connectionCache.keyFingerprint === keyFingerprint && Date.now() < connectionCache.expiresAt) {
+    return connectionCache.result;
+  }
+  try {
+    const res = await fetchWithTimeout(
+      `${OPENAI_BASE_URL}/models`,
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${apiKey}` }
+      },
+      6e3
+    );
+    if (res.ok) {
+      const result2 = {
+        configured: true,
+        connected: true,
+        code: "OK",
+        httpStatus: 200,
+        message: "OpenAI API authentication verified.",
+        checkedAt
+      };
+      connectionCache = { expiresAt: Date.now() + CONNECTION_CACHE_OK_MS, keyFingerprint, result: result2 };
+      return result2;
+    }
+    const classified = await classifyOpenAIError(res, "connection check");
+    const result = {
+      configured: true,
+      connected: false,
+      code: classified.code,
+      httpStatus: classified.httpStatus,
+      message: classified.message,
+      fix: classified.fix,
+      checkedAt
+    };
+    const ttl = classified.code === "OPENAI_RATE_LIMIT" || classified.code === "OPENAI_SERVER_ERROR" ? CONNECTION_CACHE_ERR_MS : CONNECTION_CACHE_OK_MS;
+    connectionCache = { expiresAt: Date.now() + ttl, keyFingerprint, result };
+    return result;
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === "AbortError";
+    const result = {
+      configured: true,
+      connected: false,
+      code: "OPENAI_UNREACHABLE",
+      httpStatus: 502,
+      message: isTimeout ? "Timed out while verifying OPENAI_API_KEY with OpenAI." : "Could not reach api.openai.com from the server.",
+      fix: "Check outbound network access and retry.",
+      checkedAt
+    };
+    connectionCache = { expiresAt: Date.now() + CONNECTION_CACHE_ERR_MS, keyFingerprint, result };
+    return result;
+  }
+}
 var SCENE_PLAN_STRICT_SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -1039,7 +1124,7 @@ async function generateScenePlanWithOpenAI(transcript, audioDurationMs, stylePre
   try {
     const resolvedLang = detectLanguage(transcript);
     const resolvedStyle = resolveAutoStyle(transcript, stylePref);
-    const res = await fetch(`${OPENAI_BASE_URL}/chat/completions`, {
+    const res = await fetchWithTimeout(`${OPENAI_BASE_URL}/chat/completions`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -1073,7 +1158,7 @@ async function generateScenePlanWithOpenAI(transcript, audioDurationMs, stylePre
           }
         }
       })
-    });
+    }, 25e3);
     if (!res.ok) {
       const classified = await classifyOpenAIError(res, "scene planning");
       return { plan: fallback, usedFallback: true, reason: classified.code };
@@ -1133,11 +1218,15 @@ async function callTranscriptionModel(apiKey, buffer, filename, mimeType, model,
   } else {
     form.append("response_format", "json");
   }
-  return fetch(`${OPENAI_BASE_URL}/audio/transcriptions`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}` },
-    body: form
-  });
+  return fetchWithTimeout(
+    `${OPENAI_BASE_URL}/audio/transcriptions`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form
+    },
+    4e4
+  );
 }
 async function transcribeAudioWithOpenAI(buffer, mimeType, extension = "mp3") {
   const apiKey = getApiKey();
@@ -1222,20 +1311,24 @@ async function synthesizeSpeechWithOpenAI(script, voice = "coral", languageHint 
   }
   try {
     const langInstruction = languageHint === "hi" ? "Speak natural, warm Hindi with crisp Devanagari pronunciation and engaging short-form pacing." : languageHint === "hinglish" ? "Speak natural Indian Hinglish smoothly, pronouncing Hindi and English words like an authentic Indian creator." : "Speak crisp, warm, natural English suitable for a short vertical video.";
-    const res = await fetch(`${OPENAI_BASE_URL}/audio/speech`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json"
+    const res = await fetchWithTimeout(
+      `${OPENAI_BASE_URL}/audio/speech`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          model: TTS_MODEL,
+          voice,
+          input: script.slice(0, APP_CONFIG.maxScriptChars),
+          instructions: `${langInstruction} Keep energy lively yet composed, with clear pauses between sentences.`,
+          response_format: "wav"
+        })
       },
-      body: JSON.stringify({
-        model: TTS_MODEL,
-        voice,
-        input: script.slice(0, APP_CONFIG.maxScriptChars),
-        instructions: `${langInstruction} Keep energy lively yet composed, with clear pauses between sentences.`,
-        response_format: "wav"
-      })
-    });
+      25e3
+    );
     if (!res.ok) {
       const classified = await classifyOpenAIError(res, "voice narration");
       return {
@@ -1335,204 +1428,295 @@ var MotionFlyLocalStore = class {
 };
 var store = new MotionFlyLocalStore();
 
-// server.ts
-var __dirname = path.dirname(fileURLToPath(import.meta.url));
-var PORT = Number(process.env.PORT) || 3e3;
-var upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: APP_CONFIG.maxAudioBytes }
-});
-var app = express();
-app.set("trust proxy", 1);
-app.use(express.json({ limit: "2mb" }));
-app.get("/api/status", (_req, res) => {
-  res.json({
-    openaiConnected: isOpenAIConfigured()
+// server/app.ts
+var IS_VERCEL = Boolean(process.env.VERCEL);
+var MAX_SERVER_UPLOAD_BYTES = IS_VERCEL ? Math.floor(4.2 * 1024 * 1024) : APP_CONFIG.maxAudioBytes;
+var MAX_VERCEL_RESPONSE_BYTES = Math.floor(4.2 * 1024 * 1024);
+var diagHitsByIp = /* @__PURE__ */ new Map();
+var DIAG_WINDOW_MS = 6e4;
+var DIAG_MAX_PER_WINDOW = 5;
+function getClientIp(req) {
+  const fwd = req.headers["x-forwarded-for"];
+  if (typeof fwd === "string" && fwd.trim()) {
+    return fwd.split(",")[0].trim();
+  }
+  return req.socket.remoteAddress || "unknown";
+}
+function isSameOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) {
+    const fetchSite = req.headers["sec-fetch-site"];
+    return !fetchSite || fetchSite === "same-origin" || fetchSite === "none";
+  }
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const rawHost = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim().toLowerCase();
+    return Boolean(rawHost && originHost === rawHost);
+  } catch {
+    return false;
+  }
+}
+function createApiApp() {
+  const app2 = express();
+  app2.set("trust proxy", 1);
+  app2.use(express.json({ limit: IS_VERCEL ? "4mb" : "2mb" }));
+  const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: MAX_SERVER_UPLOAD_BYTES }
   });
-});
-app.post(
-  "/api/audio/process",
-  (req, res, next) => {
-    upload.single("audio")(req, res, (err) => {
-      if (err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE") {
-        res.status(413).json({
+  app2.get("/api/status", async (_req, res) => {
+    const result = await verifyOpenAIConnection();
+    res.setHeader("Cache-Control", "no-store");
+    res.status(200).json({
+      configured: result.configured,
+      connected: result.connected,
+      openaiConfigured: result.configured,
+      openaiConnected: result.connected,
+      status: result.connected ? "connected" : result.configured ? "error" : "not_configured",
+      code: result.code,
+      message: result.message,
+      fix: result.fix,
+      checkedAt: result.checkedAt
+    });
+  });
+  app2.post("/api/diagnostics/openai", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    if (req.headers["x-motionfly-diagnostic"] !== "1" || !isSameOrigin(req)) {
+      res.status(403).json({
+        ok: false,
+        code: "FORBIDDEN_DIAGNOSTIC",
+        message: "Diagnostic check requires a same-origin request with the X-MotionFly-Diagnostic header."
+      });
+      return;
+    }
+    const ip = getClientIp(req);
+    const now = Date.now();
+    const recent = (diagHitsByIp.get(ip) || []).filter((ts) => now - ts < DIAG_WINDOW_MS);
+    if (recent.length >= DIAG_MAX_PER_WINDOW) {
+      res.setHeader("Retry-After", "60");
+      res.status(429).json({
+        ok: false,
+        code: "DIAGNOSTIC_RATE_LIMIT",
+        message: "Too many diagnostic checks. Wait a minute before retrying."
+      });
+      return;
+    }
+    recent.push(now);
+    diagHitsByIp.set(ip, recent);
+    const result = await verifyOpenAIConnection({ forceRefresh: true });
+    res.status(result.httpStatus).json({
+      ok: result.connected,
+      configured: result.configured,
+      connected: result.connected,
+      code: result.code,
+      message: result.message,
+      fix: result.fix,
+      checkedAt: result.checkedAt
+    });
+  });
+  app2.post(
+    "/api/audio/process",
+    (req, res, next) => {
+      upload.single("audio")(req, res, (err) => {
+        if (err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE") {
+          res.status(413).json({
+            ok: false,
+            code: "FILE_TOO_LARGE",
+            message: IS_VERCEL ? "Uploaded audio exceeds Vercel\u2019s 4.2 MB serverless upload limit." : "Audio file is larger than 20 MB.",
+            fix: IS_VERCEL ? "Upload as MP3/M4A or let the browser compress the clip before retrying." : "Trim to 30 seconds or save as a smaller MP3 or M4A file."
+          });
+          return;
+        }
+        if (err) {
+          res.status(400).json({ ok: false, message: "Could not read uploaded audio payload." });
+          return;
+        }
+        next();
+      });
+    },
+    async (req, res) => {
+      const file = req.file;
+      if (!file) {
+        res.status(400).json({
           ok: false,
-          code: "FILE_TOO_LARGE",
-          message: "Audio file is larger than 20 MB.",
-          fix: "Trim to 30 seconds or save as a smaller MP3 or M4A file."
+          code: "INVALID_TYPE",
+          message: "Please attach an MP3, WAV, or M4A recording."
         });
         return;
       }
-      if (err) {
-        res.status(400).json({ ok: false, message: "Could not read uploaded file." });
+      const rawDur = req.body?.clientDurationMs;
+      const rawRms = req.body?.clientRms;
+      const clientDurationMs = rawDur !== void 0 && rawDur !== "" ? Number(rawDur) : void 0;
+      const clientRms = rawRms !== void 0 && rawRms !== "" ? Number(rawRms) : void 0;
+      const validation = validateAudioUpload(file.buffer, clientDurationMs, clientRms);
+      if (!validation.ok) {
+        res.status(400).json(validation);
         return;
       }
-      next();
-    });
-  },
-  async (req, res) => {
-    const file = req.file;
-    if (!file) {
-      res.status(400).json({
-        ok: false,
-        code: "INVALID_TYPE",
-        message: "Please attach an MP3, WAV, or M4A recording."
+      const transcription = await transcribeAudioWithOpenAI(
+        file.buffer,
+        validation.mimeType,
+        validation.extension
+      );
+      if (!transcription.ok) {
+        const status = transcription.httpStatus || (transcription.disconnected ? 503 : 502);
+        res.status(status).json({
+          ok: false,
+          durationMs: validation.durationMs,
+          mimeType: validation.mimeType,
+          code: transcription.errorCode || (transcription.disconnected ? "OPENAI_DISCONNECTED" : "TRANSCRIPTION_FAILED"),
+          message: transcription.error || "Could not transcribe audio automatically.",
+          fix: transcription.fix
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        durationMs: validation.durationMs ?? transcription.durationMs,
+        mimeType: validation.mimeType,
+        transcript: transcription.transcript,
+        language: transcription.language,
+        words: transcription.words,
+        timingSource: transcription.timingSource || "estimated"
+      });
+    }
+  );
+  app2.post("/api/plan", async (req, res) => {
+    const parsed = z2.object({
+      transcript: z2.string().trim().min(1).max(APP_CONFIG.maxScriptChars),
+      durationMs: z2.number().finite().min(1e3).max(6e4).optional(),
+      style: StylePresetSchema.default("auto"),
+      timingSource: z2.enum(["word", "phrase", "estimated"]).default("estimated"),
+      words: z2.array(
+        z2.object({
+          word: z2.string().min(1).max(48),
+          startMs: z2.number().int().min(0).max(APP_CONFIG.maxDurationMs + 500),
+          endMs: z2.number().int().min(1).max(APP_CONFIG.maxDurationMs + 500)
+        })
+      ).max(200).optional()
+    }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Please enter a valid script (up to 1,200 characters)." });
+      return;
+    }
+    const estDurationMs = parsed.data.durationMs ?? estimateSpeakingDurationMs(parsed.data.transcript);
+    if (estDurationMs > APP_CONFIG.maxDurationMs + 500) {
+      res.status(422).json({
+        code: "SCRIPT_TOO_LONG",
+        estimatedDurationMs: estDurationMs,
+        message: `This script is about ${(estDurationMs / 1e3).toFixed(1)} seconds long (max 30 seconds).`,
+        suggestedDraft: buildShorterDraft(parsed.data.transcript)
       });
       return;
     }
-    const clientDurationMs = req.body?.clientDurationMs ? Number(req.body.clientDurationMs) : void 0;
-    const clientRms = req.body?.clientRms !== void 0 ? Number(req.body.clientRms) : void 0;
-    const validation = validateAudioUpload(file.buffer, clientDurationMs, clientRms);
-    if (!validation.ok) {
-      res.status(400).json(validation);
+    const result = await generateScenePlanWithOpenAI(
+      parsed.data.transcript,
+      estDurationMs,
+      parsed.data.style,
+      parsed.data.timingSource,
+      parsed.data.words
+    );
+    const title = parsed.data.transcript.split(/[.!?।\n]/)[0].trim().slice(0, 48) || "MotionFly video";
+    const { job } = store.createJob({
+      idempotencyKey: `plan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      title,
+      inputType: parsed.data.words ? "audio" : "script",
+      durationMs: result.plan.durationMs,
+      style: parsed.data.style,
+      musicEnabled: true,
+      plan: result.plan
+    });
+    res.json({
+      jobId: job.id,
+      plan: result.plan,
+      usedFallback: result.usedFallback,
+      reason: result.reason
+    });
+  });
+  app2.post("/api/tts", async (req, res) => {
+    const parsed = z2.object({
+      script: z2.string().trim().min(1).max(APP_CONFIG.maxScriptChars),
+      voice: VoiceIdSchema.default("coral")
+    }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid script or voice selection." });
       return;
     }
-    const transcription = await transcribeAudioWithOpenAI(
-      file.buffer,
-      validation.mimeType,
-      validation.extension
-    );
-    if (!transcription.ok) {
-      const status = transcription.httpStatus || (transcription.disconnected ? 503 : 502);
+    const language = detectLanguage(parsed.data.script);
+    const tts = await synthesizeSpeechWithOpenAI(parsed.data.script, parsed.data.voice, language);
+    if (!tts.ok) {
+      const status = tts.httpStatus || (tts.disconnected ? 503 : 502);
       res.status(status).json({
         ok: false,
-        durationMs: validation.durationMs,
-        mimeType: validation.mimeType,
-        code: transcription.errorCode || (transcription.disconnected ? "OPENAI_DISCONNECTED" : "TRANSCRIPTION_FAILED"),
-        message: transcription.error || "Could not transcribe audio automatically.",
-        fix: transcription.fix
+        disconnected: tts.disconnected,
+        code: tts.errorCode || (tts.disconnected ? "OPENAI_DISCONNECTED" : "TTS_FAILED"),
+        message: tts.error,
+        error: tts.error,
+        fix: tts.fix
       });
       return;
     }
-    res.json({
-      ok: true,
-      durationMs: validation.durationMs ?? transcription.durationMs,
-      mimeType: validation.mimeType,
-      transcript: transcription.transcript,
-      language: transcription.language,
-      words: transcription.words,
-      timingSource: transcription.timingSource || "estimated"
-    });
-  }
-);
-app.post("/api/plan", async (req, res) => {
-  const parsed = z2.object({
-    transcript: z2.string().trim().min(1).max(APP_CONFIG.maxScriptChars),
-    durationMs: z2.number().finite().min(1e3).max(6e4).optional(),
-    style: StylePresetSchema.default("auto"),
-    timingSource: z2.enum(["word", "phrase", "estimated"]).default("estimated"),
-    words: z2.array(
-      z2.object({
-        word: z2.string().min(1).max(48),
-        startMs: z2.number().int().min(0).max(APP_CONFIG.maxDurationMs),
-        endMs: z2.number().int().min(1).max(APP_CONFIG.maxDurationMs + 500)
-      })
-    ).max(200).optional()
-  }).safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: "Please enter a valid script (up to 1,200 characters)." });
-    return;
-  }
-  const estDurationMs = parsed.data.durationMs ?? estimateSpeakingDurationMs(parsed.data.transcript);
-  if (estDurationMs > APP_CONFIG.maxDurationMs + 500) {
-    res.status(422).json({
-      code: "SCRIPT_TOO_LONG",
-      estimatedDurationMs: estDurationMs,
-      message: `This script is about ${(estDurationMs / 1e3).toFixed(1)} seconds long (max 30 seconds).`,
-      suggestedDraft: buildShorterDraft(parsed.data.transcript)
-    });
-    return;
-  }
-  const result = await generateScenePlanWithOpenAI(
-    parsed.data.transcript,
-    estDurationMs,
-    parsed.data.style,
-    parsed.data.timingSource,
-    parsed.data.words
-  );
-  const title = parsed.data.transcript.split(/[.!?।\n]/)[0].trim().slice(0, 48) || "MotionFly video";
-  const { job } = store.createJob({
-    idempotencyKey: `plan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-    title,
-    inputType: parsed.data.words ? "audio" : "script",
-    durationMs: result.plan.durationMs,
-    style: parsed.data.style,
-    musicEnabled: true,
-    plan: result.plan
+    if (tts.durationMs && tts.durationMs > APP_CONFIG.maxDurationMs + 500) {
+      res.status(422).json({
+        ok: false,
+        code: "NARRATION_TOO_LONG",
+        durationMs: tts.durationMs,
+        message: `Generated narration is ${(tts.durationMs / 1e3).toFixed(1)} seconds (max 30 seconds).`,
+        suggestedDraft: buildShorterDraft(parsed.data.script)
+      });
+      return;
+    }
+    if (IS_VERCEL && tts.wavBase64 && tts.wavBase64.length > MAX_VERCEL_RESPONSE_BYTES) {
+      res.status(413).json({
+        ok: false,
+        code: "NARRATION_PAYLOAD_TOO_LARGE",
+        message: "Generated audio exceeded Vercel\u2019s serverless response size limit.",
+        fix: "Shorten the script slightly and try again."
+      });
+      return;
+    }
+    res.json(tts);
   });
-  res.json({
-    jobId: job.id,
-    plan: result.plan,
-    usedFallback: result.usedFallback
+  app2.post("/api/jobs/:jobId/complete", (req, res) => {
+    const durationMs = Number(req.body?.durationMs) || 5e3;
+    const updated = store.markReady(req.params.jobId, durationMs);
+    if (!updated) {
+      res.status(404).json({ error: "Job not found." });
+      return;
+    }
+    res.json({ ok: true, job: updated });
   });
-});
-app.post("/api/tts", async (req, res) => {
-  const parsed = z2.object({
-    script: z2.string().trim().min(1).max(APP_CONFIG.maxScriptChars),
-    voice: VoiceIdSchema.default("coral")
-  }).safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: "Invalid script or voice selection." });
-    return;
-  }
-  const language = detectLanguage(parsed.data.script);
-  const tts = await synthesizeSpeechWithOpenAI(parsed.data.script, parsed.data.voice, language);
-  if (!tts.ok) {
-    const status = tts.httpStatus || (tts.disconnected ? 503 : 502);
-    res.status(status).json({
+  app2.use("/api", (_req, res) => {
+    res.status(404).json({
       ok: false,
-      disconnected: tts.disconnected,
-      code: tts.errorCode || (tts.disconnected ? "OPENAI_DISCONNECTED" : "TTS_FAILED"),
-      message: tts.error,
-      error: tts.error,
-      fix: tts.fix
+      code: "API_NOT_FOUND",
+      message: "API endpoint not found on this server.",
+      fix: "Verify the backend server is running the latest version of MotionFly AI."
     });
-    return;
-  }
-  if (tts.durationMs && tts.durationMs > APP_CONFIG.maxDurationMs + 500) {
-    res.status(422).json({
-      ok: false,
-      code: "NARRATION_TOO_LONG",
-      durationMs: tts.durationMs,
-      message: `Generated narration is ${(tts.durationMs / 1e3).toFixed(1)} seconds (max 30 seconds).`,
-      suggestedDraft: buildShorterDraft(parsed.data.script)
-    });
-    return;
-  }
-  res.json(tts);
-});
-app.post("/api/jobs/:jobId/complete", (req, res) => {
-  const durationMs = Number(req.body?.durationMs) || 5e3;
-  const updated = store.markReady(req.params.jobId, durationMs);
-  if (!updated) {
-    res.status(404).json({ error: "Job not found." });
-    return;
-  }
-  res.json({ ok: true, job: updated });
-});
-app.use("/api", (_req, res) => {
-  res.status(404).json({
-    ok: false,
-    code: "API_NOT_FOUND",
-    message: "API endpoint not found on this server.",
-    fix: "Verify the backend server is running the latest version of MotionFly AI."
   });
-});
+  return app2;
+}
+var app = createApiApp();
+var app_default = app;
+
+// server.ts
+var __dirname = path.dirname(fileURLToPath(import.meta.url));
+var PORT = Number(process.env.PORT) || 3e3;
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },
       appType: "spa"
     });
-    app.use(vite.middlewares);
+    app_default.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, "dist");
-    app.use(express.static(distPath));
-    app.get("*", (_req, res) => {
+    app_default.use(express2.static(distPath));
+    app_default.get("*", (_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });
   }
-  app.listen(PORT, "0.0.0.0", () => {
+  app_default.listen(PORT, "0.0.0.0", () => {
     console.log(`MotionFly AI running at http://localhost:${PORT}`);
   });
 }

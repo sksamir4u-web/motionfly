@@ -152,6 +152,126 @@ function getApiKey(): string | null {
   return isOpenAIConfigured() ? process.env.OPENAI_API_KEY!.trim() : null;
 }
 
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface OpenAIConnectionStatus {
+  configured: boolean;
+  connected: boolean;
+  code: OpenAIErrorCode | 'OK';
+  httpStatus: number;
+  message: string;
+  fix?: string;
+  checkedAt: string;
+}
+
+const CONNECTION_CACHE_OK_MS = 60_000;
+const CONNECTION_CACHE_ERR_MS = 15_000;
+let connectionCache: { expiresAt: number; keyFingerprint: string; result: OpenAIConnectionStatus } | null = null;
+
+export function resetOpenAIConnectionCache(): void {
+  connectionCache = null;
+}
+
+/**
+ * Verifies actual OpenAI API authentication using a lightweight, non-generative
+ * GET /v1/models request (zero token generation cost). Never treats the mere
+ * presence of OPENAI_API_KEY as connected.
+ */
+export async function verifyOpenAIConnection(options?: { forceRefresh?: boolean }): Promise<OpenAIConnectionStatus> {
+  const apiKey = getApiKey();
+  const checkedAt = new Date().toISOString();
+
+  if (!apiKey) {
+    connectionCache = null;
+    return {
+      configured: false,
+      connected: false,
+      code: 'OPENAI_DISCONNECTED',
+      httpStatus: 503,
+      message: 'OPENAI_API_KEY is not configured on the server.',
+      fix: 'Add an active OPENAI_API_KEY in your server or Vercel Environment Variables.',
+      checkedAt,
+    };
+  }
+
+  // Non-reversible fingerprint length + char-sum in memory only to invalidate cache if env changes
+  let sum = 0;
+  for (let i = 0; i < apiKey.length; i++) sum = (sum * 31 + apiKey.charCodeAt(i)) >>> 0;
+  const keyFingerprint = `${apiKey.length}:${sum.toString(16)}`;
+
+  if (
+    !options?.forceRefresh &&
+    connectionCache &&
+    connectionCache.keyFingerprint === keyFingerprint &&
+    Date.now() < connectionCache.expiresAt
+  ) {
+    return connectionCache.result;
+  }
+
+  try {
+    const res = await fetchWithTimeout(
+      `${OPENAI_BASE_URL}/models`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${apiKey}` },
+      },
+      6_000
+    );
+
+    if (res.ok) {
+      const result: OpenAIConnectionStatus = {
+        configured: true,
+        connected: true,
+        code: 'OK',
+        httpStatus: 200,
+        message: 'OpenAI API authentication verified.',
+        checkedAt,
+      };
+      connectionCache = { expiresAt: Date.now() + CONNECTION_CACHE_OK_MS, keyFingerprint, result };
+      return result;
+    }
+
+    const classified = await classifyOpenAIError(res, 'connection check');
+    const result: OpenAIConnectionStatus = {
+      configured: true,
+      connected: false,
+      code: classified.code,
+      httpStatus: classified.httpStatus,
+      message: classified.message,
+      fix: classified.fix,
+      checkedAt,
+    };
+    const ttl = classified.code === 'OPENAI_RATE_LIMIT' || classified.code === 'OPENAI_SERVER_ERROR'
+      ? CONNECTION_CACHE_ERR_MS
+      : CONNECTION_CACHE_OK_MS;
+    connectionCache = { expiresAt: Date.now() + ttl, keyFingerprint, result };
+    return result;
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
+    const result: OpenAIConnectionStatus = {
+      configured: true,
+      connected: false,
+      code: 'OPENAI_UNREACHABLE',
+      httpStatus: 502,
+      message: isTimeout
+        ? 'Timed out while verifying OPENAI_API_KEY with OpenAI.'
+        : 'Could not reach api.openai.com from the server.',
+      fix: 'Check outbound network access and retry.',
+      checkedAt,
+    };
+    connectionCache = { expiresAt: Date.now() + CONNECTION_CACHE_ERR_MS, keyFingerprint, result };
+    return result;
+  }
+}
+
 const SCENE_PLAN_STRICT_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -323,7 +443,7 @@ export async function generateScenePlanWithOpenAI(
     const resolvedLang = detectLanguage(transcript);
     const resolvedStyle = resolveAutoStyle(transcript, stylePref);
 
-    const res = await fetch(`${OPENAI_BASE_URL}/chat/completions`, {
+    const res = await fetchWithTimeout(`${OPENAI_BASE_URL}/chat/completions`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -363,7 +483,7 @@ export async function generateScenePlanWithOpenAI(
           },
         },
       }),
-    });
+    }, 25_000);
 
     if (!res.ok) {
       const classified = await classifyOpenAIError(res, 'scene planning');
@@ -458,11 +578,15 @@ async function callTranscriptionModel(
     form.append('response_format', 'json');
   }
 
-  return fetch(`${OPENAI_BASE_URL}/audio/transcriptions`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${apiKey}` },
-    body: form,
-  });
+  return fetchWithTimeout(
+    `${OPENAI_BASE_URL}/audio/transcriptions`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+    },
+    40_000
+  );
 }
 
 /**
@@ -607,20 +731,24 @@ export async function synthesizeSpeechWithOpenAI(
         ? 'Speak natural Indian Hinglish smoothly, pronouncing Hindi and English words like an authentic Indian creator.'
         : 'Speak crisp, warm, natural English suitable for a short vertical video.';
 
-    const res = await fetch(`${OPENAI_BASE_URL}/audio/speech`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
+    const res = await fetchWithTimeout(
+      `${OPENAI_BASE_URL}/audio/speech`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: TTS_MODEL,
+          voice,
+          input: script.slice(0, APP_CONFIG.maxScriptChars),
+          instructions: `${langInstruction} Keep energy lively yet composed, with clear pauses between sentences.`,
+          response_format: 'wav',
+        }),
       },
-      body: JSON.stringify({
-        model: TTS_MODEL,
-        voice,
-        input: script.slice(0, APP_CONFIG.maxScriptChars),
-        instructions: `${langInstruction} Keep energy lively yet composed, with clear pauses between sentences.`,
-        response_format: 'wav',
-      }),
-    });
+      25_000
+    );
 
     if (!res.ok) {
       const classified = await classifyOpenAIError(res, 'voice narration');

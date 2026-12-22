@@ -25,7 +25,11 @@ import {
   buildShorterDraft,
   estimateSpeakingDurationMs,
 } from './shared/deterministicPlanner.ts';
-import { base64WavToBlob, decodeAndMeasureAudio } from './engine/audioMix.ts';
+import {
+  base64WavToBlob,
+  decodeAndMeasureAudio,
+  encodeAudioBufferToCompactWavBlob,
+} from './engine/audioMix.ts';
 import { detectExportCodec, exportVideoInBrowser } from './engine/browserExporter.ts';
 import { MotionMark } from './components/MotionMark.tsx';
 import { VideoPreview } from './components/VideoPreview.tsx';
@@ -233,9 +237,20 @@ export default function App() {
       setAudioBuffer(decoded.buffer);
       setAudioDurationMs(decoded.durationMs);
 
+      // Keep original high-quality buffer locally for video export.
+      // If file > 4 MB, downsample locally to compact 16 kHz mono WAV (~960 KB for 30s)
+      // so transcription uploads stay safely under Vercel's 4.5 MB serverless limit.
+      const VERCEL_SAFE_UPLOAD_BYTES = 4 * 1024 * 1024;
+      const uploadBlob: Blob =
+        file.size > VERCEL_SAFE_UPLOAD_BYTES
+          ? await encodeAudioBufferToCompactWavBlob(decoded.buffer, 16000)
+          : file;
+      const uploadFilename =
+        file.size > VERCEL_SAFE_UPLOAD_BYTES ? 'recording-16k.wav' : file.name;
+
       // Automatically transcribe with OpenAI speech recognition on the server
       const fd = new FormData();
-      fd.append('audio', file);
+      fd.append('audio', uploadBlob, uploadFilename);
       fd.append('clientDurationMs', String(decoded.durationMs));
       fd.append('clientRms', String(decoded.rms));
 
