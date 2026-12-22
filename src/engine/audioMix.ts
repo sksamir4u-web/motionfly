@@ -41,6 +41,49 @@ export function base64WavToBlob(base64: string): Blob {
 }
 
 /**
+ * Computes a normalized (0..1) smoothed per-frame vocal energy envelope from an AudioBuffer
+ * so motion graphics, glow bloom, micro-equalizers, and product cards breathe in sync with speech.
+ */
+export function computeVoiceEnvelope(buffer: AudioBuffer | null | undefined, fps = 30): Float32Array {
+  if (!buffer || buffer.length === 0 || buffer.duration <= 0) return new Float32Array(0);
+  const totalFrames = Math.max(1, Math.ceil(buffer.duration * fps));
+  const samplesPerFrame = Math.max(1, Math.floor(buffer.sampleRate / fps));
+  const ch0 = buffer.getChannelData(0);
+  const raw = new Float32Array(totalFrames);
+  let peak = 0.001;
+
+  for (let f = 0; f < totalFrames; f++) {
+    const start = f * samplesPerFrame;
+    const end = Math.min(ch0.length, start + samplesPerFrame);
+    let sumSq = 0;
+    const count = end - start;
+    if (count > 0) {
+      const stride = count > 256 ? 2 : 1;
+      let n = 0;
+      for (let i = start; i < end; i += stride) {
+        sumSq += ch0[i] * ch0[i];
+        n++;
+      }
+      const rms = Math.sqrt(sumSq / Math.max(1, n));
+      raw[f] = rms;
+      if (rms > peak) peak = rms;
+    }
+  }
+
+  // Smooth attack/release envelope so motion looks silky rather than jittery
+  const out = new Float32Array(totalFrames);
+  let prev = 0;
+  const invPeak = 1 / Math.max(0.08, peak * 0.88);
+  for (let f = 0; f < totalFrames; f++) {
+    const norm = Math.max(0, Math.min(1, raw[f] * invPeak));
+    const coeff = norm > prev ? 0.58 : 0.22; // snappy attack, silky release
+    prev = prev + (norm - prev) * coeff;
+    out[f] = prev;
+  }
+  return out;
+}
+
+/**
  * Smoothly time-scales an AudioBuffer via playbackRate when a narration slightly exceeds maxDurationMs
  * (e.g. 40.1s–45s edge cases) so the final Reel strictly stays <= 40s and matches the vocal length.
  */

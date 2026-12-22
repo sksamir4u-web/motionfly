@@ -377,6 +377,18 @@ export function createApiApp(): express.Express {
           )
           .max(200)
           .optional(),
+        videoSources: z
+          .object({
+            subtitleLanguage: z.enum(['auto', 'hi', 'hinglish', 'en']).optional(),
+            voiceGender: z.enum(['female', 'male']).optional(),
+            brandName: z.string().trim().max(40).optional(),
+            hasBrandLogo: z.boolean().optional(),
+            hasProductImage: z.boolean().optional(),
+            dominantBrandColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+            logoPreviewDataUrl: z.string().max(260_000).optional(),
+            productPreviewDataUrl: z.string().max(260_000).optional(),
+          })
+          .optional(),
       })
       .safeParse(req.body);
 
@@ -401,7 +413,8 @@ export function createApiApp(): express.Express {
       estDurationMs,
       parsed.data.style,
       parsed.data.timingSource,
-      parsed.data.words
+      parsed.data.words,
+      parsed.data.videoSources
     );
 
     const title = parsed.data.transcript.split(/[.!?।\n]/)[0].trim().slice(0, 48) || 'MotionFly AI video';
@@ -429,6 +442,8 @@ export function createApiApp(): express.Express {
       .object({
         script: z.string().trim().min(1).max(APP_CONFIG.maxScriptChars),
         voice: VoiceIdSchema.default('coral'),
+        voiceGender: z.enum(['female', 'male']).optional(),
+        subtitleLanguage: z.enum(['auto', 'hi', 'hinglish', 'en']).optional(),
         estimatedDurationMs: z.number().finite().positive().max(120_000).optional(),
         speed: z.number().finite().min(0.85).max(1.5).optional(),
       })
@@ -448,7 +463,8 @@ export function createApiApp(): express.Express {
       parsed.data.script,
       parsed.data.voice,
       language,
-      initialSpeed
+      initialSpeed,
+      parsed.data.voiceGender
     );
 
     if (!tts.ok) {
@@ -476,7 +492,8 @@ export function createApiApp(): express.Express {
           parsed.data.script,
           parsed.data.voice,
           language,
-          retrySpeed
+          retrySpeed,
+          parsed.data.voiceGender
         );
         if (retried.ok) {
           tts = retried;

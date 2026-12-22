@@ -105,12 +105,35 @@ export type SfxKind = z.infer<typeof SfxKindSchema>;
 export const VoiceIdSchema = z.enum(['coral', 'alloy', 'ash', 'nova', 'onyx', 'sage']);
 export type VoiceId = z.infer<typeof VoiceIdSchema>;
 
-export const VOICE_OPTIONS: Array<{ id: VoiceId; label: string; tone: string }> = [
-  { id: 'coral', label: 'Aarav / Warm', tone: 'Natural creator narrator' },
-  { id: 'nova', label: 'Ananya / Bright', tone: 'Upbeat & clear delivery' },
-  { id: 'onyx', label: 'Vikram / Deep', tone: 'Calm, confident tone' },
-  { id: 'alloy', label: 'Kabir / Balanced', tone: 'Crisp explainer voice' },
+export const VoiceGenderSchema = z.enum(['female', 'male']);
+export type VoiceGender = z.infer<typeof VoiceGenderSchema>;
+
+export const SubtitleLanguageSchema = z.enum(['auto', 'hi', 'hinglish', 'en']);
+export type SubtitleLanguage = z.infer<typeof SubtitleLanguageSchema>;
+
+export const VOICE_OPTIONS: Array<{ id: VoiceId; label: string; tone: string; gender: VoiceGender }> = [
+  { id: 'coral', label: 'Ananya / Warm', tone: 'Natural creator narrator', gender: 'female' },
+  { id: 'nova', label: 'Meera / Bright', tone: 'Upbeat & clear delivery', gender: 'female' },
+  { id: 'onyx', label: 'Vikram / Deep', tone: 'Calm, confident tone', gender: 'male' },
+  { id: 'alloy', label: 'Kabir / Balanced', tone: 'Crisp explainer voice', gender: 'male' },
 ];
+
+export const VOICE_GENDER_DEFAULT: Record<VoiceGender, VoiceId> = {
+  female: 'coral',
+  male: 'onyx',
+};
+
+export interface VideoSourcesConfig {
+  brandLogoUrl: string | null;
+  brandLogoRawUrl: string | null;
+  brandLogoBgRemoved: boolean;
+  autoRemoveLogoBg: boolean;
+  productImageUrl: string | null;
+  brandName: string;
+  dominantBrandColor: string | null;
+  voiceGender: VoiceGender;
+  subtitleLanguage: SubtitleLanguage;
+}
 
 export const WordTimestampSchema = z.object({
   word: z.string().min(1).max(48),
@@ -131,6 +154,9 @@ export const SceneItemSchema = z.object({
   kind: SceneKindSchema,
   headline: z.string().trim().min(1).max(72),
   sublabel: z.string().trim().max(72).optional(),
+  emphasisWord: z.string().trim().max(32).optional(),
+  showProduct: z.boolean().optional(),
+  showLogoHero: z.boolean().optional(),
   visual: VisualIdSchema.default('none'),
   object3d: Object3DIdSchema.default('none'),
   particles: ParticleStyleSchema.default('dust'),
@@ -167,6 +193,11 @@ export const ScenePlanSchema = z.object({
   durationMs: z.number().int().min(APP_CONFIG.minDurationMs).max(APP_CONFIG.maxDurationMs),
   style: ResolvedStyleSchema,
   language: LanguageTagSchema.default('auto'),
+  subtitleLanguage: SubtitleLanguageSchema.optional(),
+  voiceGender: VoiceGenderSchema.optional(),
+  brandName: z.string().trim().max(40).optional(),
+  showBrandLogo: z.boolean().optional(),
+  showProductImage: z.boolean().optional(),
   musicMood: z.enum(['warm', 'upbeat', 'focus']).default('warm'),
   palette: ColorPaletteSchema.optional(),
   typography: TypographyStyleSchema.default('bold_sans'),

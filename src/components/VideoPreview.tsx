@@ -1,15 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pause, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import type { ScenePlan } from '../shared/sceneSchema.ts';
 import { DEFAULT_PALETTES } from '../shared/deterministicPlanner.ts';
 import { renderFrame } from '../shared/sceneRenderer.ts';
 import { ThreeMotionLayer } from '../engine/threeBackdrop.ts';
-import { startProceduralAudioMix } from '../engine/audioMix.ts';
+import { computeVoiceEnvelope, startProceduralAudioMix } from '../engine/audioMix.ts';
+import { preloadImage } from '../lib/imageTools.ts';
 
 interface VideoPreviewProps {
   plan: ScenePlan;
   voiceBuffer?: AudioBuffer | null;
   musicEnabled: boolean;
+  logoUrl?: string | null;
+  productImageUrl?: string | null;
+  brandName?: string;
 }
 
 function formatTime(ms: number): string {
@@ -17,9 +21,18 @@ function formatTime(ms: number): string {
   return `${Math.floor(s)}.${Math.floor((s % 1) * 10)}s`;
 }
 
-export function VideoPreview({ plan, voiceBuffer, musicEnabled }: VideoPreviewProps) {
+export function VideoPreview({
+  plan,
+  voiceBuffer,
+  musicEnabled,
+  logoUrl,
+  productImageUrl,
+  brandName,
+}: VideoPreviewProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const threeRef = useRef<ThreeMotionLayer | null>(null);
+  const logoImgRef = useRef<HTMLImageElement | null>(null);
+  const productImgRef = useRef<HTMLImageElement | null>(null);
   const rafRef = useRef<number>(0);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioHandleRef = useRef<{ stop: () => void; setMuted: (m: boolean) => void } | null>(null);
@@ -29,6 +42,8 @@ export function VideoPreview({ plan, voiceBuffer, musicEnabled }: VideoPreviewPr
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentMs, setCurrentMs] = useState(0);
   const [muted, setMuted] = useState(false);
+
+  const voiceEnvelope = useMemo(() => computeVoiceEnvelope(voiceBuffer, 30), [voiceBuffer]);
 
   const width = 540;
   const height = 960;
@@ -53,11 +68,18 @@ export function VideoPreview({ plan, voiceBuffer, musicEnabled }: VideoPreviewPr
       timeMs,
     });
 
+    const envIdx = Math.min(voiceEnvelope.length - 1, Math.max(0, Math.floor((timeMs / 1000) * 30)));
+    const voiceEnergy = voiceEnvelope.length > 0 ? voiceEnvelope[envIdx] : 0.25 + 0.15 * Math.sin(timeMs * 0.008);
+
     renderFrame(ctx, plan, timeMs, {
       width,
       height,
       showCaptions: true,
       threeCanvas: drew3D ? threeRef.current?.canvas : null,
+      logoImage: logoImgRef.current,
+      productImage: productImgRef.current,
+      brandName,
+      voiceEnergy,
     });
   };
 
@@ -127,8 +149,14 @@ export function VideoPreview({ plan, voiceBuffer, musicEnabled }: VideoPreviewPr
     threeRef.current = new ThreeMotionLayer(width, height);
     let active = true;
     const init = async () => {
+      const [logoImg, productImg] = await Promise.all([
+        preloadImage(logoUrl),
+        preloadImage(productImageUrl),
+      ]);
       if (document.fonts && document.fonts.ready) await document.fonts.ready;
       if (!active) return;
+      logoImgRef.current = logoImg;
+      productImgRef.current = productImg;
       paint(0);
     };
     void init();
@@ -141,7 +169,7 @@ export function VideoPreview({ plan, voiceBuffer, musicEnabled }: VideoPreviewPr
       threeRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [plan, musicEnabled]);
+  }, [plan, musicEnabled, logoUrl, productImageUrl, voiceEnvelope]);
 
   useEffect(() => {
     audioHandleRef.current?.setMuted(muted);

@@ -2,7 +2,8 @@ import { APP_CONFIG, type ScenePlan } from '../shared/sceneSchema.ts';
 import { DEFAULT_PALETTES } from '../shared/deterministicPlanner.ts';
 import { renderFrame } from '../shared/sceneRenderer.ts';
 import { ThreeMotionLayer } from './threeBackdrop.ts';
-import { startProceduralAudioMix } from './audioMix.ts';
+import { computeVoiceEnvelope, startProceduralAudioMix } from './audioMix.ts';
+import { preloadImage } from '../lib/imageTools.ts';
 
 export interface SupportedCodecInfo {
   supported: boolean;
@@ -49,12 +50,15 @@ export interface BrowserExportResult {
 
 /**
  * Renders 1080x1920 30 FPS Instagram Reel output locally using:
- * Three.js 3D hero objects & particles + Canvas 2D typography/infographics + Web Audio mix.
+ * Three.js 3D hero objects & particles + Codex-tier Canvas 2D motion graphics + Brand Logo/Product + Voice-Reactive Audio Mix.
  */
 export async function exportVideoInBrowser(params: {
   plan: ScenePlan;
   voiceBuffer?: AudioBuffer | null;
   musicEnabled: boolean;
+  logoUrl?: string | null;
+  productImageUrl?: string | null;
+  brandName?: string;
   onProgress?: (fraction: number, stage: 'rendering' | 'checking_video') => void;
   signal?: AbortSignal;
 }): Promise<BrowserExportResult> {
@@ -66,6 +70,12 @@ export async function exportVideoInBrowser(params: {
   if (document.fonts && document.fonts.ready) {
     await document.fonts.ready;
   }
+
+  const [logoImage, productImage] = await Promise.all([
+    preloadImage(params.logoUrl),
+    preloadImage(params.productImageUrl),
+  ]);
+  const voiceEnvelope = computeVoiceEnvelope(params.voiceBuffer, APP_CONFIG.fps);
 
   const width = APP_CONFIG.defaultWidth;
   const height = APP_CONFIG.defaultHeight;
@@ -104,11 +114,18 @@ export async function exportVideoInBrowser(params: {
       timeMs,
     });
 
+    const envIdx = Math.min(voiceEnvelope.length - 1, Math.max(0, Math.floor((timeMs / 1000) * APP_CONFIG.fps)));
+    const voiceEnergy = voiceEnvelope.length > 0 ? voiceEnvelope[envIdx] : 0.25 + 0.15 * Math.sin(timeMs * 0.008);
+
     renderFrame(ctx, params.plan, timeMs, {
       width,
       height,
       showCaptions: true,
       threeCanvas: drew3D ? threeLayer.canvas : null,
+      logoImage,
+      productImage,
+      brandName: params.brandName,
+      voiceEnergy,
     });
   };
 

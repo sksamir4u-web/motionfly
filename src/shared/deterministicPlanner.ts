@@ -220,6 +220,14 @@ function estimateWordsFromCaptions(captions: CaptionCue[]): WordTimestamp[] {
   return words;
 }
 
+export interface DeterministicSourceHints {
+  hasBrandLogo?: boolean;
+  hasProductImage?: boolean;
+  brandName?: string;
+  subtitleLanguage?: 'auto' | 'hi' | 'hinglish' | 'en';
+  voiceGender?: 'female' | 'male';
+}
+
 /**
  * Deterministic motion-designed scene planner with 3D objects, particles, camera moves, and SFX.
  * Used as fallback when OPENAI_API_KEY is unset or unavailable.
@@ -229,7 +237,8 @@ export function buildDeterministicPlan(
   audioDurationMs: number,
   stylePreference: StylePreset = 'auto',
   timingSource: TimingSource = 'estimated',
-  wordTimestamps?: WordTimestamp[]
+  wordTimestamps?: WordTimestamp[],
+  sourceHints?: DeterministicSourceHints
 ): ScenePlan {
   const cleaned = transcript.replace(/\s+/g, ' ').trim();
   const durationMs = Math.min(
@@ -248,6 +257,27 @@ export function buildDeterministicPlan(
       : buildCaptionsFromTranscript(cleaned, durationMs);
   const words = wordTimestamps && wordTimestamps.length > 0 ? wordTimestamps : estimateWordsFromCaptions(captions);
 
+  const pickEmphasisWord = (headline: string): string | undefined => {
+    const tokens = splitWords(headline).map((w) => w.replace(/[.,!?।:;()]/g, '')).filter((w) => w.length >= 2);
+    if (!tokens.length) return undefined;
+    const numeric = tokens.find((t) => /\d/.test(t));
+    if (numeric) return numeric.slice(0, 28);
+    return tokens.reduce((a, b) => (b.length > a.length ? b : a)).slice(0, 28);
+  };
+
+  const applySourceFlags = (list: SceneItem[]): SceneItem[] =>
+    list.map((sc, idx) => ({
+      ...sc,
+      emphasisWord: sc.emphasisWord || pickEmphasisWord(sc.headline),
+      showLogoHero: Boolean(
+        sourceHints?.hasBrandLogo && (idx === list.length - 1 || (idx === 0 && !sourceHints?.hasProductImage))
+      ),
+      showProduct: Boolean(
+        sourceHints?.hasProductImage &&
+          (idx === 0 || idx === Math.floor(list.length / 2) || (list.length >= 4 && idx === list.length - 2))
+      ),
+    }));
+
   const lower = cleaned.toLowerCase();
   const has10 = /\b10\b/.test(cleaned);
   const has70 = /\b70\b/.test(cleaned);
@@ -259,7 +289,7 @@ export function buildDeterministicPlan(
     const s2 = Math.round(durationMs * 0.56);
     const s3 = Math.round(durationMs * 0.80);
 
-    const scenes: SceneItem[] = [
+    const scenes: SceneItem[] = applySourceFlags([
       {
         startMs: 0,
         endMs: s1,
@@ -327,12 +357,17 @@ export function buildDeterministicPlan(
         transition: 'wipe',
         sfx: 'chime',
       },
-    ];
+    ]);
 
     return {
       durationMs,
       style,
       language,
+      subtitleLanguage: sourceHints?.subtitleLanguage,
+      voiceGender: sourceHints?.voiceGender,
+      brandName: sourceHints?.brandName?.slice(0, 40) || undefined,
+      showBrandLogo: sourceHints?.hasBrandLogo,
+      showProductImage: sourceHints?.hasProductImage,
       musicMood,
       palette,
       typography,
@@ -465,7 +500,7 @@ export function buildDeterministicPlan(
       startMs,
       endMs: Math.max(startMs + 250, endMs),
       kind,
-      headline: clause.length <= 68 ? clause : `${clause.slice(0, 65).trim()}…`,
+      headline: clause.length <= 52 ? clause : `${clause.slice(0, 49).trim()}…`,
       sublabel: numVal !== undefined ? splitWords(clause).slice(0, 4).join(' ').slice(0, 40) : undefined,
       visual,
       object3d,
@@ -487,12 +522,17 @@ export function buildDeterministicPlan(
     durationMs,
     style,
     language,
+    subtitleLanguage: sourceHints?.subtitleLanguage,
+    voiceGender: sourceHints?.voiceGender,
+    brandName: sourceHints?.brandName?.slice(0, 40) || undefined,
+    showBrandLogo: sourceHints?.hasBrandLogo,
+    showProductImage: sourceHints?.hasProductImage,
     musicMood,
     palette,
     typography,
     timingSource: wordTimestamps?.length ? 'word' : timingSource,
     plannerSource: 'deterministic',
-    scenes,
+    scenes: applySourceFlags(scenes),
     captions,
     words,
   };

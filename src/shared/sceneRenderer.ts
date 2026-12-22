@@ -14,7 +14,11 @@ export interface RenderOptions {
   height: number;
   showCaptions?: boolean;
   fontFamily?: string;
-  threeCanvas?: HTMLCanvasElement | null; // Optional pre-rendered Three.js WebGL frame
+  threeCanvas?: HTMLCanvasElement | null;
+  logoImage?: HTMLImageElement | null;
+  productImage?: HTMLImageElement | null;
+  brandName?: string;
+  voiceEnergy?: number; // Normalized 0..1 amplitude from spoken waveform
 }
 
 export const STYLE_PALETTES: Record<ResolvedStyle, ColorPalette> = DEFAULT_PALETTES;
@@ -33,6 +37,11 @@ function easeOutQuart(t: number): number {
   return 1 - Math.pow(1 - x, 4);
 }
 
+function easeOutExpo(t: number): number {
+  const x = clamp01(t);
+  return x === 1 ? 1 : 1 - Math.pow(2, -10 * x);
+}
+
 function easeOutBack(t: number): number {
   const x = clamp01(t);
   const c1 = 1.70158;
@@ -40,45 +49,48 @@ function easeOutBack(t: number): number {
   return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
 }
 
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = (hex || '#3730A3').replace('#', '');
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean.padEnd(6, '0').slice(0, 6);
+  const num = parseInt(full, 16);
+  if (!Number.isFinite(num)) return [55, 48, 163];
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
 function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace('#', '');
-  const num = parseInt(clean, 16);
-  const r = (num >> 16) & 255;
-  const g = (num >> 8) & 255;
-  const b = num & 255;
+  const [r, g, b] = hexToRgb(hex);
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 function isDarkHex(hex: string): boolean {
-  const clean = hex.replace('#', '');
-  const num = parseInt(clean, 16);
-  const r = (num >> 16) & 255;
-  const g = (num >> 8) & 255;
-  const b = num & 255;
-  return r * 0.299 + g * 0.587 + b * 0.114 < 128;
+  const [r, g, b] = hexToRgb(hex);
+  return r * 0.299 + g * 0.587 + b * 0.114 < 138;
 }
 
 function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
-  const radius = Math.min(r, w / 2, h / 2);
+  const safeW = Math.max(0, w);
+  const safeH = Math.max(0, h);
+  const radius = Math.min(r, safeW / 2, safeH / 2);
   ctx.beginPath();
   ctx.moveTo(x + radius, y);
-  ctx.lineTo(x + w - radius, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
-  ctx.lineTo(x + w, y + h - radius);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
-  ctx.lineTo(x + radius, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x + safeW - radius, y);
+  ctx.quadraticCurveTo(x + safeW, y, x + safeW, y + radius);
+  ctx.lineTo(x + safeW, y + safeH - radius);
+  ctx.quadraticCurveTo(x + safeW, y + safeH, x + safeW - radius, y + safeH);
+  ctx.lineTo(x + radius, y + safeH);
+  ctx.quadraticCurveTo(x, y + safeH, x, y + safeH - radius);
   ctx.lineTo(x, y + radius);
   ctx.quadraticCurveTo(x, y, x + radius, y);
   ctx.closePath();
 }
 
 function truncateWithEllipsis(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+  if (ctx.measureText(text).width <= maxWidth) return text;
   const graphemes = splitGraphemes(text);
   while (graphemes.length > 0 && ctx.measureText(graphemes.join('') + '…').width > maxWidth) {
     graphemes.pop();
   }
-  return graphemes.join('') + '…';
+  return graphemes.length ? graphemes.join('') + '…' : '';
 }
 
 function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, maxLines: number): string[] {
@@ -96,7 +108,7 @@ function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number,
     if (current) {
       lines.push(current);
       if (lines.length === maxLines) {
-        lines[maxLines - 1] = truncateWithEllipsis(ctx, lines[maxLines - 1], maxWidth);
+        lines[maxLines - 1] = truncateWithEllipsis(ctx, [...lines.slice(maxLines - 1), candidate.slice(lines[maxLines - 1].length)].join('').trim() || lines[maxLines - 1], maxWidth);
         return lines;
       }
       current = '';
@@ -125,6 +137,190 @@ function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number,
   return lines;
 }
 
+/**
+ * STRICT ZERO-OVERFLOW TEXT FITTER:
+ * Shrinks font size iteratively until wrapped text fits cleanly inside (maxWidth, maxLines).
+ */
+function fitTextToBox(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  startSize: number,
+  minSize: number,
+  weight: number | string,
+  font: string,
+  maxLines: number
+): { fontSize: number; lines: string[]; lineH: number } {
+  const safeMin = Math.max(10, Math.round(minSize));
+  let size = Math.max(safeMin, Math.round(startSize));
+
+  while (size >= safeMin) {
+    ctx.font = `${weight} ${size}px ${font}`;
+    const rawWords = text.trim().split(/\s+/).filter(Boolean);
+    const singleWordOverflow = rawWords.some((wd) => ctx.measureText(wd).width > maxWidth);
+    const lines = wrapText(ctx, text, maxWidth, maxLines);
+    const fitsAllLines = lines.length <= maxLines && lines.every((l) => ctx.measureText(l).width <= maxWidth + 1);
+    const fitsCount = (() => {
+      // verify nothing got truncated when wrapping at this font size
+      const rejoined = lines.join(' ').replace(/…$/, '');
+      const orig = text.trim().replace(/\s+/g, ' ');
+      return rejoined.length >= orig.length - 1;
+    })();
+    if (!singleWordOverflow && fitsAllLines && fitsCount) {
+      return { fontSize: size, lines, lineH: size * 1.2 };
+    }
+    size -= Math.max(2, Math.round(size * 0.08));
+  }
+
+  ctx.font = `${weight} ${safeMin}px ${font}`;
+  const lines = wrapText(ctx, text, maxWidth, maxLines).map((l) => truncateWithEllipsis(ctx, l, maxWidth));
+  return { fontSize: safeMin, lines, lineH: safeMin * 1.2 };
+}
+
+function drawSafeSingleLine(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  startSize: number,
+  minSize: number,
+  weight: number | string,
+  font: string,
+  align: CanvasTextAlign = 'center'
+) {
+  const safeMin = Math.max(9, Math.round(minSize));
+  let size = Math.max(safeMin, Math.round(startSize));
+  while (size >= safeMin) {
+    ctx.font = `${weight} ${size}px ${font}`;
+    if (ctx.measureText(text).width <= maxWidth) break;
+    size -= Math.max(1, Math.round(size * 0.08));
+  }
+  ctx.font = `${weight} ${size}px ${font}`;
+  ctx.textAlign = align;
+  ctx.fillText(truncateWithEllipsis(ctx, text, maxWidth), x, y);
+}
+
+/**
+ * Draws a frosted glassmorphic card with rim light, soft depth shadow, and diagonal entry sheen sweep.
+ */
+function drawGlassCard(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+  palette: ColorPalette,
+  options?: { sheenProgress?: number; glowColor?: string; energy?: number; alpha?: number }
+) {
+  const dark = isDarkHex(palette.bg);
+  const energy = options?.energy ?? 0;
+  const alpha = options?.alpha ?? 1;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // Soft outer depth + subtle glow
+  ctx.shadowColor = options?.glowColor
+    ? hexToRgba(options.glowColor, (dark ? 0.34 : 0.16) + energy * 0.14)
+    : dark
+    ? 'rgba(0,0,0,0.48)'
+    : 'rgba(20,22,48,0.14)';
+  ctx.shadowBlur = w * 0.065;
+  ctx.shadowOffsetY = h * 0.04;
+
+  roundRectPath(ctx, x, y, w, h, r);
+  const fillGrad = ctx.createLinearGradient(x, y, x, y + h);
+  if (dark) {
+    fillGrad.addColorStop(0, 'rgba(255,255,255,0.11)');
+    fillGrad.addColorStop(1, 'rgba(255,255,255,0.045)');
+  } else {
+    fillGrad.addColorStop(0, 'rgba(255,255,255,0.92)');
+    fillGrad.addColorStop(1, 'rgba(248,250,255,0.78)');
+  }
+  ctx.fillStyle = fillGrad;
+  ctx.fill();
+
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+
+  // Subtle top specular highlight border
+  roundRectPath(ctx, x, y, w, h, r);
+  const borderGrad = ctx.createLinearGradient(x, y, x + w, y + h);
+  if (dark) {
+    borderGrad.addColorStop(0, 'rgba(255,255,255,0.34)');
+    borderGrad.addColorStop(0.5, hexToRgba(palette.accent, 0.28));
+    borderGrad.addColorStop(1, 'rgba(255,255,255,0.1)');
+  } else {
+    borderGrad.addColorStop(0, 'rgba(255,255,255,0.95)');
+    borderGrad.addColorStop(0.5, hexToRgba(palette.accent, 0.22));
+    borderGrad.addColorStop(1, hexToRgba(palette.ink, 0.08));
+  }
+  ctx.strokeStyle = borderGrad;
+  ctx.lineWidth = Math.max(1.2, w * 0.003);
+  ctx.stroke();
+
+  // Animated diagonal light sweep on card entry
+  const sp = options?.sheenProgress;
+  if (sp !== undefined && sp > 0 && sp < 1) {
+    ctx.save();
+    roundRectPath(ctx, x, y, w, h, r);
+    ctx.clip();
+    const sx = x - w * 0.4 + sp * (w * 1.8);
+    const sheen = ctx.createLinearGradient(sx, y, sx + w * 0.35, y + h);
+    sheen.addColorStop(0, 'rgba(255,255,255,0)');
+    sheen.addColorStop(0.5, dark ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.65)');
+    sheen.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = sheen;
+    ctx.fillRect(x, y, w, h);
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+function drawImageContain(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+) {
+  const iw = img.naturalWidth || img.width;
+  const ih = img.naturalHeight || img.height;
+  if (!iw || !ih) return;
+  const scale = Math.min(w / iw, h / ih);
+  const dw = iw * scale;
+  const dh = ih * scale;
+  ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+}
+
+function drawImageCoverRounded(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+  zoom = 1
+) {
+  const iw = img.naturalWidth || img.width;
+  const ih = img.naturalHeight || img.height;
+  if (!iw || !ih) return;
+  ctx.save();
+  roundRectPath(ctx, x, y, w, h, r);
+  ctx.clip();
+  const baseScale = Math.max(w / iw, h / ih) * zoom;
+  const dw = iw * baseScale;
+  const dh = ih * baseScale;
+  ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+  ctx.restore();
+}
+
 function drawVectorIcon(
   ctx: CanvasRenderingContext2D,
   visual: VisualId,
@@ -138,12 +334,12 @@ function drawVectorIcon(
   const s = size * 0.42;
   ctx.save();
   ctx.translate(cx, cy);
-  const pop = 0.85 + 0.15 * easeOutBack(progress);
+  const pop = 0.8 + 0.2 * easeOutBack(progress);
   ctx.scale(pop, pop);
   ctx.globalAlpha = clamp01(progress * 1.4);
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
-  ctx.lineWidth = Math.max(3, size * 0.068);
+  ctx.lineWidth = Math.max(2.5, size * 0.068);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
@@ -285,57 +481,268 @@ function drawVectorIcon(
   ctx.restore();
 }
 
+/**
+ * Codex / Studio-grade Aurora Mesh + Dot-Matrix + Ambient Voice-Reactive Glow background.
+ */
 function drawDynamicBackground(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
   palette: ColorPalette,
   timeMs: number,
-  style: ResolvedStyle
+  style: ResolvedStyle,
+  voiceEnergy: number
 ) {
+  const dark = isDarkHex(palette.bg);
   ctx.fillStyle = palette.bg;
   ctx.fillRect(0, 0, w, h);
 
-  const driftX = Math.sin(timeMs * 0.00055) * w * 0.08;
-  const driftY = Math.cos(timeMs * 0.00042) * h * 0.04;
-  const grad = ctx.createRadialGradient(
-    w * 0.5 + driftX,
-    h * 0.36 + driftY,
-    w * 0.04,
-    w * 0.5 + driftX,
-    h * 0.36 + driftY,
-    w * 0.92
-  );
-  grad.addColorStop(0, palette.bgAccent);
-  grad.addColorStop(1, palette.bg);
-  ctx.fillStyle = grad;
+  // Orb 1: Primary accent aurora drift (pulses gently with spoken voice)
+  const orb1X = w * (0.28 + 0.16 * Math.sin(timeMs * 0.00045));
+  const orb1Y = h * (0.26 + 0.08 * Math.cos(timeMs * 0.00038));
+  const orb1R = w * (0.68 + voiceEnergy * 0.12);
+  const g1 = ctx.createRadialGradient(orb1X, orb1Y, 0, orb1X, orb1Y, orb1R);
+  g1.addColorStop(0, hexToRgba(palette.accent, (dark ? 0.34 : 0.17) + voiceEnergy * 0.08));
+  g1.addColorStop(0.55, hexToRgba(palette.bgAccent, dark ? 0.16 : 0.08));
+  g1.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g1;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle geometric editorial grid
-  const dark = isDarkHex(palette.bg);
-  const gridColor = dark ? 'rgba(255,255,255,0.045)' : 'rgba(28,27,31,0.045)';
-  const step = Math.round(w / (style === 'infographic' ? 9 : 7));
-  ctx.strokeStyle = gridColor;
-  ctx.lineWidth = Math.max(1, w * 0.0014);
+  // Orb 2: Secondary accent counter-drift
+  const orb2X = w * (0.76 - 0.14 * Math.cos(timeMs * 0.00036));
+  const orb2Y = h * (0.62 + 0.1 * Math.sin(timeMs * 0.00041));
+  const orb2R = w * (0.62 + voiceEnergy * 0.09);
+  const g2 = ctx.createRadialGradient(orb2X, orb2Y, 0, orb2X, orb2Y, orb2R);
+  g2.addColorStop(0, hexToRgba(palette.accentSecondary, (dark ? 0.28 : 0.14) + voiceEnergy * 0.06));
+  g2.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g2;
+  ctx.fillRect(0, 0, w, h);
+
+  // Architectural dot-matrix grid for crisp agency motion feel
+  const dotSpacing = Math.round(w / (style === 'infographic' ? 14 : 11));
+  const dotRadius = Math.max(1, w * 0.0022);
+  ctx.fillStyle = dark ? 'rgba(255,255,255,0.085)' : hexToRgba(palette.ink, 0.075);
+  for (let x = Math.round(dotSpacing / 2); x < w; x += dotSpacing) {
+    for (let y = Math.round(dotSpacing / 2); y < h; y += dotSpacing) {
+      ctx.beginPath();
+      ctx.arc(x, y, dotRadius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Sweeping diagonal light beam
+  ctx.save();
+  const beamX = ((timeMs * 0.03) % (w * 1.9)) - w * 0.45;
+  const beamGrad = ctx.createLinearGradient(beamX, 0, beamX + w * 0.35, h * 0.85);
+  beamGrad.addColorStop(0, 'rgba(255,255,255,0)');
+  beamGrad.addColorStop(0.5, dark ? 'rgba(255,255,255,0.045)' : 'rgba(255,255,255,0.28)');
+  beamGrad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = beamGrad;
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
+
+  // Concentric orbiting arc rings
+  ctx.save();
+  const arcCx = w * 0.5;
+  const arcCy = h * 0.38;
+  const rBase = w * 0.42 + voiceEnergy * w * 0.025;
+  ctx.strokeStyle = hexToRgba(palette.accent, dark ? 0.16 : 0.11);
+  ctx.lineWidth = Math.max(1.5, w * 0.0025);
   ctx.beginPath();
-  for (let x = step; x < w; x += step) {
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, h);
-  }
-  for (let y = step; y < h; y += step) {
-    ctx.moveTo(0, y);
-    ctx.lineTo(w, y);
-  }
+  ctx.arc(arcCx, arcCy, rBase, timeMs * 0.00032, timeMs * 0.00032 + Math.PI * 1.15);
   ctx.stroke();
 
-  // Animated orbiting accent shape paths
-  ctx.save();
-  ctx.strokeStyle = hexToRgba(palette.accent, dark ? 0.14 : 0.09);
-  ctx.lineWidth = Math.max(2, w * 0.0022);
-  const ringR = w * 0.44 + Math.sin(timeMs * 0.001) * w * 0.015;
+  ctx.strokeStyle = hexToRgba(palette.accentSecondary, dark ? 0.14 : 0.09);
   ctx.beginPath();
-  ctx.arc(w * 0.5, h * 0.38, ringR, timeMs * 0.0003, timeMs * 0.0003 + Math.PI * 1.1);
+  ctx.arc(arcCx, arcCy, rBase * 1.16, -timeMs * 0.00024, -timeMs * 0.00024 + Math.PI * 0.85);
   ctx.stroke();
+  ctx.restore();
+
+  // Soft depth vignette around edges
+  const vig = ctx.createRadialGradient(w / 2, h * 0.46, w * 0.25, w / 2, h / 2, h * 0.72);
+  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  vig.addColorStop(1, dark ? 'rgba(0,0,0,0.44)' : hexToRgba(palette.ink, 0.08));
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, w, h);
+}
+
+/**
+ * Kinetic word-by-word staggered headline renderer with:
+ * - Guaranteed zero overflow (fitTextToBox)
+ * - Spring rise choreography synced to localT
+ * - Glowing accent highlight pill/underline on `emphasisWord`
+ */
+function drawKineticHeadline(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  cx: number,
+  centerY: number,
+  maxWidth: number,
+  startSize: number,
+  minSize: number,
+  palette: ColorPalette,
+  localT: number,
+  font: string,
+  maxLines = 3,
+  emphasisWord?: string,
+  voiceEnergy = 0
+) {
+  const { fontSize, lines, lineH } = fitTextToBox(ctx, text, maxWidth, startSize, minSize, 800, font, maxLines);
+  const startY = centerY - ((lines.length - 1) * lineH) / 2;
+  const cleanEmph = (emphasisWord || '').toLowerCase().replace(/[.,!?।:;()]/g, '');
+  const dark = isDarkHex(palette.bg);
+
+  let globalWordIdx = 0;
+  ctx.save();
+  ctx.font = `800 ${fontSize}px ${font}`;
+  ctx.textBaseline = 'middle';
+
+  lines.forEach((line, lineIdx) => {
+    const tokens = line.split(/\s+/).filter(Boolean);
+    const spaceW = ctx.measureText(' ').width;
+    const lineW = ctx.measureText(line).width;
+    let cursorX = cx - lineW / 2;
+    const ly = startY + lineIdx * lineH;
+
+    tokens.forEach((tok, ti) => {
+      const tw = ctx.measureText(tok).width;
+      const delay = globalWordIdx * 0.055;
+      const wp = clamp01((localT - delay) / 0.28);
+      const springY = (1 - easeOutBack(wp)) * fontSize * 0.42;
+      const normTok = tok.toLowerCase().replace(/[.,!?।:;()]/g, '');
+      const isEmph = Boolean(cleanEmph && normTok === cleanEmph);
+
+      ctx.save();
+      ctx.globalAlpha = easeOutCubic(Math.min(1, wp * 1.4));
+      const wordScale = isEmph ? 1 + (0.04 + voiceEnergy * 0.06) * easeOutCubic(wp) : 1;
+      const wordCx = cursorX + tw / 2;
+      ctx.translate(wordCx, ly + springY);
+      ctx.scale(wordScale, wordScale);
+
+      if (isEmph) {
+        const pillPadX = fontSize * 0.16;
+        const pillPadY = fontSize * 0.1;
+        roundRectPath(
+          ctx,
+          -tw / 2 - pillPadX,
+          -fontSize * 0.56 - pillPadY * 0.5,
+          tw + pillPadX * 2,
+          fontSize * 1.12 + pillPadY,
+          fontSize * 0.22
+        );
+        const pillGrad = ctx.createLinearGradient(-tw / 2, 0, tw / 2, 0);
+        pillGrad.addColorStop(0, palette.accent);
+        pillGrad.addColorStop(1, palette.accentSecondary);
+        ctx.fillStyle = pillGrad;
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+      } else {
+        if (dark) {
+          ctx.shadowColor = 'rgba(0,0,0,0.45)';
+          ctx.shadowBlur = fontSize * 0.25;
+        }
+        ctx.fillStyle = palette.ink;
+      }
+
+      ctx.textAlign = 'center';
+      ctx.fillText(tok, 0, 0);
+      ctx.restore();
+
+      cursorX += tw + (ti < tokens.length - 1 ? spaceW : 0);
+      globalWordIdx++;
+    });
+  });
+
+  // Animated accent underline bar beneath headline
+  const ruleProg = easeOutExpo(Math.min(1, Math.max(0, (localT - 0.18) / 0.42)));
+  const ruleW = Math.min(maxWidth * 0.34, wToRule(maxWidth) * ruleProg);
+  const ruleY = startY + (lines.length - 1) * lineH + lineH * 0.62;
+  const ruleGrad = ctx.createLinearGradient(cx - ruleW / 2, ruleY, cx + ruleW / 2, ruleY);
+  ruleGrad.addColorStop(0, palette.accent);
+  ruleGrad.addColorStop(1, palette.accentSecondary);
+  ctx.fillStyle = ruleGrad;
+  roundRectPath(ctx, cx - ruleW / 2, ruleY, ruleW, Math.max(4, fontSize * 0.1), 99);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function wToRule(maxWidth: number): number {
+  return maxWidth * 0.32;
+}
+
+/**
+ * Renders the user's uploaded Product Image inside a floating studio glass pedestal card
+ * with halo glow, soft drop shadow, gentle Ken Burns float, and voice-reactive scale!
+ */
+function drawProductHeroCard(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  palette: ColorPalette,
+  cx: number,
+  cy: number,
+  maxW: number,
+  maxH: number,
+  localT: number,
+  timeMs: number,
+  voiceEnergy: number
+) {
+  const enter = easeOutBack(Math.min(1, localT / 0.38));
+  const floatY = Math.sin(timeMs * 0.0024) * maxH * 0.025;
+  const breath = 1 + voiceEnergy * 0.032;
+
+  const iw = img.naturalWidth || img.width || 1;
+  const ih = img.naturalHeight || img.height || 1;
+  const aspect = Math.max(0.68, Math.min(1.45, iw / ih));
+
+  let cardW = maxW;
+  let cardH = cardW / aspect;
+  if (cardH > maxH) {
+    cardH = maxH;
+    cardW = cardH * aspect;
+  }
+  const pad = Math.max(8, Math.min(cardW, cardH) * 0.045);
+
+  ctx.save();
+  ctx.translate(cx, cy + floatY + (1 - easeOutCubic(Math.min(1, localT / 0.3))) * maxH * 0.16);
+  ctx.scale((0.8 + 0.2 * enter) * breath, (0.8 + 0.2 * enter) * breath);
+  ctx.globalAlpha = easeOutCubic(Math.min(1, localT / 0.22));
+
+  // Voice-reactive radial studio glow behind product card
+  const haloR = Math.max(cardW, cardH) * (0.76 + voiceEnergy * 0.16);
+  const halo = ctx.createRadialGradient(0, 0, Math.min(cardW, cardH) * 0.15, 0, 0, haloR);
+  halo.addColorStop(0, hexToRgba(palette.accent, 0.32 + voiceEnergy * 0.18));
+  halo.addColorStop(0.6, hexToRgba(palette.accentSecondary, 0.14));
+  halo.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(0, 0, haloR, 0, Math.PI * 2);
+  ctx.fill();
+
+  const x = -cardW / 2 - pad;
+  const y = -cardH / 2 - pad;
+  const totalW = cardW + pad * 2;
+  const totalH = cardH + pad * 2;
+  const radius = Math.min(36, totalW * 0.09);
+
+  drawGlassCard(ctx, x, y, totalW, totalH, radius, palette, {
+    sheenProgress: Math.max(0, Math.min(1, (localT - 0.12) / 0.55)),
+    glowColor: palette.accent,
+    energy: voiceEnergy,
+  });
+
+  drawImageCoverRounded(ctx, img, -cardW / 2, -cardH / 2, cardW, cardH, Math.max(12, radius - pad * 0.6), 1.02 + localT * 0.06);
+
+  // Subtle corner featured sparkle dot
+  ctx.fillStyle = palette.accentSecondary;
+  ctx.beginPath();
+  ctx.arc(totalW / 2 - pad * 0.6, -totalH / 2 + pad * 0.6, Math.max(5, pad * 0.55), 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  ctx.arc(totalW / 2 - pad * 0.6, -totalH / 2 + pad * 0.6, Math.max(2.5, pad * 0.25), 0, Math.PI * 2);
+  ctx.fill();
+
   ctx.restore();
 }
 
@@ -347,51 +754,94 @@ function drawClockScene(
   h: number,
   localT: number,
   font: string,
-  has3D: boolean
+  has3D: boolean,
+  voiceEnergy: number
 ) {
   const cx = w / 2;
+  const safeW = w * (1 - APP_CONFIG.safeMarginX * 2);
   const entry = easeOutCubic(Math.min(1, localT / 0.3));
-  const sweep = easeOutQuart(Math.min(1, localT / 0.7));
+  const sweep = easeOutQuart(Math.min(1, localT / 0.68));
   const targetVal = scene.value && scene.value > 0 ? scene.value : 10;
 
   if (!has3D) {
-    const cy = h * 0.37;
-    const radius = Math.min(w * 0.25, h * 0.16);
+    const cy = h * 0.36;
+    const radius = Math.min(w * 0.24, h * 0.155);
     const sweepAngle = (targetVal <= 60 ? targetVal / 60 : 1) * Math.PI * 2 * sweep;
     ctx.save();
     ctx.translate(cx, cy);
+    const pulse = 1 + voiceEnergy * 0.035;
+    ctx.scale(pulse, pulse);
+
+    // Outer glow ring
+    const g = ctx.createRadialGradient(0, 0, radius * 0.7, 0, 0, radius * 1.45);
+    g.addColorStop(0, hexToRgba(palette.accent, 0.22 + voiceEnergy * 0.14));
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.arc(0, 0, radius * 1.1, 0, Math.PI * 2);
-    ctx.fillStyle = palette.surface;
+    ctx.arc(0, 0, radius * 1.45, 0, Math.PI * 2);
     ctx.fill();
+
+    // Frosted dial surface
+    drawGlassCard(ctx, -radius * 1.12, -radius * 1.12, radius * 2.24, radius * 2.24, radius * 1.12, palette, {
+      sheenProgress: localT * 1.2,
+      energy: voiceEnergy,
+    });
+
+    // 12 crisp dial tick marks
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 - Math.PI / 2;
+      ctx.beginPath();
+      ctx.strokeStyle = hexToRgba(palette.ink, i % 3 === 0 ? 0.5 : 0.2);
+      ctx.lineWidth = Math.max(2, w * (i % 3 === 0 ? 0.006 : 0.003));
+      ctx.moveTo(Math.cos(a) * radius * 0.74, Math.sin(a) * radius * 0.74);
+      ctx.lineTo(Math.cos(a) * radius * 0.84, Math.sin(a) * radius * 0.84);
+      ctx.stroke();
+    }
+
+    // Progress arc
     ctx.beginPath();
-    ctx.arc(0, 0, radius * 0.9, -Math.PI / 2, -Math.PI / 2 + sweepAngle);
-    ctx.strokeStyle = palette.accent;
-    ctx.lineWidth = Math.max(8, w * 0.018);
+    const arcGrad = ctx.createLinearGradient(-radius, -radius, radius, radius);
+    arcGrad.addColorStop(0, palette.accent);
+    arcGrad.addColorStop(1, palette.accentSecondary);
+    ctx.arc(0, 0, radius * 0.94, -Math.PI / 2, -Math.PI / 2 + sweepAngle);
+    ctx.strokeStyle = arcGrad;
+    ctx.lineWidth = Math.max(8, w * 0.02);
     ctx.lineCap = 'round';
     ctx.stroke();
+
+    // Center value
+    ctx.fillStyle = palette.ink;
+    drawSafeSingleLine(ctx, String(Math.round(targetVal * sweep)), 0, radius * 0.04, radius * 1.35, radius * 0.62, radius * 0.34, 800, font, 'center');
+    if (scene.unit) {
+      ctx.fillStyle = palette.accent;
+      drawSafeSingleLine(ctx, scene.unit, 0, radius * 0.38, radius * 1.2, radius * 0.24, radius * 0.14, 700, font, 'center');
+    }
     ctx.restore();
   }
 
   if (scene.sublabel) {
     ctx.save();
     ctx.globalAlpha = entry;
-    ctx.fillStyle = palette.muted;
-    ctx.font = `600 ${Math.round(w * 0.044)}px ${font}`;
-    ctx.textAlign = 'center';
-    ctx.fillText(scene.sublabel, cx, has3D ? h * 0.56 : h * 0.18);
+    ctx.fillStyle = palette.accentSecondary;
+    drawSafeSingleLine(ctx, scene.sublabel.toUpperCase(), cx, has3D ? h * 0.545 : h * 0.58, safeW, w * 0.036, w * 0.024, 700, font);
     ctx.restore();
   }
 
-  ctx.save();
-  ctx.globalAlpha = entry;
-  ctx.fillStyle = palette.ink;
-  ctx.font = `800 ${Math.round(w * 0.12)}px ${font}`;
-  ctx.textAlign = 'center';
-  const displayedVal = Math.round(targetVal * sweep);
-  const label = scene.value ? `${displayedVal} ${scene.unit || 'min'}` : scene.headline;
-  ctx.fillText(label, cx, h * 0.635 + (1 - entry) * h * 0.02);
-  ctx.restore();
+  drawKineticHeadline(
+    ctx,
+    scene.value ? `${Math.round(targetVal * sweep)} ${scene.unit || 'min'}` : scene.headline,
+    cx,
+    has3D ? h * 0.62 : h * 0.645,
+    safeW,
+    w * 0.11,
+    w * 0.055,
+    palette,
+    localT,
+    font,
+    2,
+    scene.emphasisWord,
+    voiceEnergy
+  );
 }
 
 function drawTimelineScene(
@@ -402,36 +852,39 @@ function drawTimelineScene(
   h: number,
   localT: number,
   font: string,
-  has3D: boolean
+  has3D: boolean,
+  voiceEnergy: number
 ) {
   const cx = w / 2;
-  const count = scene.points?.length || Math.min(7, Math.max(3, scene.value || 7));
-  const labels = scene.points?.length ? scene.points : Array.from({ length: count }, (_, i) => `Day ${i + 1}`);
-  const entry = easeOutCubic(Math.min(1, localT / 0.3));
-  const markerY = has3D ? h * 0.57 : h * 0.44;
-  const trackW = w * 0.78;
-  const startX = (w - trackW) / 2;
-  const stepX = count > 1 ? trackW / (count - 1) : 0;
-
-  ctx.save();
-  ctx.globalAlpha = entry;
-  ctx.fillStyle = palette.ink;
-  ctx.font = `800 ${Math.round(w * 0.088)}px ${font}`;
-  ctx.textAlign = 'center';
-  ctx.fillText(scene.headline, cx, has3D ? h * 0.48 : h * 0.25);
-  ctx.restore();
+  const marginX = w * APP_CONFIG.safeMarginX;
+  const safeW = w - marginX * 2;
+  const count = Math.min(7, Math.max(3, scene.points?.length || scene.value || 5));
+  const labels = scene.points?.length ? scene.points.slice(0, count) : Array.from({ length: count }, (_, i) => `D${i + 1}`);
+  const entry = easeOutCubic(Math.min(1, localT / 0.28));
 
   if (scene.sublabel) {
     ctx.save();
     ctx.globalAlpha = entry;
-    ctx.fillStyle = palette.muted;
-    ctx.font = `600 ${Math.round(w * 0.04)}px ${font}`;
-    ctx.textAlign = 'center';
-    ctx.fillText(scene.sublabel, cx, has3D ? h * 0.43 : h * 0.2);
+    ctx.fillStyle = palette.accentSecondary;
+    drawSafeSingleLine(ctx, scene.sublabel.toUpperCase(), cx, has3D ? h * 0.42 : h * 0.21, safeW, w * 0.034, w * 0.022, 700, font);
     ctx.restore();
   }
 
-  // Baseline + animated line
+  drawKineticHeadline(ctx, scene.headline, cx, has3D ? h * 0.48 : h * 0.28, safeW, w * 0.084, w * 0.048, palette, localT, font, 2, scene.emphasisWord, voiceEnergy);
+
+  const cardY = has3D ? h * 0.56 : h * 0.42;
+  const cardH = h * 0.16;
+  drawGlassCard(ctx, marginX, cardY, safeW, cardH, w * 0.04, palette, {
+    sheenProgress: Math.max(0, Math.min(1, (localT - 0.1) / 0.6)),
+    energy: voiceEnergy,
+  });
+
+  const padX = w * 0.065;
+  const trackW = safeW - padX * 2;
+  const startX = marginX + padX;
+  const markerY = cardY + cardH * 0.42;
+  const stepX = count > 1 ? trackW / (count - 1) : 0;
+
   ctx.save();
   ctx.strokeStyle = hexToRgba(palette.ink, 0.14);
   ctx.lineWidth = Math.max(5, w * 0.011);
@@ -441,19 +894,24 @@ function drawTimelineScene(
   ctx.lineTo(startX + trackW, markerY);
   ctx.stroke();
 
-  const lineProg = easeOutCubic(Math.min(1, Math.max(0, (localT - 0.08) / 0.7)));
-  ctx.strokeStyle = palette.accent;
+  const lineProg = easeOutExpo(Math.min(1, Math.max(0, (localT - 0.08) / 0.68)));
+  const spineGrad = ctx.createLinearGradient(startX, markerY, startX + trackW, markerY);
+  spineGrad.addColorStop(0, palette.accent);
+  spineGrad.addColorStop(1, palette.accentSecondary);
+  ctx.strokeStyle = spineGrad;
   ctx.beginPath();
   ctx.moveTo(startX, markerY);
   ctx.lineTo(startX + trackW * lineProg, markerY);
   ctx.stroke();
 
-  const r = Math.min(w * 0.046, (trackW / count) * 0.36);
+  const r = Math.min(w * 0.044, (trackW / count) * 0.36);
+  const labelMaxW = count > 1 ? stepX * 0.92 : safeW * 0.7;
+
   for (let i = 0; i < count; i++) {
     const mx = count > 1 ? startX + i * stepX : cx;
-    const threshold = 0.08 + (i / Math.max(1, count - 1)) * 0.65;
-    const lit = clamp01((localT - threshold) / 0.16);
-    const pop = lit > 0 ? 0.8 + 0.2 * easeOutBack(lit) : 0.8;
+    const threshold = 0.08 + (i / Math.max(1, count - 1)) * 0.62;
+    const lit = clamp01((localT - threshold) / 0.18);
+    const pop = lit > 0 ? 0.78 + 0.22 * easeOutBack(lit) : 0.78;
 
     ctx.save();
     ctx.translate(mx, markerY);
@@ -462,23 +920,22 @@ function drawTimelineScene(
     ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.fillStyle = lit > 0.2 ? palette.accent : palette.surface;
     ctx.fill();
-    ctx.strokeStyle = lit > 0.2 ? palette.accent : palette.muted;
+    ctx.strokeStyle = lit > 0.2 ? palette.accentSecondary : hexToRgba(palette.ink, 0.2);
     ctx.lineWidth = Math.max(2, w * 0.004);
     ctx.stroke();
 
     ctx.fillStyle = lit > 0.2 ? '#FFFFFF' : palette.muted;
-    ctx.font = `700 ${Math.round(r * 0.88)}px ${font}`;
+    ctx.font = `800 ${Math.round(r * 0.88)}px ${font}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(String(i + 1), 0, 1);
     ctx.restore();
 
     ctx.save();
-    ctx.globalAlpha = 0.4 + 0.6 * lit;
+    ctx.globalAlpha = 0.45 + 0.55 * lit;
     ctx.fillStyle = palette.ink;
-    ctx.font = `600 ${Math.round(w * 0.028)}px ${font}`;
-    ctx.textAlign = 'center';
-    ctx.fillText(labels[i].replace(/^(Day|दिन)\s*/i, 'D').slice(0, 6), mx, markerY + r + h * 0.026);
+    const shortLbl = labels[i].replace(/^(Day|दिन)\s*/i, 'D');
+    drawSafeSingleLine(ctx, shortLbl, mx, markerY + r + cardH * 0.24, Math.max(w * 0.07, labelMaxW), w * 0.028, w * 0.018, 700, font);
     ctx.restore();
   }
   ctx.restore();
@@ -492,40 +949,53 @@ function drawCounterScene(
   h: number,
   localT: number,
   font: string,
-  has3D: boolean
+  has3D: boolean,
+  voiceEnergy: number
 ) {
   const cx = w / 2;
+  const marginX = w * APP_CONFIG.safeMarginX;
+  const safeW = w - marginX * 2;
   const targetVal = scene.value ?? 0;
-  const countProg = easeOutQuart(Math.min(1, localT / 0.65));
+  const countProg = easeOutExpo(Math.min(1, localT / 0.65));
   const currentVal = Number.isInteger(targetVal)
     ? Math.round(targetVal * countProg)
     : Number((targetVal * countProg).toFixed(1));
-  const pop = 0.86 + 0.14 * easeOutBack(Math.min(1, localT / 0.36));
+  const pop = 0.84 + 0.16 * easeOutBack(Math.min(1, localT / 0.36));
 
-  if (scene.sublabel) {
-    ctx.save();
-    ctx.globalAlpha = easeOutCubic(Math.min(1, localT / 0.28));
-    ctx.fillStyle = palette.muted;
-    ctx.font = `600 ${Math.round(w * 0.044)}px ${font}`;
-    ctx.textAlign = 'center';
-    ctx.fillText(scene.sublabel, cx, has3D ? h * 0.5 : h * 0.22);
-    ctx.restore();
-  }
+  const cardY = has3D ? h * 0.46 : h * 0.31;
+  const cardH = h * 0.24;
 
   ctx.save();
-  ctx.translate(cx, has3D ? h * 0.59 : h * 0.44);
-  ctx.scale(pop, pop);
-  ctx.fillStyle = palette.ink;
-  ctx.font = `800 ${Math.round(w * 0.185)}px ${font}`;
-  ctx.textAlign = 'center';
+  ctx.translate(cx, cardY + cardH / 2);
+  ctx.scale(pop * (1 + voiceEnergy * 0.03), pop * (1 + voiceEnergy * 0.03));
+
+  drawGlassCard(ctx, -safeW / 2, -cardH / 2, safeW, cardH, w * 0.055, palette, {
+    sheenProgress: Math.max(0, Math.min(1, (localT - 0.12) / 0.55)),
+    glowColor: palette.accent,
+    energy: voiceEnergy,
+  });
+
+  if (scene.sublabel) {
+    ctx.fillStyle = palette.accentSecondary;
+    drawSafeSingleLine(ctx, scene.sublabel.toUpperCase(), 0, -cardH * 0.29, safeW * 0.86, w * 0.034, w * 0.022, 700, font);
+  }
+
+  const formattedNum = scene.unit === '₹' ? `₹${currentVal.toLocaleString('en-IN')}` : String(currentVal);
   ctx.textBaseline = 'middle';
-  const str = scene.unit === '₹' ? `₹${currentVal}` : String(currentVal);
-  ctx.fillText(str, 0, 0);
+  const numGrad = ctx.createLinearGradient(-safeW * 0.25, -cardH * 0.1, safeW * 0.25, cardH * 0.15);
+  numGrad.addColorStop(0, palette.ink);
+  numGrad.addColorStop(1, palette.accent);
+  ctx.fillStyle = numGrad;
+  drawSafeSingleLine(ctx, formattedNum, 0, scene.unit && scene.unit !== '₹' ? -cardH * 0.01 : cardH * 0.06, safeW * 0.84, w * 0.175, w * 0.075, 800, font);
 
   if (scene.unit && scene.unit !== '₹') {
+    const unitW = Math.min(safeW * 0.48, Math.max(w * 0.18, scene.unit.length * w * 0.042 + w * 0.06));
+    const unitY = cardH * 0.26;
+    roundRectPath(ctx, -unitW / 2, unitY - w * 0.028, unitW, w * 0.056, 99);
+    ctx.fillStyle = hexToRgba(palette.accent, 0.16);
+    ctx.fill();
     ctx.fillStyle = palette.accent;
-    ctx.font = `700 ${Math.round(w * 0.056)}px ${font}`;
-    ctx.fillText(scene.unit, 0, w * 0.115);
+    drawSafeSingleLine(ctx, scene.unit.toUpperCase(), 0, unitY + 1, unitW * 0.86, w * 0.036, w * 0.02, 800, font);
   }
   ctx.restore();
 }
@@ -537,13 +1007,14 @@ function drawChartBarScene(
   w: number,
   h: number,
   localT: number,
-  font: string
+  font: string,
+  voiceEnergy: number
 ) {
   const cx = w / 2;
   const marginX = w * APP_CONFIG.safeMarginX;
-  const innerW = w - marginX * 2;
+  const safeW = w - marginX * 2;
   const bars = scene.bars?.length
-    ? scene.bars
+    ? scene.bars.slice(0, 6)
     : [
         { label: 'D1', value: 20 },
         { label: 'D3', value: 45 },
@@ -552,32 +1023,58 @@ function drawChartBarScene(
       ];
   const maxVal = Math.max(1, ...bars.map((b) => b.value));
 
-  ctx.save();
-  ctx.fillStyle = palette.ink;
-  ctx.font = `800 ${Math.round(w * 0.072)}px ${font}`;
-  ctx.textAlign = 'center';
-  wrapText(ctx, scene.headline, innerW, 2).forEach((ln, idx) => ctx.fillText(ln, cx, h * 0.24 + idx * w * 0.08));
+  drawKineticHeadline(ctx, scene.headline, cx, h * 0.24, safeW, w * 0.076, w * 0.044, palette, localT, font, 2, scene.emphasisWord, voiceEnergy);
 
-  const chartBottom = h * 0.62;
-  const chartH = h * 0.26;
-  const gap = w * 0.035;
-  const barW = (innerW - gap * (bars.length - 1)) / bars.length;
+  const cardY = h * 0.34;
+  const cardH = h * 0.34;
+  drawGlassCard(ctx, marginX, cardY, safeW, cardH, w * 0.048, palette, {
+    sheenProgress: Math.max(0, Math.min(1, (localT - 0.08) / 0.55)),
+    energy: voiceEnergy,
+  });
+
+  const padX = w * 0.06;
+  const chartInnerW = safeW - padX * 2;
+  const chartTop = cardY + cardH * 0.16;
+  const chartBottom = cardY + cardH * 0.8;
+  const chartH = chartBottom - chartTop;
+  const gap = w * 0.032;
+  const barW = Math.max(12, (chartInnerW - gap * (bars.length - 1)) / bars.length);
+
+  ctx.save();
+  // Subtle horizontal gridlines
+  ctx.strokeStyle = hexToRgba(palette.ink, 0.09);
+  ctx.lineWidth = Math.max(1, w * 0.002);
+  for (let i = 0; i <= 3; i++) {
+    const gy = chartTop + (chartH / 3) * i;
+    ctx.beginPath();
+    ctx.moveTo(marginX + padX, gy);
+    ctx.lineTo(marginX + safeW - padX, gy);
+    ctx.stroke();
+  }
 
   bars.forEach((b, i) => {
-    const p = easeOutQuart(Math.max(0, Math.min(1, (localT - i * 0.08) / 0.5)));
-    const bh = Math.max(12, (b.value / maxVal) * chartH * p);
-    const bx = marginX + i * (barW + gap);
+    const p = easeOutExpo(Math.max(0, Math.min(1, (localT - i * 0.075) / 0.52)));
+    const bh = Math.max(10, (b.value / maxVal) * chartH * p * (1 + (i === bars.length - 1 ? voiceEnergy * 0.04 : 0)));
+    const bx = marginX + padX + i * (barW + gap);
     const by = chartBottom - bh;
 
-    roundRectPath(ctx, bx, by, barW, bh, w * 0.02);
-    ctx.fillStyle = i === bars.length - 1 ? palette.accentSecondary : palette.accent;
+    const grad = ctx.createLinearGradient(bx, by, bx, chartBottom);
+    if (i === bars.length - 1) {
+      grad.addColorStop(0, palette.accentSecondary);
+      grad.addColorStop(1, palette.accent);
+    } else {
+      grad.addColorStop(0, palette.accent);
+      grad.addColorStop(1, hexToRgba(palette.accent, 0.45));
+    }
+
+    roundRectPath(ctx, bx, by, barW, bh, Math.min(w * 0.022, barW / 2));
+    ctx.fillStyle = grad;
     ctx.fill();
 
     ctx.fillStyle = palette.ink;
-    ctx.font = `700 ${Math.round(w * 0.034)}px ${font}`;
-    ctx.fillText(String(Math.round(b.value * p)), bx + barW / 2, by - w * 0.025);
+    drawSafeSingleLine(ctx, String(Math.round(b.value * p)), bx + barW / 2, by - w * 0.022, barW * 1.15, w * 0.032, w * 0.018, 800, font);
     ctx.fillStyle = palette.muted;
-    ctx.fillText(b.label, bx + barW / 2, chartBottom + w * 0.04);
+    drawSafeSingleLine(ctx, b.label, bx + barW / 2, chartBottom + cardH * 0.1, barW * 1.15, w * 0.03, w * 0.018, 700, font);
   });
   ctx.restore();
 }
@@ -589,41 +1086,76 @@ function drawComparisonScene(
   w: number,
   h: number,
   localT: number,
-  font: string
+  font: string,
+  voiceEnergy: number
 ) {
   const cx = w / 2;
   const marginX = w * APP_CONFIG.safeMarginX;
-  const innerW = w - marginX * 2;
-  ctx.save();
-  ctx.fillStyle = palette.ink;
-  ctx.font = `800 ${Math.round(w * 0.072)}px ${font}`;
-  ctx.textAlign = 'center';
-  wrapText(ctx, scene.headline, innerW, 2).forEach((ln, idx) => ctx.fillText(ln, cx, h * 0.28 + idx * w * 0.08));
+  const safeW = w - marginX * 2;
+  drawKineticHeadline(ctx, scene.headline, cx, h * 0.24, safeW, w * 0.076, w * 0.044, palette, localT, font, 2, scene.emphasisWord, voiceEnergy);
 
-  const left = scene.compareLeft || { label: 'Before', value: '—', ratio: 0.3 };
+  const left = scene.compareLeft || { label: 'Before', value: '—', ratio: 0.32 };
   const right = scene.compareRight || { label: 'After', value: '—', ratio: 0.88 };
-  const barH = h * 0.075;
-  const startY = h * 0.42;
+  const cardH = h * 0.13;
+  const startY = h * 0.36;
+  const gapY = h * 0.045;
 
   [
-    { item: left, color: palette.muted, y: startY },
-    { item: right, color: palette.accent, y: startY + barH + h * 0.07 },
-  ].forEach(({ item, color, y }, idx) => {
-    const p = easeOutQuart(Math.min(1, Math.max(0, (localT - idx * 0.14) / 0.5)));
+    { item: left, color: palette.muted, y: startY, isWinner: false },
+    { item: right, color: palette.accent, y: startY + cardH + gapY, isWinner: true },
+  ].forEach(({ item, color, y, isWinner }, idx) => {
+    const p = easeOutExpo(Math.min(1, Math.max(0, (localT - idx * 0.14) / 0.5)));
+    drawGlassCard(ctx, marginX, y, safeW, cardH, w * 0.04, palette, {
+      sheenProgress: isWinner ? Math.max(0, Math.min(1, (localT - 0.22) / 0.5)) : undefined,
+      glowColor: isWinner ? palette.accent : undefined,
+      energy: isWinner ? voiceEnergy : 0,
+    });
+
+    const pad = w * 0.048;
+    const innerW = safeW - pad * 2;
     ctx.fillStyle = palette.ink;
-    ctx.font = `700 ${Math.round(w * 0.04)}px ${font}`;
-    ctx.textAlign = 'left';
-    ctx.fillText(item.label, marginX, y - h * 0.018);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = color;
-    ctx.fillText(item.value, marginX + innerW, y - h * 0.018);
-    roundRectPath(ctx, marginX, y, innerW, barH, w * 0.025);
-    ctx.fillStyle = palette.surface;
+    drawSafeSingleLine(ctx, item.label, marginX + pad, y + cardH * 0.32, innerW * 0.62, w * 0.04, w * 0.024, 700, font, 'left');
+    ctx.fillStyle = isWinner ? palette.accentSecondary : palette.muted;
+    drawSafeSingleLine(ctx, item.value, marginX + safeW - pad, y + cardH * 0.32, innerW * 0.36, w * 0.042, w * 0.024, 800, font, 'right');
+
+    const barY = y + cardH * 0.56;
+    const barH = Math.max(12, cardH * 0.22);
+    roundRectPath(ctx, marginX + pad, barY, innerW, barH, 99);
+    ctx.fillStyle = hexToRgba(palette.ink, 0.1);
     ctx.fill();
-    roundRectPath(ctx, marginX, y, Math.max(w * 0.04, innerW * item.ratio * p), barH, w * 0.025);
-    ctx.fillStyle = color;
+
+    const fillW = Math.max(barH, innerW * clamp01(item.ratio) * p);
+    roundRectPath(ctx, marginX + pad, barY, fillW, barH, 99);
+    if (isWinner) {
+      const grad = ctx.createLinearGradient(marginX + pad, barY, marginX + pad + fillW, barY);
+      grad.addColorStop(0, palette.accent);
+      grad.addColorStop(1, palette.accentSecondary);
+      ctx.fillStyle = grad;
+    } else {
+      ctx.fillStyle = color;
+    }
     ctx.fill();
   });
+
+  // Floating VS badge centered cleanly between the two cards
+  const vsY = startY + cardH + gapY / 2;
+  const vsR = w * 0.046;
+  ctx.save();
+  ctx.translate(cx, vsY);
+  const vsPop = easeOutBack(Math.min(1, Math.max(0, (localT - 0.1) / 0.35)));
+  ctx.scale(vsPop, vsPop);
+  ctx.beginPath();
+  ctx.arc(0, 0, vsR, 0, Math.PI * 2);
+  ctx.fillStyle = palette.accent;
+  ctx.fill();
+  ctx.strokeStyle = palette.bg;
+  ctx.lineWidth = Math.max(3, w * 0.006);
+  ctx.stroke();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `800 ${Math.round(vsR * 0.68)}px ${font}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('VS', 0, 1);
   ctx.restore();
 }
 
@@ -634,21 +1166,33 @@ function drawConnectedPointsScene(
   w: number,
   h: number,
   localT: number,
-  font: string
+  font: string,
+  voiceEnergy: number
 ) {
+  const cx = w / 2;
   const marginX = w * APP_CONFIG.safeMarginX;
-  const innerW = w - marginX * 2;
+  const safeW = w - marginX * 2;
   const points = scene.points?.length ? scene.points.slice(0, 4) : [scene.headline];
-  const startY = h * 0.34;
-  const spacing = h * 0.1;
+  const hasHeader = points.length <= 3 && scene.headline && scene.headline !== points[0];
+  if (hasHeader) {
+    drawKineticHeadline(ctx, scene.headline, cx, h * 0.22, safeW, w * 0.072, w * 0.042, palette, localT, font, 2, scene.emphasisWord, voiceEnergy);
+  }
+
+  const startY = hasHeader ? h * 0.35 : h * 0.3;
+  const spacing = h * (points.length >= 4 ? 0.095 : 0.105);
+  const cardH = h * 0.076;
   const nodeR = w * 0.032;
-  const nodeX = marginX + nodeR * 1.4;
+  const nodeX = marginX + w * 0.068;
 
   if (points.length > 1) {
-    const spineProg = easeOutCubic(Math.min(1, localT / 0.65));
+    const spineProg = easeOutExpo(Math.min(1, localT / 0.65));
     ctx.save();
-    ctx.strokeStyle = palette.accent;
+    const grad = ctx.createLinearGradient(nodeX, startY, nodeX, startY + spacing * (points.length - 1));
+    grad.addColorStop(0, palette.accent);
+    grad.addColorStop(1, palette.accentSecondary);
+    ctx.strokeStyle = grad;
     ctx.lineWidth = Math.max(3, w * 0.008);
+    ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(nodeX, startY);
     ctx.lineTo(nodeX, startY + spacing * (points.length - 1) * spineProg);
@@ -657,28 +1201,34 @@ function drawConnectedPointsScene(
   }
 
   points.forEach((pt, i) => {
-    const reveal = easeOutCubic(Math.min(1, Math.max(0, (localT - i * 0.14) / 0.28)));
+    const reveal = easeOutBack(Math.min(1, Math.max(0, (localT - i * 0.12) / 0.3)));
+    const alpha = easeOutCubic(Math.min(1, Math.max(0, (localT - i * 0.12) / 0.22)));
     const py = startY + i * spacing;
     ctx.save();
-    ctx.globalAlpha = reveal;
+    ctx.globalAlpha = alpha;
     ctx.translate((1 - reveal) * w * 0.04, 0);
-    roundRectPath(ctx, marginX, py - h * 0.04, innerW, h * 0.08, w * 0.03);
-    ctx.fillStyle = palette.surface;
-    ctx.fill();
+
+    drawGlassCard(ctx, marginX, py - cardH / 2, safeW, cardH, w * 0.034, palette, {
+      sheenProgress: Math.max(0, Math.min(1, (localT - i * 0.12) / 0.45)),
+      energy: voiceEnergy * 0.4,
+    });
+
     ctx.beginPath();
     ctx.arc(nodeX, py, nodeR, 0, Math.PI * 2);
-    ctx.fillStyle = palette.accent;
+    ctx.fillStyle = i === points.length - 1 ? palette.accentSecondary : palette.accent;
     ctx.fill();
+
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = `700 ${Math.round(nodeR * 1.05)}px ${font}`;
+    ctx.font = `800 ${Math.round(nodeR * 1.02)}px ${font}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(String(i + 1), nodeX, py + 1);
+
+    const tx = nodeX + nodeR * 1.75;
+    const textMaxW = marginX + safeW - tx - w * 0.04;
     ctx.fillStyle = palette.ink;
-    ctx.font = `700 ${Math.round(w * 0.044)}px ${font}`;
-    ctx.textAlign = 'left';
-    const tx = nodeX + nodeR * 1.85;
-    ctx.fillText(truncateWithEllipsis(ctx, pt, marginX + innerW - tx - w * 0.03), tx, py + 1);
+    ctx.textBaseline = 'middle';
+    drawSafeSingleLine(ctx, pt, tx, py + 1, textMaxW, w * 0.042, w * 0.024, 700, font, 'left');
     ctx.restore();
   });
 }
@@ -691,46 +1241,35 @@ function drawKineticOrOrbitScene(
   h: number,
   localT: number,
   font: string,
-  has3D: boolean
+  has3D: boolean,
+  voiceEnergy: number
 ) {
   const cx = w / 2;
-  const maxW = w * (1 - APP_CONFIG.safeMarginX * 2);
-  const fontSize = scene.headline.length > 32 ? Math.round(w * 0.068) : Math.round(w * 0.086);
-  const centerY = has3D ? h * 0.56 : h * 0.44;
+  const safeW = w * (1 - APP_CONFIG.safeMarginX * 2);
+  const centerY = has3D ? h * 0.565 : h * 0.45;
 
   if (scene.sublabel) {
     ctx.save();
-    ctx.globalAlpha = easeOutCubic(Math.min(1, localT / 0.25));
+    const ep = easeOutCubic(Math.min(1, localT / 0.25));
+    ctx.globalAlpha = ep;
+    const pillText = scene.sublabel.toUpperCase();
+    ctx.font = `700 ${Math.round(w * 0.032)}px ${font}`;
+    const pillW = Math.min(safeW * 0.85, ctx.measureText(pillText).width + w * 0.075);
+    const pillH = Math.max(24, w * 0.064);
+    const pillY = centerY - h * 0.135;
+    roundRectPath(ctx, cx - pillW / 2, pillY - pillH / 2, pillW, pillH, 99);
+    ctx.fillStyle = hexToRgba(palette.accent, 0.14);
+    ctx.fill();
+    ctx.strokeStyle = hexToRgba(palette.accent, 0.36);
+    ctx.lineWidth = Math.max(1, w * 0.0025);
+    ctx.stroke();
     ctx.fillStyle = palette.accent;
-    ctx.font = `700 ${Math.round(w * 0.038)}px ${font}`;
-    ctx.textAlign = 'center';
-    ctx.fillText(scene.sublabel, cx, centerY - h * 0.085);
+    ctx.textBaseline = 'middle';
+    drawSafeSingleLine(ctx, pillText, cx, pillY + 1, pillW * 0.86, w * 0.032, w * 0.02, 700, font);
     ctx.restore();
   }
 
-  ctx.save();
-  ctx.font = `800 ${fontSize}px ${font}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  const lines = wrapText(ctx, scene.headline, maxW, 3);
-  const lineH = fontSize * 1.24;
-  const startY = centerY - ((lines.length - 1) * lineH) / 2;
-
-  lines.forEach((line, idx) => {
-    const lp = easeOutCubic(Math.min(1, Math.max(0, (localT - idx * 0.1) / 0.34)));
-    ctx.save();
-    ctx.globalAlpha = lp;
-    ctx.fillStyle = palette.ink;
-    ctx.fillText(line, cx, startY + idx * lineH + (1 - lp) * fontSize * 0.45);
-    ctx.restore();
-  });
-
-  const ruleProg = easeOutCubic(Math.min(1, Math.max(0, (localT - 0.18) / 0.38)));
-  const ruleW = w * 0.22 * ruleProg;
-  ctx.fillStyle = palette.accentSecondary;
-  roundRectPath(ctx, cx - ruleW / 2, startY + lines.length * lineH * 0.58 + fontSize * 0.24, ruleW, Math.max(5, w * 0.011), 99);
-  ctx.fill();
-  ctx.restore();
+  drawKineticHeadline(ctx, scene.headline, cx, centerY, safeW, w * 0.092, w * 0.048, palette, localT, font, 3, scene.emphasisWord, voiceEnergy);
 }
 
 function drawIconRevealScene(
@@ -741,21 +1280,30 @@ function drawIconRevealScene(
   h: number,
   localT: number,
   font: string,
-  has3D: boolean
+  has3D: boolean,
+  voiceEnergy: number
 ) {
   const cx = w / 2;
   if (!has3D) {
-    const iy = h * 0.34;
-    const box = Math.min(w * 0.26, h * 0.16);
+    const iy = h * 0.31;
+    const box = Math.min(w * 0.25, h * 0.15);
     ctx.save();
+    const g = ctx.createRadialGradient(cx, iy, box * 0.1, cx, iy, box * (0.95 + voiceEnergy * 0.15));
+    g.addColorStop(0, hexToRgba(palette.accent, 0.28 + voiceEnergy * 0.12));
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.arc(cx, iy, box * 0.68, 0, Math.PI * 2);
-    ctx.fillStyle = palette.surface;
+    ctx.arc(cx, iy, box * (0.95 + voiceEnergy * 0.15), 0, Math.PI * 2);
     ctx.fill();
+    drawGlassCard(ctx, cx - box * 0.65, iy - box * 0.65, box * 1.3, box * 1.3, box * 0.36, palette, {
+      sheenProgress: Math.max(0, Math.min(1, localT / 0.55)),
+      glowColor: palette.accent,
+      energy: voiceEnergy,
+    });
     ctx.restore();
     drawVectorIcon(ctx, scene.visual === 'none' ? 'spark' : scene.visual, cx, iy, box * 0.9, palette.accent, Math.min(1, localT / 0.45));
   }
-  drawKineticOrOrbitScene(ctx, scene, palette, w, h, localT, font, has3D);
+  drawKineticOrOrbitScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy);
 }
 
 function drawClosingScene(
@@ -766,106 +1314,222 @@ function drawClosingScene(
   h: number,
   localT: number,
   font: string,
-  has3D: boolean
+  has3D: boolean,
+  voiceEnergy: number,
+  logoImage?: HTMLImageElement | null,
+  brandName?: string
 ) {
   const cx = w / 2;
-  const badgeY = has3D ? h * 0.48 : h * 0.33;
-  const badgeR = w * 0.072;
-  const pop = easeOutBack(Math.min(1, localT / 0.38));
+  const safeW = w * (1 - APP_CONFIG.safeMarginX * 2);
+  const badgeY = has3D ? h * 0.45 : h * 0.34;
+  const pop = easeOutBack(Math.min(1, localT / 0.4));
 
-  ctx.save();
-  ctx.translate(cx, badgeY);
-  ctx.scale(0.8 + 0.2 * pop, 0.8 + 0.2 * pop);
-  ctx.beginPath();
-  ctx.arc(0, 0, badgeR, 0, Math.PI * 2);
-  ctx.fillStyle = palette.accent;
-  ctx.fill();
-  ctx.restore();
+  if (logoImage && (scene.showLogoHero !== false)) {
+    const logoMaxW = w * 0.48;
+    const logoMaxH = h * 0.12;
+    ctx.save();
+    ctx.translate(cx, badgeY);
+    ctx.scale((0.8 + 0.2 * pop) * (1 + voiceEnergy * 0.03), (0.8 + 0.2 * pop) * (1 + voiceEnergy * 0.03));
 
-  drawVectorIcon(ctx, scene.visual === 'none' ? 'check' : scene.visual, cx, badgeY, badgeR * 1.15, '#FFFFFF', Math.min(1, localT / 0.45));
+    const halo = ctx.createRadialGradient(0, 0, logoMaxH * 0.2, 0, 0, logoMaxW * 0.72);
+    halo.addColorStop(0, hexToRgba(palette.accent, 0.34 + voiceEnergy * 0.14));
+    halo.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(0, 0, logoMaxW * 0.72, 0, Math.PI * 2);
+    ctx.fill();
 
-  const entry = easeOutCubic(Math.min(1, Math.max(0, (localT - 0.1) / 0.32)));
-  ctx.save();
-  ctx.globalAlpha = entry;
-  ctx.fillStyle = palette.ink;
-  ctx.font = `800 ${Math.round(w * 0.088)}px ${font}`;
-  ctx.textAlign = 'center';
-  const lines = wrapText(ctx, scene.headline, w * 0.8, 2);
-  const startY = badgeY + badgeR + h * 0.058 + (1 - entry) * h * 0.02;
-  lines.forEach((ln, idx) => ctx.fillText(ln, cx, startY + idx * w * 0.105));
-  if (scene.sublabel) {
+    drawGlassCard(ctx, -logoMaxW * 0.56, -logoMaxH * 0.62, logoMaxW * 1.12, logoMaxH * 1.24, w * 0.055, palette, {
+      sheenProgress: Math.max(0, Math.min(1, (localT - 0.15) / 0.55)),
+      glowColor: palette.accent,
+      energy: voiceEnergy,
+    });
+    drawImageContain(ctx, logoImage, -logoMaxW * 0.46, -logoMaxH * 0.46, logoMaxW * 0.92, logoMaxH * 0.92);
+    ctx.restore();
+  } else {
+    const badgeR = w * 0.075;
+    ctx.save();
+    ctx.translate(cx, badgeY);
+    ctx.scale(0.8 + 0.2 * pop, 0.8 + 0.2 * pop);
+    const badgeGrad = ctx.createLinearGradient(-badgeR, -badgeR, badgeR, badgeR);
+    badgeGrad.addColorStop(0, palette.accent);
+    badgeGrad.addColorStop(1, palette.accentSecondary);
+    ctx.beginPath();
+    ctx.arc(0, 0, badgeR, 0, Math.PI * 2);
+    ctx.fillStyle = badgeGrad;
+    ctx.fill();
+    ctx.restore();
+    drawVectorIcon(ctx, scene.visual === 'none' ? 'check' : scene.visual, cx, badgeY, badgeR * 1.15, '#FFFFFF', Math.min(1, localT / 0.45));
+  }
+
+  drawKineticHeadline(ctx, scene.headline, cx, badgeY + h * 0.15, safeW, w * 0.088, w * 0.048, palette, localT, font, 2, scene.emphasisWord, voiceEnergy);
+
+  const sub = scene.sublabel || brandName;
+  if (sub) {
+    ctx.save();
+    ctx.globalAlpha = easeOutCubic(Math.min(1, Math.max(0, (localT - 0.18) / 0.3)));
     ctx.fillStyle = palette.muted;
-    ctx.font = `600 ${Math.round(w * 0.04)}px ${font}`;
-    ctx.fillText(scene.sublabel, cx, startY + lines.length * w * 0.105 + h * 0.008);
+    drawSafeSingleLine(ctx, sub, cx, badgeY + h * 0.245, safeW, w * 0.038, w * 0.024, 600, font);
+    ctx.restore();
+  }
+}
+
+/**
+ * Draws a sleek persistent brand logo watermark badge inside the top-left safe zone.
+ */
+function drawCornerBrandBadge(
+  ctx: CanvasRenderingContext2D,
+  logoImage: HTMLImageElement,
+  palette: ColorPalette,
+  w: number,
+  h: number
+) {
+  const marginX = w * APP_CONFIG.safeMarginX;
+  const topY = h * 0.068;
+  const maxW = w * 0.22;
+  const maxH = h * 0.042;
+  const padX = w * 0.022;
+  const padY = h * 0.008;
+
+  const iw = logoImage.naturalWidth || logoImage.width || 1;
+  const ih = logoImage.naturalHeight || logoImage.height || 1;
+  const scale = Math.min(maxW / iw, maxH / ih);
+  const drawW = iw * scale;
+  const drawH = ih * scale;
+
+  ctx.save();
+  drawGlassCard(ctx, marginX, topY, drawW + padX * 2, drawH + padY * 2, Math.min(99, (drawH + padY * 2) * 0.36), palette, { alpha: 0.92 });
+  ctx.drawImage(logoImage, marginX + padX, topY + padY, drawW, drawH);
+  ctx.restore();
+}
+
+/**
+ * Draws minimal voice-reactive equalizer micro-bars beside the top-right progress zone.
+ */
+function drawVoiceEqualizer(
+  ctx: CanvasRenderingContext2D,
+  palette: ColorPalette,
+  w: number,
+  h: number,
+  timeMs: number,
+  voiceEnergy: number
+) {
+  const rightX = w * (1 - APP_CONFIG.safeMarginX);
+  const cy = h * 0.09;
+  const barW = Math.max(3, w * 0.0075);
+  const gap = barW * 1.1;
+  const maxH = Math.max(14, h * 0.026);
+  const barCount = 4;
+
+  ctx.save();
+  for (let i = 0; i < barCount; i++) {
+    const phase = Math.sin(timeMs * 0.014 + i * 1.35) * 0.5 + 0.5;
+    const amp = 0.2 + voiceEnergy * (0.45 + 0.55 * phase);
+    const bh = Math.max(barW * 1.2, maxH * Math.min(1, amp));
+    const bx = rightX - (barCount - i) * (barW + gap) + gap;
+    ctx.fillStyle = i % 2 === 0 ? palette.accent : palette.accentSecondary;
+    roundRectPath(ctx, bx, cy - bh / 2, barW, bh, 99);
+    ctx.fill();
   }
   ctx.restore();
 }
 
 /**
- * Draws synced phrase captions with live word-by-word highlighting when word timestamps exist.
+ * Draws synced high-retention creator captions with guaranteed zero-overflow sizing
+ * and active-word spring pill highlighting (works both with Whisper word timestamps AND translated captions!).
  */
 function drawHighlightedCaption(
   ctx: CanvasRenderingContext2D,
-  text: string,
+  cue: { startMs: number; endMs: number; text: string },
   activeWords: WordTimestamp[] | undefined,
   timeMs: number,
   palette: ColorPalette,
   w: number,
   h: number,
-  font: string
+  font: string,
+  voiceEnergy: number
 ) {
-  const maxW = w * (1 - APP_CONFIG.safeMarginX * 2);
-  const fontSize = Math.round(w * 0.042);
+  const safeW = w * (1 - APP_CONFIG.safeMarginX * 2);
+  const { fontSize, lines, lineH } = fitTextToBox(ctx, cue.text, safeW - w * 0.08, w * 0.044, w * 0.026, 800, font, 2);
+  if (!lines.length) return;
+
   ctx.save();
-  ctx.font = `700 ${fontSize}px ${font}`;
-
-  const lines = wrapText(ctx, text, maxW - w * 0.08, 2);
-  if (!lines.length) {
-    ctx.restore();
-    return;
-  }
-
-  const lineH = fontSize * 1.36;
+  ctx.font = `800 ${fontSize}px ${font}`;
   const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width));
-  const padX = w * 0.044;
-  const padY = h * 0.015;
-  const boxW = Math.min(maxW, maxLineW + padX * 2);
-  const boxH = lines.length * lineH + padY * 1.8;
-  const boxBottom = h * (1 - APP_CONFIG.safeMarginBottom - 0.015);
+  const padX = w * 0.048;
+  const padY = h * 0.014;
+  const boxW = Math.min(safeW, maxLineW + padX * 2);
+  const boxH = lines.length * lineH + padY * 1.9;
+  const boxBottom = h * (1 - APP_CONFIG.safeMarginBottom - 0.01);
   const boxX = (w - boxW) / 2;
   const boxY = boxBottom - boxH;
-
   const dark = isDarkHex(palette.bg);
-  roundRectPath(ctx, boxX, boxY, boxW, boxH, w * 0.03);
-  ctx.fillStyle = dark ? 'rgba(248, 247, 244, 0.96)' : 'rgba(24, 24, 30, 0.92)';
+
+  // Subtle cue pop-in synced to vocal entrance
+  const cueProg = easeOutBack(clamp01((timeMs - cue.startMs) / 180));
+  ctx.translate(w / 2, boxY + boxH / 2);
+  const scale = (0.94 + 0.06 * cueProg) * (1 + voiceEnergy * 0.018);
+  ctx.scale(scale, scale);
+  ctx.translate(-w / 2, -(boxY + boxH / 2));
+
+  // Frosted high-contrast capsule
+  ctx.shadowColor = dark ? 'rgba(0,0,0,0.45)' : 'rgba(20,22,42,0.2)';
+  ctx.shadowBlur = w * 0.045;
+  ctx.shadowOffsetY = h * 0.008;
+  roundRectPath(ctx, boxX, boxY, boxW, boxH, Math.min(w * 0.036, boxH * 0.36));
+  ctx.fillStyle = dark ? 'rgba(250, 249, 246, 0.96)' : 'rgba(18, 20, 32, 0.93)';
   ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = dark ? 'rgba(255,255,255,0.65)' : hexToRgba(palette.accent, 0.38);
+  ctx.lineWidth = Math.max(1.2, w * 0.0026);
+  ctx.stroke();
 
-  const defaultTextColor = dark ? '#111116' : '#FAF9F6';
-  const activeWord = activeWords?.find((wd) => timeMs >= wd.startMs && timeMs < wd.endMs)?.word;
+  // Active word index (exact Whisper timestamps when available, else smooth proportional step)
+  const exactActiveWord = activeWords?.find((wd) => timeMs >= wd.startMs && timeMs < wd.endMs)?.word;
+  const flatTokens = lines.flatMap((l) => l.split(/\s+/).filter(Boolean));
+  const cueFrac = clamp01((timeMs - cue.startMs) / Math.max(120, cue.endMs - cue.startMs));
+  const estimatedActiveIdx = Math.min(flatTokens.length - 1, Math.floor(cueFrac * flatTokens.length));
 
+  const defaultTextColor = dark ? '#121420' : '#FAF9F6';
   ctx.textBaseline = 'middle';
+  let runningWordIdx = 0;
+
   lines.forEach((line, i) => {
-    const tokens = line.split(/\s+/);
+    const tokens = line.split(/\s+/).filter(Boolean);
+    const spaceW = ctx.measureText(' ').width;
     const totalW = ctx.measureText(line).width;
     let cursorX = w / 2 - totalW / 2;
-    const centerY = boxY + padY * 0.92 + (i + 0.5) * lineH;
+    const centerY = boxY + padY * 0.95 + (i + 0.5) * lineH;
 
     ctx.textAlign = 'left';
     tokens.forEach((tok, ti) => {
       const tw = ctx.measureText(tok).width;
-      const spaceW = ti < tokens.length - 1 ? ctx.measureText(' ').width : 0;
-      const isActive = Boolean(activeWord && tok.toLowerCase() === activeWord.toLowerCase());
+      const isActive = exactActiveWord
+        ? tok.toLowerCase().replace(/[.,!?।]/g, '') === exactActiveWord.toLowerCase().replace(/[.,!?।]/g, '')
+        : runningWordIdx === estimatedActiveIdx;
 
       if (isActive) {
-        roundRectPath(ctx, cursorX - w * 0.008, centerY - fontSize * 0.62, tw + w * 0.016, fontSize * 1.24, w * 0.014);
-        ctx.fillStyle = palette.accent;
+        const pillPadX = w * 0.011;
+        roundRectPath(
+          ctx,
+          cursorX - pillPadX,
+          centerY - fontSize * 0.62,
+          tw + pillPadX * 2,
+          fontSize * 1.24,
+          Math.max(6, fontSize * 0.24)
+        );
+        const pg = ctx.createLinearGradient(cursorX, centerY, cursorX + tw, centerY);
+        pg.addColorStop(0, palette.accent);
+        pg.addColorStop(1, palette.accentSecondary);
+        ctx.fillStyle = pg;
         ctx.fill();
         ctx.fillStyle = '#FFFFFF';
       } else {
         ctx.fillStyle = defaultTextColor;
       }
       ctx.fillText(tok, cursorX, centerY);
-      cursorX += tw + spaceW;
+      cursorX += tw + (ti < tokens.length - 1 ? spaceW : 0);
+      runningWordIdx++;
     });
   });
 
@@ -873,8 +1537,8 @@ function drawHighlightedCaption(
 }
 
 /**
- * Shared deterministic frame renderer combining:
- * Dynamic Background -> Three.js 3D Object & Particles -> Crisp Vector/Typography Scene -> Word-Highlighted Captions.
+ * Shared deterministic Codex-tier frame renderer combining:
+ * Aurora Mesh Background -> Three.js 3D Hero & Particles -> Glassmorphic / Product / Kinetic Scene -> Brand Badge & Live Equalizer -> Zero-Overflow Word-Highlighted Captions.
  */
 export function renderFrame(
   ctx: CanvasRenderingContext2D,
@@ -882,7 +1546,8 @@ export function renderFrame(
   rawTimeMs: number,
   opts: RenderOptions
 ): void {
-  const { width: w, height: h, showCaptions = true, threeCanvas } = opts;
+  const { width: w, height: h, showCaptions = true, threeCanvas, logoImage, productImage } = opts;
+  const voiceEnergy = clamp01(opts.voiceEnergy ?? 0);
   const font =
     opts.fontFamily ||
     (plan.typography === 'mono_data'
@@ -893,7 +1558,7 @@ export function renderFrame(
   const timeMs = Math.max(0, Math.min(plan.durationMs, rawTimeMs));
 
   ctx.save();
-  drawDynamicBackground(ctx, w, h, palette, timeMs, plan.style);
+  drawDynamicBackground(ctx, w, h, palette, timeMs, plan.style, voiceEnergy);
 
   const activeIdx = Math.max(
     0,
@@ -903,29 +1568,40 @@ export function renderFrame(
   const sceneSpan = Math.max(100, scene.endMs - scene.startMs);
   const localT = clamp01((timeMs - scene.startMs) / sceneSpan);
 
-  // Composite Three.js WebGL layer (3D hero objects + particles + camera motion)
-  const has3D = Boolean(threeCanvas && scene.object3d !== 'none');
-  if (has3D && threeCanvas) {
+  // Determine whether this scene showcases the user's Product Image hero card
+  const showingProductCard = Boolean(
+    productImage &&
+      scene.kind !== 'closing' &&
+      scene.kind !== 'chart_bar' &&
+      scene.kind !== 'comparison' &&
+      scene.kind !== 'connected_points' &&
+      (scene.showProduct || (activeIdx === 0 && plan.showProductImage))
+  );
+
+  // Composite Three.js WebGL layer (softened behind product showcase card so product stays crystal sharp)
+  const has3D = Boolean(threeCanvas && scene.object3d !== 'none' && !showingProductCard);
+  if (threeCanvas && scene.object3d !== 'none') {
     ctx.save();
-    ctx.globalAlpha = easeOutCubic(Math.min(1, localT / 0.25));
+    const base3dAlpha = showingProductCard ? 0.32 : 1;
+    ctx.globalAlpha = base3dAlpha * easeOutCubic(Math.min(1, localT / 0.24));
     ctx.drawImage(threeCanvas, 0, 0, w, h);
     ctx.restore();
   }
 
-  // Scene transition choreography
-  const enterT = easeOutCubic(Math.min(1, localT / 0.22));
+  // Transition choreography with crisp energy
+  const enterT = easeOutExpo(Math.min(1, localT / 0.24));
   let offsetX = 0;
-  let camScale = 1 + 0.028 * localT;
+  let camScale = 1 + 0.032 * localT + voiceEnergy * 0.012;
   let alpha = 1;
 
   if (scene.transition === 'slide') {
-    offsetX = (1 - enterT) * w * 0.1;
+    offsetX = (1 - enterT) * w * 0.14;
     alpha = 0.25 + 0.75 * enterT;
   } else if (scene.transition === 'zoom') {
-    camScale = 0.94 + 0.06 * enterT + 0.025 * localT;
+    camScale = 0.92 + 0.08 * enterT + 0.03 * localT;
     alpha = 0.3 + 0.7 * enterT;
   } else if (scene.transition === 'fade') {
-    alpha = 0.2 + 0.8 * enterT;
+    alpha = 0.18 + 0.82 * enterT;
   } else if (scene.transition === 'wipe') {
     ctx.save();
     ctx.beginPath();
@@ -937,67 +1613,104 @@ export function renderFrame(
     alpha *= clamp01((1 - localT) / 0.08);
   }
 
+  // STRICT GLOBAL SAFE-AREA CLIPPING so ZERO scene content can ever spill past horizontal video edges
   ctx.save();
+  ctx.beginPath();
+  ctx.rect(w * 0.03, 0, w * 0.94, h);
+  ctx.clip();
+
   ctx.translate(w / 2 + offsetX, h / 2);
   ctx.scale(camScale, camScale);
   ctx.translate(-w / 2, -h / 2);
   ctx.globalAlpha = alpha;
 
-  switch (scene.kind) {
-    case 'clock':
-      drawClockScene(ctx, scene, palette, w, h, localT, font, has3D);
-      break;
-    case 'timeline':
-      drawTimelineScene(ctx, scene, palette, w, h, localT, font, has3D);
-      break;
-    case 'counter':
-      drawCounterScene(ctx, scene, palette, w, h, localT, font, has3D);
-      break;
-    case 'chart_bar':
-      drawChartBarScene(ctx, scene, palette, w, h, localT, font);
-      break;
-    case 'comparison':
-      drawComparisonScene(ctx, scene, palette, w, h, localT, font);
-      break;
-    case 'connected_points':
-      drawConnectedPointsScene(ctx, scene, palette, w, h, localT, font);
-      break;
-    case 'icon_reveal':
-      drawIconRevealScene(ctx, scene, palette, w, h, localT, font, has3D);
-      break;
-    case 'closing':
-      drawClosingScene(ctx, scene, palette, w, h, localT, font, has3D);
-      break;
-    case 'orbit_3d':
-    case 'kinetic':
-    default:
-      drawKineticOrOrbitScene(ctx, scene, palette, w, h, localT, font, has3D);
-      break;
+  if (showingProductCard && productImage) {
+    // Dedicated studio flagship Product Showcase layout
+    drawProductHeroCard(ctx, productImage, palette, w / 2, h * 0.34, w * 0.64, h * 0.3, localT, timeMs, voiceEnergy);
+    const safeW = w * (1 - APP_CONFIG.safeMarginX * 2);
+    if (scene.sublabel) {
+      ctx.save();
+      ctx.fillStyle = palette.accentSecondary;
+      drawSafeSingleLine(ctx, scene.sublabel.toUpperCase(), w / 2, h * 0.545, safeW, w * 0.032, w * 0.022, 700, font);
+      ctx.restore();
+    }
+    drawKineticHeadline(ctx, scene.headline, w / 2, h * 0.625, safeW, w * 0.082, w * 0.044, palette, localT, font, 2, scene.emphasisWord, voiceEnergy);
+  } else {
+    switch (scene.kind) {
+      case 'clock':
+        drawClockScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy);
+        break;
+      case 'timeline':
+        drawTimelineScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy);
+        break;
+      case 'counter':
+        drawCounterScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy);
+        break;
+      case 'chart_bar':
+        drawChartBarScene(ctx, scene, palette, w, h, localT, font, voiceEnergy);
+        break;
+      case 'comparison':
+        drawComparisonScene(ctx, scene, palette, w, h, localT, font, voiceEnergy);
+        break;
+      case 'connected_points':
+        drawConnectedPointsScene(ctx, scene, palette, w, h, localT, font, voiceEnergy);
+        break;
+      case 'icon_reveal':
+        drawIconRevealScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy);
+        break;
+      case 'closing':
+        drawClosingScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy, logoImage, opts.brandName || plan.brandName);
+        break;
+      case 'orbit_3d':
+      case 'kinetic':
+      default:
+        drawKineticOrOrbitScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy);
+        break;
+    }
   }
   ctx.restore();
 
   if (scene.transition === 'wipe') {
+    // Glowing edge beam along the wipe edge
+    if (enterT > 0.02 && enterT < 0.98) {
+      ctx.save();
+      ctx.fillStyle = palette.accentSecondary;
+      ctx.fillRect(w * enterT - 3, 0, 6, h);
+      ctx.restore();
+    }
     ctx.restore();
   }
 
-  // Top progress rail inside safe zone
+  // Top gradient progress rail inside safe zone
   const progMargin = w * APP_CONFIG.safeMarginX;
   const progW = w - progMargin * 2;
-  const progY = h * 0.052;
-  ctx.fillStyle = hexToRgba(palette.ink, 0.12);
-  roundRectPath(ctx, progMargin, progY, progW, Math.max(4, h * 0.0042), 99);
+  const progY = h * 0.048;
+  const progH = Math.max(4, h * 0.0046);
+  ctx.fillStyle = hexToRgba(palette.ink, 0.14);
+  roundRectPath(ctx, progMargin, progY, progW, progH, 99);
   ctx.fill();
-  ctx.fillStyle = palette.accent;
-  roundRectPath(ctx, progMargin, progY, progW * (timeMs / Math.max(1, plan.durationMs)), Math.max(4, h * 0.0042), 99);
+  const progGrad = ctx.createLinearGradient(progMargin, progY, progMargin + progW, progY);
+  progGrad.addColorStop(0, palette.accent);
+  progGrad.addColorStop(1, palette.accentSecondary);
+  ctx.fillStyle = progGrad;
+  roundRectPath(ctx, progMargin, progY, progW * (timeMs / Math.max(1, plan.durationMs)), progH, 99);
   ctx.fill();
 
-  // Live word-highlighted captions
+  // Persistent Brand Logo corner badge (hidden only when closing hero already shows logo prominently)
+  if (logoImage && !(scene.kind === 'closing' && scene.showLogoHero !== false)) {
+    drawCornerBrandBadge(ctx, logoImage, palette, w, h);
+  }
+
+  // Voice-reactive micro equalizer bars (top-right safe corner)
+  drawVoiceEqualizer(ctx, palette, w, h, timeMs, voiceEnergy);
+
+  // Live zero-overflow word-highlighted captions
   if (showCaptions && plan.captions.length > 0) {
     const activeCaption =
       plan.captions.find((c) => timeMs >= c.startMs && timeMs < c.endMs) ||
       (timeMs >= plan.durationMs - 40 ? plan.captions[plan.captions.length - 1] : undefined);
     if (activeCaption) {
-      drawHighlightedCaption(ctx, activeCaption.text, plan.words, timeMs, palette, w, h, font);
+      drawHighlightedCaption(ctx, activeCaption, plan.words, timeMs, palette, w, h, font, voiceEnergy);
     }
   }
 

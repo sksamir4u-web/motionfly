@@ -20,9 +20,11 @@ import {
 } from 'lucide-react';
 import {
   APP_CONFIG,
+  VOICE_GENDER_DEFAULT,
   VOICE_OPTIONS,
   type ScenePlan,
   type StylePreset,
+  type VideoSourcesConfig,
   type VoiceId,
   type WordTimestamp,
 } from '../shared/sceneSchema.ts';
@@ -45,7 +47,9 @@ import {
   probeRawVideoFile,
   type RawVideoFraming,
 } from '../engine/rawVideoEditor.ts';
+import { makeCompactVisionThumbnail } from '../lib/imageTools.ts';
 import { VideoPreview } from './VideoPreview.tsx';
+import { VideoSourcesPanel } from './VideoSourcesPanel.tsx';
 import { useFirebase } from '../lib/firebaseContext.tsx';
 import { auth } from '../lib/firebase.ts';
 
@@ -118,12 +122,34 @@ export function StudioComposer({
   const [view, setView] = useState<ViewMode>('create');
   const [activeTab, setActiveTab] = useState<InputTab>('script');
 
-  // Script state
+  // Script & Video Sources state
   const [script, setScript] = useState('');
   const [voiceId, setVoiceId] = useState<VoiceId>('coral');
   const [style, setStyle] = useState<StylePreset>('auto');
   const [musicEnabled, setMusicEnabled] = useState(true);
   const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [videoSources, setVideoSources] = useState<VideoSourcesConfig>({
+    brandLogoUrl: null,
+    brandLogoRawUrl: null,
+    brandLogoBgRemoved: false,
+    autoRemoveLogoBg: true,
+    productImageUrl: null,
+    brandName: '',
+    dominantBrandColor: null,
+    voiceGender: 'female',
+    subtitleLanguage: 'hinglish',
+  });
+
+  const handleVideoSourcesChange = (next: VideoSourcesConfig) => {
+    setVideoSources(next);
+    // Keep OpenAI voice aligned whenever user switches Male / Female
+    if (next.voiceGender !== videoSources.voiceGender) {
+      const currentOpt = VOICE_OPTIONS.find((v) => v.id === voiceId);
+      if (!currentOpt || currentOpt.gender !== next.voiceGender) {
+        setVoiceId(VOICE_GENDER_DEFAULT[next.voiceGender]);
+      }
+    }
+  };
 
   // Audio state
   const [audioFile, setAudioFile] = useState<File | null>(null);
@@ -826,7 +852,37 @@ export function StudioComposer({
     const abortController = new AbortController();
     abortRef.current = abortController;
 
+    const buildVideoSourcesPayload = async () => {
+      const [logoThumb, productThumb] = await Promise.all([
+        videoSources.brandLogoUrl
+          ? makeCompactVisionThumbnail(videoSources.brandLogoUrl, 240, true).catch(() => undefined)
+          : Promise.resolve(undefined),
+        videoSources.productImageUrl
+          ? makeCompactVisionThumbnail(videoSources.productImageUrl, 256, false).catch(() => undefined)
+          : Promise.resolve(undefined),
+      ]);
+      return {
+        subtitleLanguage: videoSources.subtitleLanguage,
+        voiceGender: videoSources.voiceGender,
+        brandName: videoSources.brandName.trim() || undefined,
+        hasBrandLogo: Boolean(videoSources.brandLogoUrl),
+        hasProductImage: Boolean(videoSources.productImageUrl),
+        dominantBrandColor: videoSources.dominantBrandColor || undefined,
+        logoPreviewDataUrl: logoThumb,
+        productPreviewDataUrl: productThumb,
+      };
+    };
+
     try {
+      const sourcesPayload = await buildVideoSourcesPayload();
+      const sourceHints = {
+        hasBrandLogo: sourcesPayload.hasBrandLogo,
+        hasProductImage: sourcesPayload.hasProductImage,
+        brandName: sourcesPayload.brandName,
+        subtitleLanguage: sourcesPayload.subtitleLanguage,
+        voiceGender: sourcesPayload.voiceGender,
+      };
+
       if (activeTab === 'raw_video' && rawVideoFile) {
         setStage('designing_scenes');
         const transcriptForPlan =
@@ -843,6 +899,7 @@ export function StudioComposer({
             style,
             timingSource: rawVideoTranscript ? rawVideoTimingSource : 'estimated',
             words: rawVideoTranscript ? rawVideoWords : undefined,
+            videoSources: sourcesPayload,
           }),
         });
         const planParsed = await safeParseJson<{ plan?: ScenePlan; jobId?: string }>(planRes);
@@ -855,7 +912,8 @@ export function StudioComposer({
             rawVideoDurationMs,
             style,
             rawVideoTranscript ? rawVideoTimingSource : 'estimated',
-            rawVideoTranscript ? rawVideoWords : undefined
+            rawVideoTranscript ? rawVideoWords : undefined,
+            sourceHints
           );
         }
 
@@ -922,6 +980,8 @@ export function StudioComposer({
           body: JSON.stringify({
             script: activeText,
             voice: voiceId,
+            voiceGender: videoSources.voiceGender,
+            subtitleLanguage: videoSources.subtitleLanguage,
             estimatedDurationMs: estScriptMs,
           }),
         });
@@ -998,6 +1058,7 @@ export function StudioComposer({
           style,
           timingSource: activeTab === 'audio' ? audioTimingSource : 'estimated',
           words: activeTab === 'audio' ? audioWords : undefined,
+          videoSources: sourcesPayload,
         }),
       });
       const planParsed = await safeParseJson<{
@@ -1025,7 +1086,8 @@ export function StudioComposer({
           durationMs,
           style,
           activeTab === 'audio' ? audioTimingSource : 'estimated',
-          activeTab === 'audio' ? audioWords : undefined
+          activeTab === 'audio' ? audioWords : undefined,
+          sourceHints
         );
       }
 
@@ -1037,6 +1099,9 @@ export function StudioComposer({
         plan,
         voiceBuffer: voiceBuf,
         musicEnabled,
+        logoUrl: videoSources.brandLogoUrl,
+        productImageUrl: videoSources.productImageUrl,
+        brandName: videoSources.brandName.trim() || undefined,
         signal: abortController.signal,
         onProgress: (frac, nextStage) => {
           setRenderFraction(frac);
@@ -1578,8 +1643,15 @@ export function StudioComposer({
               </div>
             )}
 
+            {/* Video Sources Panel: Logo (auto BG removal), Product Image, Voice Gender, Subtitles */}
+            <VideoSourcesPanel
+              value={videoSources}
+              showVoiceGender={activeTab === 'script'}
+              onChange={handleVideoSourcesChange}
+            />
+
             {/* Customize accordion */}
-            <div className="mt-5 pt-4 border-t border-[#141624]/8">
+            <div className="mt-4 pt-3 border-t border-[#141624]/8">
               <button
                 type="button"
                 aria-expanded={customizeOpen}
@@ -1641,20 +1713,25 @@ export function StudioComposer({
 
                   {activeTab === 'script' && (
                     <div>
-                      <p className="text-xs font-medium text-[#141624] mb-2">Voice</p>
+                      <p className="text-xs font-medium text-[#141624] mb-2">Voice Tone</p>
                       <div className="grid grid-cols-2 gap-2">
                         {VOICE_OPTIONS.map((v) => (
                           <button
                             key={v.id}
                             type="button"
-                            onClick={() => setVoiceId(v.id)}
+                            onClick={() => {
+                              setVoiceId(v.id);
+                              setVideoSources((prev) => ({ ...prev, voiceGender: v.gender }));
+                            }}
                             className={`min-h-[44px] px-3 py-2 rounded-xl text-left border transition-colors cursor-pointer ${
                               voiceId === v.id
                                 ? 'bg-[#3730A3]/8 border-[#3730A3] text-[#141624]'
                                 : 'bg-[#F8F9FC] border-[#141624]/10 text-[#4E5369] hover:text-[#141624]'
                             }`}
                           >
-                            <span className="block text-xs font-semibold text-[#141624]">{v.label}</span>
+                            <span className="block text-xs font-semibold text-[#141624]">
+                              {v.label} <span className="text-[10px] font-medium text-[#737890] capitalize">({v.gender})</span>
+                            </span>
                             <span className="block text-[11px] text-[#4E5369]">{v.tone}</span>
                           </button>
                         ))}
@@ -1876,7 +1953,14 @@ export function StudioComposer({
               className="w-full max-w-[300px] aspect-[9/16] rounded-3xl bg-[#0D1020] shadow-[0_18px_48px_rgba(20,22,36,0.22)] object-cover"
             />
           ) : (
-            <VideoPreview plan={resultPlan} voiceBuffer={resultVoiceBuffer} musicEnabled={musicEnabled} />
+            <VideoPreview
+              plan={resultPlan}
+              voiceBuffer={resultVoiceBuffer}
+              musicEnabled={musicEnabled}
+              logoUrl={videoSources.brandLogoUrl}
+              productImageUrl={videoSources.productImageUrl}
+              brandName={videoSources.brandName.trim() || undefined}
+            />
           )}
 
           <div className="w-full max-w-[320px] mt-5 space-y-2.5">
