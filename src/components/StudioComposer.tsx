@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Check,
@@ -45,6 +46,7 @@ import {
 } from '../engine/rawVideoEditor.ts';
 import { VideoPreview } from './VideoPreview.tsx';
 import { useFirebase } from '../lib/firebaseContext.tsx';
+import { auth } from '../lib/firebase.ts';
 
 type ViewMode = 'create' | 'progress' | 'result';
 type InputTab = 'audio' | 'script' | 'raw_video';
@@ -171,6 +173,12 @@ export function StudioComposer({
   const [resultIsRawVideo, setResultIsRawVideo] = useState(false);
   const [savedToAccount, setSavedToAccount] = useState(false);
   const [saveWarning, setSaveWarning] = useState<string | null>(null);
+  const [videoDownloaded, setVideoDownloaded] = useState(false);
+  const [lastExhausted, setLastExhausted] = useState<{ exhausted: boolean; planId: string }>({
+    exhausted: false,
+    planId: 'free',
+  });
+  const postDownloadUpgradeTimerRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const codecInfo = useMemo(() => detectExportCodec(), []);
@@ -180,15 +188,31 @@ export function StudioComposer({
   // Keep viewport strictly locked on the processing screen on both mobile and desktop
   useEffect(() => {
     if (view !== 'progress') return;
-    const prevOverflow = document.body.style.overflow;
-    const prevOverscroll = document.body.style.overscrollBehavior;
+    // Blur any open mobile input/keyboard before locking viewport so browser stays at 1x scale
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevBodyOverscroll = document.body.style.overscrollBehavior;
+    const prevHtmlOverscroll = document.documentElement.style.overscrollBehavior;
     document.body.style.overflow = 'hidden';
     document.body.style.overscrollBehavior = 'none';
+    document.documentElement.style.overscrollBehavior = 'none';
     return () => {
-      document.body.style.overflow = prevOverflow;
-      document.body.style.overscrollBehavior = prevOverscroll;
+      document.body.style.overflow = prevBodyOverflow;
+      document.body.style.overscrollBehavior = prevBodyOverscroll;
+      document.documentElement.style.overscrollBehavior = prevHtmlOverscroll;
     };
   }, [view]);
+
+  useEffect(() => {
+    return () => {
+      if (postDownloadUpgradeTimerRef.current !== null) {
+        window.clearTimeout(postDownloadUpgradeTimerRef.current);
+        postDownloadUpgradeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Smoothly focus the finished video when switching to the result view
   useEffect(() => {
@@ -722,17 +746,24 @@ export function StudioComposer({
     setGenError(null);
     setSavedToAccount(false);
     setSaveWarning(null);
+    setVideoDownloaded(false);
+    setLastExhausted({ exhausted: false, planId: 'free' });
+    if (postDownloadUpgradeTimerRef.current !== null) {
+      window.clearTimeout(postDownloadUpgradeTimerRef.current);
+      postDownloadUpgradeTimerRef.current = null;
+    }
 
-    // Require Google login so 1 free lifetime credit is enforced per account
+    // Require Google login so 1 free lifetime credit is enforced per account (check live auth.currentUser too)
     let liveProfile = profile;
-    if (authReady && !user) {
+    const existingAuthUser = auth.currentUser || user;
+    if (authReady && !existingAuthUser) {
       const signedIn = await signInWithGoogle();
       if (!signedIn) {
         setGenError({ message: 'Sign in with Google to claim your 1 free watermark-free video (up to 40s).' });
         return;
       }
       liveProfile = await refreshProfile();
-    } else if (!liveProfile && user) {
+    } else if (!liveProfile && existingAuthUser) {
       liveProfile = await refreshProfile();
     }
 
@@ -869,14 +900,11 @@ export function StudioComposer({
           setSaveWarning(`Video rendered successfully, but could not sync history: ${saveOutcome.error}`);
         }
 
+        setLastExhausted({
+          exhausted: saveOutcome.creditsAfter !== null && saveOutcome.creditsAfter <= 0,
+          planId: saveOutcome.planId || liveProfile?.planId || 'free',
+        });
         setView('result');
-        if (saveOutcome.creditsAfter !== null && saveOutcome.creditsAfter <= 0) {
-          const planIdUsed = saveOutcome.planId || liveProfile?.planId || 'free';
-          const planLabel = planIdUsed === 'free' ? 'free video' : `${planIdUsed.toUpperCase()} plan`;
-          onOpenUpgrade(
-            `Your ${planLabel} limit is complete (0 videos left). Your Full HD video is ready to download below — upgrade anytime to create more!`
-          );
-        }
         return;
       }
 
@@ -1024,16 +1052,12 @@ export function StudioComposer({
         setSaveWarning(`Video rendered successfully, but could not sync history: ${saveOutcome.error}`);
       }
 
+      // Record whether this video used the last credit — upgrade popup opens ONLY AFTER user downloads it
+      setLastExhausted({
+        exhausted: saveOutcome.creditsAfter !== null && saveOutcome.creditsAfter <= 0,
+        planId: saveOutcome.planId || liveProfile?.planId || 'free',
+      });
       setView('result');
-
-      // Pop upgrade modal immediately when the user's very last credit hits 0
-      if (saveOutcome.creditsAfter !== null && saveOutcome.creditsAfter <= 0) {
-        const planIdUsed = saveOutcome.planId || liveProfile?.planId || 'free';
-        const planLabel = planIdUsed === 'free' ? 'free video' : `${planIdUsed.toUpperCase()} plan`;
-        onOpenUpgrade(
-          `Your ${planLabel} limit is complete (0 videos left). Your video is ready to download below — upgrade anytime to create more!`
-        );
-      }
     } catch (err) {
       setView('create');
       setGenError({
@@ -1670,14 +1694,16 @@ export function StudioComposer({
         </div>
       )}
 
-      {view === 'progress' && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Processing your video"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0B1026]/82 backdrop-blur-md overscroll-none"
-        >
-          <div className="relative w-full max-w-[440px] rounded-3xl bg-white border border-white/20 p-6 sm:p-7 shadow-[0_28px_80px_rgba(7,10,28,0.5)] overflow-hidden animate-fade-up">
+      {view === 'progress' &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Processing your video"
+            className="fixed inset-0 z-[70] h-[100dvh] w-full max-w-[100vw] overflow-hidden flex items-center justify-center p-4 bg-[#0B1026]/82 backdrop-blur-md overscroll-none touch-none"
+          >
+            <div className="relative w-full max-w-[420px] max-h-[90dvh] overflow-x-hidden overflow-y-auto rounded-3xl bg-white border border-white/20 p-5 sm:p-7 shadow-[0_28px_80px_rgba(7,10,28,0.5)] animate-fade-up">
             {/* Soft animated header aura */}
             <div
               aria-hidden="true"
@@ -1802,8 +1828,9 @@ export function StudioComposer({
               </button>
             </div>
           </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
 
       {view === 'result' && resultPlan && (
         <div className="py-4 flex flex-col items-center">
@@ -1823,17 +1850,38 @@ export function StudioComposer({
             {resultExport && (
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
                   triggerDownload(
                     resultExport.url,
                     resultPlan.scenes[0]?.headline || 'motionfly-ai-video',
                     resultExport.extension
-                  )
-                }
+                  );
+                  setVideoDownloaded(true);
+
+                  // Open upgrade popup ONLY AFTER the user downloads their last/free video
+                  const noCreditsLeft =
+                    lastExhausted.exhausted || (profile !== null && profile.creditsRemaining <= 0);
+                  if (noCreditsLeft) {
+                    const planLabel =
+                      lastExhausted.planId === 'free'
+                        ? 'free video'
+                        : `${lastExhausted.planId.toUpperCase()} plan video`;
+                    if (postDownloadUpgradeTimerRef.current !== null) {
+                      window.clearTimeout(postDownloadUpgradeTimerRef.current);
+                    }
+                    postDownloadUpgradeTimerRef.current = window.setTimeout(() => {
+                      onOpenUpgrade(
+                        `Your ${planLabel} is downloaded! Upgrade now to create more 40-second watermark-free Full HD videos.`
+                      );
+                    }, 1200);
+                  }
+                }}
                 className="w-full min-h-[48px] rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-[0_6px_20px_rgba(55,48,163,0.24)]"
               >
-                <Download className="h-4 w-4" />
-                {resultExport.extension === 'mp4'
+                {videoDownloaded ? <Check className="h-4 w-4" /> : <Download className="h-4 w-4" />}
+                {videoDownloaded
+                  ? 'Downloaded! Tap to save again'
+                  : resultExport.extension === 'mp4'
                   ? 'Download Full HD MP4'
                   : 'Download Full HD Video (WebM)'}
               </button>

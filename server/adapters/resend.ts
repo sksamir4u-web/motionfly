@@ -307,6 +307,167 @@ export async function sendEmailViaResend(params: {
   }
 }
 
+export function buildTrialCongratsEmailHtml(params: {
+  userName: string;
+  creditsAdded: number;
+  newBalance: number;
+  appUrl: string;
+  signatureHtml?: string;
+}): string {
+  const safeName = escapeHtml(params.userName || 'Creator');
+  const safeCredits = Math.max(1, Math.round(params.creditsAdded));
+  const safeBalance = Math.max(safeCredits, Math.round(params.newBalance));
+  const safeHref = sanitizeWebsiteHref(params.appUrl) || 'https://motionfly-ten.vercel.app';
+  const creditWord = safeCredits === 1 ? 'Credit' : 'Credits';
+
+  return `
+    <div style="margin:0;padding:24px 12px;background:#f4f5fb;font-family:Arial,Helvetica,sans-serif;color:#141624;">
+      <table cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:580px;margin:0 auto;background:#ffffff;border-radius:20px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 12px 32px rgba(20,22,36,0.08);">
+        <tr>
+          <td style="background:linear-gradient(135deg,#3730A3 0%,#0D9488 100%);padding:34px 28px;text-align:center;color:#ffffff;">
+            <div style="display:inline-block;padding:6px 14px;border-radius:999px;background:rgba(255,255,255,0.18);font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;margin-bottom:14px;">
+              🎉 Bonus Credit Unlocked
+            </div>
+            <h1 style="margin:0;font-size:26px;line-height:1.2;font-weight:800;color:#ffffff;">
+              Congratulations, ${safeName}!
+            </h1>
+            <p style="margin:10px 0 0;font-size:14px;line-height:1.5;color:rgba(255,255,255,0.92);">
+              Your bonus trial credit request has been approved by our team.
+            </p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:28px;">
+            <div style="background:#F0FDFA;border:1px solid #99F6E4;border-radius:16px;padding:20px;text-align:center;margin-bottom:22px;">
+              <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.8px;color:#0F766E;margin-bottom:4px;">
+                Added to Your Account
+              </div>
+              <div style="font-size:34px;font-weight:800;color:#3730A3;line-height:1.15;">
+                +${safeCredits} Full HD Video ${creditWord}
+              </div>
+              <div style="font-size:13px;color:#475569;margin-top:6px;">
+                Current Balance: <strong style="color:#0f172a;">${safeBalance} video credit${safeBalance === 1 ? '' : 's'}</strong> · No Watermark
+              </div>
+            </div>
+
+            <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#334155;">
+              We're excited to see what you create next! Use your bonus credit on any MotionFly AI studio feature:
+            </p>
+
+            <table cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 24px;">
+              <tr>
+                <td style="padding:6px 0;font-size:13.5px;color:#141624;">✅ <strong>Text to Video</strong> — AI voiceover + synced 3D scenes &amp; captions</td>
+              </tr>
+              <tr>
+                <td style="padding:6px 0;font-size:13.5px;color:#141624;">✅ <strong>Voice to Video</strong> — Upload audio or record live voiceover (up to 40s)</td>
+              </tr>
+              <tr>
+                <td style="padding:6px 0;font-size:13.5px;color:#141624;">✅ <strong>AI Raw Video Edit</strong> — Full HD 1080×1920 9:16 Reel polish</td>
+              </tr>
+            </table>
+
+            <div style="text-align:center;margin:8px 0 6px;">
+              <a href="${escapeHtml(safeHref)}" style="display:inline-block;background:#3730A3;color:#ffffff;text-decoration:none;font-size:15px;font-weight:700;padding:14px 32px;border-radius:12px;">
+                Create Your Video Now →
+              </a>
+            </div>
+
+            <p style="margin:18px 0 0;font-size:12px;line-height:1.5;color:#64748b;text-align:center;">
+              Export in Full HD 1080×1920 · 30 FPS · Free Download · Zero Watermark
+            </p>
+
+            ${params.signatureHtml || ''}
+          </td>
+        </tr>
+        <tr>
+          <td style="background:#f8f9fc;padding:14px 24px;text-align:center;font-size:11px;color:#737890;border-top:1px solid #e2e8f0;">
+            Sent by MotionFly AI · Powered by OpenAI
+          </td>
+        </tr>
+      </table>
+    </div>
+  `.trim();
+}
+
+export async function sendTrialCreditCongratsEmailViaResend(params: {
+  to: string;
+  userName: string;
+  creditsAdded: number;
+  newBalance: number;
+  appUrl?: string;
+}): Promise<{ ok: boolean; id?: string; error?: string; notConfigured?: boolean }> {
+  const cfg = getEffectiveEmailConfig();
+  const apiKey = cfg.apiKey.trim();
+  const fromEmail = cfg.fromEmail.trim();
+
+  if (!apiKey || !fromEmail) {
+    return {
+      ok: false,
+      notConfigured: true,
+      error: 'Resend API key or verified From Email is not configured yet.',
+    };
+  }
+
+  const fromHeader = fromEmail.includes('<')
+    ? fromEmail
+    : `${cfg.fromName || 'MotionFly AI Support'} <${fromEmail}>`;
+
+  const appUrl = params.appUrl || 'https://motionfly-ten.vercel.app';
+  const safeCredits = Math.max(1, Math.round(params.creditsAdded));
+  const safeBalance = Math.max(safeCredits, Math.round(params.newBalance));
+  const creditWord = safeCredits === 1 ? 'Credit' : 'Credits';
+  const sigHtml = cfg.signature.enabled ? buildBrandedSignatureHtml(cfg.signature) : '';
+
+  const textBody =
+    `🎉 Congratulations, ${params.userName || 'Creator'}!\n\n` +
+    `Your request for a bonus trial video has been approved!\n` +
+    `+${safeCredits} Full HD Video ${creditWord} added to your MotionFly AI account.\n` +
+    `Current balance: ${safeBalance} video credit${safeBalance === 1 ? '' : 's'} (40s · Full HD 1080×1920 · No Watermark).\n\n` +
+    `Create your next Reel right now:\n${appUrl}\n\n` +
+    `Thanks & regards,\n${cfg.signature.businessName || 'MotionFly AI'}`;
+
+  const payload: Record<string, unknown> = {
+    from: fromHeader,
+    to: [params.to.trim()],
+    subject: `🎉 Congratulations! +${safeCredits} Bonus Video ${creditWord} Added — MotionFly AI`,
+    text: textBody,
+    html: buildTrialCongratsEmailHtml({
+      userName: params.userName,
+      creditsAdded: safeCredits,
+      newBalance: safeBalance,
+      appUrl,
+      signatureHtml: sigHtml,
+    }),
+  };
+  if (cfg.replyTo && cfg.replyTo.includes('@')) {
+    payload.reply_to = cfg.replyTo.trim();
+  }
+
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json().catch(() => ({}))) as { id?: string; message?: string };
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: data.message || `Resend returned HTTP ${res.status}.`,
+      };
+    }
+    return { ok: true, id: data.id };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network error calling Resend API.',
+    };
+  }
+}
+
 function timingSafeHexOrStrEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a);
   const bufB = Buffer.from(b);

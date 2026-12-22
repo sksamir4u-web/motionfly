@@ -1,9 +1,25 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, Check, CheckCircle2, CreditCard, LogIn, ShieldCheck, X, Zap } from 'lucide-react';
-import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
+import {
+  AlertCircle,
+  Bell,
+  Check,
+  CheckCircle2,
+  CreditCard,
+  Gift,
+  Loader2,
+  LogIn,
+  ShieldCheck,
+  X,
+  Zap,
+} from 'lucide-react';
+import { doc, getDoc, runTransaction, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
 import { useFirebase } from '../lib/firebaseContext.tsx';
-import type { SubscriptionPlan, UserProfile } from '../lib/defaults.ts';
+import {
+  type SubscriptionPlan,
+  type TrialRequest,
+  type UserProfile,
+} from '../lib/defaults.ts';
 
 interface UpgradeModalProps {
   open: boolean;
@@ -60,13 +76,160 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
     gatewayLabel: string;
   } | null>(null);
 
+  // One-time extra trial request state
+  const [trialReqStatus, setTrialReqStatus] = useState<'loading' | 'available' | 'sent' | 'approved' | 'hidden'>('hidden');
+  const [trialReqBusy, setTrialReqBusy] = useState(false);
+  const [trialReqError, setTrialReqError] = useState<string | null>(null);
+  const [trialReqSentNow, setTrialReqSentNow] = useState(false);
+  const [showEmailOnlyFallback, setShowEmailOnlyFallback] = useState(false);
+
   useEffect(() => {
     if (open) {
       setSelectedId(initialPlanId || 'pro');
       setError(null);
       setActivatedOrder(null);
+      setTrialReqError(null);
+      setTrialReqSentNow(false);
+      setShowEmailOnlyFallback(false);
     }
   }, [open, initialPlanId]);
+
+  useEffect(() => {
+    if (!open || !user) {
+      setTrialReqStatus('hidden');
+      return;
+    }
+    const cacheKey = `mf_trial_req_sent_${user.uid}`;
+    try {
+      if (localStorage.getItem(cacheKey) === '1') {
+        // Already used once — do not re-show the request button
+        setTrialReqStatus('hidden');
+        return;
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    let active = true;
+    setTrialReqStatus('loading');
+    void getDoc(doc(db, 'trialRequests', user.uid))
+      .then((snap) => {
+        if (!active) return;
+        if (snap.exists()) {
+          const data = snap.data() as TrialRequest;
+          try {
+            localStorage.setItem(cacheKey, '1');
+          } catch {
+            // ignore
+          }
+          setTrialReqStatus(data.status === 'approved' ? 'approved' : 'hidden');
+        } else {
+          setTrialReqStatus('available');
+        }
+      })
+      .catch(() => {
+        if (active) setTrialReqStatus('available');
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [open, user]);
+
+  const submitTrialRequest = async (notificationsEnabled: boolean) => {
+    const activeUser = auth.currentUser || user;
+    if (!activeUser) return;
+    setTrialReqBusy(true);
+    setTrialReqError(null);
+    try {
+      const displayName = (profile?.displayName || activeUser.displayName || activeUser.email?.split('@')[0] || 'Creator')
+        .trim()
+        .slice(0, 100);
+      await setDoc(doc(db, 'trialRequests', activeUser.uid), {
+        id: activeUser.uid,
+        userId: activeUser.uid,
+        userEmail: (activeUser.email || '').slice(0, 120),
+        userName: displayName,
+        note: 'User wants 1 more trial video credit.',
+        notificationsEnabled,
+        status: 'pending',
+        userNotified: false,
+        congratsEmailed: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      try {
+        localStorage.setItem(`mf_trial_req_sent_${activeUser.uid}`, '1');
+      } catch {
+        // ignore
+      }
+      setTrialReqStatus('sent');
+      setTrialReqSentNow(true);
+      if (notificationsEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        try {
+          new Notification('Trial Request Sent — MotionFly AI', {
+            body: 'Admin received your note! You will get an alert as soon as +1 bonus credit is added.',
+            icon: '/pwa-192x192.png',
+          });
+        } catch {
+          // ignore notification constructor error on restricted mobile webviews
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.toLowerCase().includes('permission')) {
+        // Already exists (strict one-time rule)
+        try {
+          localStorage.setItem(`mf_trial_req_sent_${activeUser.uid}`, '1');
+        } catch {
+          // ignore
+        }
+        setTrialReqStatus('sent');
+        setTrialReqSentNow(true);
+      } else {
+        setTrialReqError('Could not send your request right now. Please try again.');
+      }
+    } finally {
+      setTrialReqBusy(false);
+    }
+  };
+
+  const handleRequestExtraTrial = async () => {
+    setTrialReqError(null);
+    if (!user) {
+      await signInWithGoogle();
+      return;
+    }
+
+    // If browser doesn't support Notifications (e.g. non-installed iOS Safari tab), proceed with email/in-app notice
+    if (typeof window === 'undefined' || typeof Notification === 'undefined') {
+      await submitTrialRequest(false);
+      return;
+    }
+
+    if (Notification.permission === 'granted') {
+      await submitTrialRequest(true);
+      return;
+    }
+
+    // Request browser notification permission first as required
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission === 'granted') {
+        await submitTrialRequest(true);
+      } else {
+        setShowEmailOnlyFallback(true);
+        setTrialReqError(
+          'Please click "Allow" on browser notifications so we can alert you instantly when admin adds your 1 bonus trial credit.'
+        );
+      }
+    } catch {
+      setShowEmailOnlyFallback(true);
+      setTrialReqError(
+        'Could not prompt notification permission. Allow notifications in browser settings or send request via email alert only.'
+      );
+    }
+  };
 
   if (!open) return null;
 
@@ -486,6 +649,73 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
                 `Pay ₹${selectedPlan?.priceInr} & Activate ${selectedPlan?.name} Now`
               )}
             </button>
+
+            {/* One-time bonus trial video request */}
+            {trialReqStatus === 'available' && (
+              <div className="rounded-2xl border border-[#F59E0B]/35 bg-gradient-to-r from-[#FFFBEB] to-[#F0FDFA] p-4 space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="h-9 w-9 rounded-xl bg-[#F59E0B]/15 text-[#B45309] flex items-center justify-center shrink-0">
+                      <Gift className="h-4.5 w-4.5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-extrabold text-[#141624] leading-tight">
+                        Want 1 more trial video?
+                      </p>
+                      <p className="text-xs text-[#4E5369] mt-0.5 leading-snug">
+                        One-time request. Allow notifications so you get alerted the moment admin adds +1 bonus credit.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={trialReqBusy}
+                    onClick={() => void handleRequestExtraTrial()}
+                    className="min-h-[40px] px-4 rounded-xl bg-[#141624] hover:bg-[#23273E] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {trialReqBusy ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        Sending…
+                      </>
+                    ) : (
+                      <>
+                        <Bell className="h-3.5 w-3.5" />
+                        Send Request
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {trialReqError && (
+                  <div className="rounded-xl bg-white/90 border border-[#FCD34D] px-3 py-2 text-[11px] text-[#92400E] space-y-1.5">
+                    <p>{trialReqError}</p>
+                    {showEmailOnlyFallback && (
+                      <button
+                        type="button"
+                        disabled={trialReqBusy}
+                        onClick={() => void submitTrialRequest(false)}
+                        className="font-bold text-[#3730A3] underline cursor-pointer"
+                      >
+                        Send request with email alert instead
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {trialReqSentNow && (
+              <div className="rounded-2xl border border-[#0D9488]/30 bg-[#F0FDFA] p-3.5 flex items-start gap-2.5 text-xs text-[#0F766E]">
+                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">Request sent to admin!</p>
+                  <p className="mt-0.5 text-[#0F766E]/90">
+                    You&apos;ll receive an automatic notification &amp; congratulation email as soon as your 1 bonus trial credit is added.
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

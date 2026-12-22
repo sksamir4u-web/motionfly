@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Bell,
   Check,
   CheckCircle2,
   CloudUpload,
@@ -9,6 +10,7 @@ import {
   Eye,
   EyeOff,
   Film,
+  Gift,
   HelpCircle,
   LifeBuoy,
   Lock,
@@ -37,15 +39,18 @@ import {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
 import { useFirebase } from '../lib/firebaseContext.tsx';
 import {
+  DEFAULT_EMAIL_SETTINGS,
   DEFAULT_PAYMENT_SETTINGS,
   DEFAULT_PLANS,
   DEFAULT_SAMPLES,
   formatTimestamp,
   type ContactMessage,
+  type EmailSettingsPublic,
   type PaymentGatewayMode,
   type SampleVideo,
   type SubscriptionOrder,
   type SubscriptionPlan,
+  type TrialRequest,
   type UserProfile,
 } from '../lib/defaults.ts';
 import type { StylePreset } from '../shared/sceneSchema.ts';
@@ -81,6 +86,9 @@ export function AdminPanel() {
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
   const [samples, setSamples] = useState<SampleVideo[]>([]);
   const [messages, setMessages] = useState<ContactMessage[]>([]);
+  const [trialRequests, setTrialRequests] = useState<TrialRequest[]>([]);
+  const [busyTrialId, setBusyTrialId] = useState<string | null>(null);
+  const emailHydratedRef = useRef(false);
 
   // Credit editor state
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
@@ -206,6 +214,15 @@ export function AdminPanel() {
           setMessages(rows);
         },
         (err) => console.error('Admin messages error:', err)
+      ),
+      onSnapshot(
+        query(collection(db, 'trialRequests'), limit(100)),
+        (snap) => {
+          const rows = snap.docs.map((d) => d.data() as TrialRequest);
+          rows.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+          setTrialRequests(rows);
+        },
+        (err) => console.error('Admin trialRequests error:', err)
       ),
     ];
 
@@ -450,17 +467,190 @@ export function AdminPanel() {
     }
   };
 
+  const sendCongratsEmailWithHydration = async (params: {
+    toEmail: string;
+    toName: string;
+    creditsAdded: number;
+    newBalance: number;
+  }): Promise<{ emailed: boolean; message?: string }> => {
+    try {
+      const idToken = await getIdToken(false);
+      const token = idToken || pinToken;
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      };
+
+      // Hydrate Resend secrets from Firestore onto serverless runtime once per admin load
+      if (!emailHydratedRef.current) {
+        const [pubSnap, secSnap] = await Promise.all([
+          getDoc(doc(db, 'settings', 'emailPublic')).catch(() => null),
+          getDoc(doc(db, 'adminSecrets', 'email')).catch(() => null),
+        ]);
+        const pub = pubSnap?.exists()
+          ? ({ ...DEFAULT_EMAIL_SETTINGS, ...pubSnap.data() } as Omit<EmailSettingsPublic, 'updatedAt'>)
+          : { ...DEFAULT_EMAIL_SETTINGS };
+        const sec = secSnap?.exists()
+          ? (secSnap.data() as { resendApiKey?: string; resendWebhookSecret?: string })
+          : {};
+        await fetch('/api/admin/email/config', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers,
+          body: JSON.stringify({
+            apiKey: String(sec.resendApiKey || ''),
+            webhookSecret: String(sec.resendWebhookSecret || ''),
+            fromName: pub.fromName,
+            fromEmail: pub.fromEmail,
+            replyTo: pub.replyTo,
+            inboundEnabled: pub.inboundEnabled,
+            outboundEnabled: pub.outboundEnabled,
+            signature: {
+              enabled: pub.signatureEnabled,
+              layout:
+                pub.signatureLayout === 'stacked' || pub.signatureLayout === 'minimal'
+                  ? pub.signatureLayout
+                  : 'side-by-side',
+              color: pub.signatureColor,
+              logoUrl: pub.signatureLogoUrl || '',
+              businessName: pub.signatureBusinessName,
+              tagline: pub.signatureTagline,
+              phone: pub.signaturePhone,
+              email: pub.signatureEmail,
+              website: pub.signatureWebsite,
+              address: pub.signatureAddress,
+            },
+          }),
+        }).catch(() => {});
+        emailHydratedRef.current = true;
+      }
+
+      const res = await fetch('/api/admin/email/trial-congrats', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: JSON.stringify({
+          toEmail: params.toEmail,
+          toName: params.toName,
+          creditsAdded: params.creditsAdded,
+          newBalance: params.newBalance,
+          appUrl: typeof window !== 'undefined' ? window.location.origin : 'https://motionfly-ten.vercel.app',
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; emailed?: boolean; message?: string };
+      return { emailed: Boolean(res.ok && data.emailed), message: data.message };
+    } catch {
+      return { emailed: false, message: 'Network error sending congratulation email.' };
+    }
+  };
+
+  const handleApproveTrialRequest = async (reqItem: TrialRequest) => {
+    const targetUser = users.find((u) => u.uid === reqItem.userId);
+    if (!targetUser) {
+      flash('err', 'User profile not found for this trial request.');
+      return;
+    }
+    setBusyTrialId(reqItem.id);
+    try {
+      const nextBalance = (targetUser.creditsRemaining || 0) + 1;
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', targetUser.uid), {
+        creditsRemaining: nextBalance,
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'trialRequests', reqItem.id), {
+        status: 'approved',
+        userNotified: false,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+
+      const emailResult = await sendCongratsEmailWithHydration({
+        toEmail: targetUser.email,
+        toName: targetUser.displayName || reqItem.userName || 'Creator',
+        creditsAdded: 1,
+        newBalance: nextBalance,
+      });
+
+      if (emailResult.emailed) {
+        await updateDoc(doc(db, 'trialRequests', reqItem.id), {
+          congratsEmailed: true,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+        flash('ok', `Added +1 trial credit to ${targetUser.email} & sent congratulation email!`);
+      } else {
+        flash(
+          'ok',
+          `Added +1 trial credit to ${targetUser.email} (notification triggered). Email skipped: ${emailResult.message || 'Configure Resend in Mailbox tab.'}`
+        );
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `trialRequests/${reqItem.id}`);
+    } finally {
+      setBusyTrialId(null);
+    }
+  };
+
+  const handleDeclineTrialRequest = async (reqItem: TrialRequest) => {
+    setBusyTrialId(reqItem.id);
+    try {
+      await updateDoc(doc(db, 'trialRequests', reqItem.id), {
+        status: 'declined',
+        updatedAt: serverTimestamp(),
+      });
+      flash('ok', `Declined bonus trial request from ${reqItem.userEmail}.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `trialRequests/${reqItem.id}`);
+    } finally {
+      setBusyTrialId(null);
+    }
+  };
+
   const handleSaveUserEdit = async (u: UserProfile) => {
     const credits = Math.max(0, Math.min(100000, Math.round(Number(editCredits) || 0)));
     const safePlan = slugifyId(editPlanId || 'free', 'free');
+    const added = credits - (u.creditsRemaining || 0);
     try {
-      await updateDoc(doc(db, 'users', u.uid), {
+      const pendingTrial = trialRequests.find((r) => r.userId === u.uid && r.status === 'pending');
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', u.uid), {
         creditsRemaining: credits,
         planId: safePlan,
         updatedAt: serverTimestamp(),
       });
+      if (added > 0 && pendingTrial) {
+        batch.update(doc(db, 'trialRequests', pendingTrial.id), {
+          status: 'approved',
+          userNotified: false,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
       setEditingUserId(null);
-      flash('ok', `Updated ${u.email}: ${credits} credits (${safePlan}).`);
+
+      // Auto-send branded congratulation email whenever admin adds credits (+1 or more)
+      if (added > 0) {
+        const emailResult = await sendCongratsEmailWithHydration({
+          toEmail: u.email,
+          toName: u.displayName || 'Creator',
+          creditsAdded: added,
+          newBalance: credits,
+        });
+        if (emailResult.emailed && pendingTrial) {
+          await updateDoc(doc(db, 'trialRequests', pendingTrial.id), {
+            congratsEmailed: true,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+        flash(
+          'ok',
+          emailResult.emailed
+            ? `Updated ${u.email}: +${added} credit${added === 1 ? '' : 's'} added & congratulation email sent!`
+            : `Updated ${u.email}: ${credits} credits (${safePlan}). Notification sent; email skipped (${emailResult.message || 'set Resend API in Mailbox'}).`
+        );
+      } else {
+        flash('ok', `Updated ${u.email}: ${credits} credits (${safePlan}).`);
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${u.uid}`);
     }
@@ -712,10 +902,15 @@ export function AdminPanel() {
   };
 
   const pendingOrdersCount = orders.filter((o) => o.status === 'pending').length;
+  const pendingTrials = trialRequests.filter((r) => r.status === 'pending');
 
   const tabs: Array<{ id: AdminTab; label: string; icon: typeof Users }> = [
     { id: 'overview', label: 'Overview', icon: Database },
-    { id: 'users', label: `Users (${users.length})`, icon: Users },
+    {
+      id: 'users',
+      label: pendingTrials.length > 0 ? `Users (${users.length}) · ${pendingTrials.length} Trial` : `Users (${users.length})`,
+      icon: Users,
+    },
     { id: 'subscriptions', label: `Orders (${pendingOrdersCount})`, icon: CreditCard },
     { id: 'payments', label: 'Payments', icon: Settings2 },
     { id: 'plans', label: `Plans (${plans.length})`, icon: ShieldCheck },
@@ -810,9 +1005,9 @@ export function AdminPanel() {
               value: users.filter((u) => Boolean(u.freeVideoUsed)).length,
               color: 'text-[#0D9488]',
             },
+            { label: 'Trial Requests', value: pendingTrials.length, color: 'text-[#D97706]' },
             { label: 'Pending Orders', value: pendingOrdersCount, color: 'text-[#B45309]' },
             { label: 'Active Plans', value: plans.length, color: 'text-[#3730A3]' },
-            { label: 'Sample Reels', value: samples.length, color: 'text-[#0D9488]' },
           ].map((stat) => (
             <div key={stat.label} className="bg-white rounded-2xl border border-[#141624]/10 p-5">
               <p className="text-xs text-[#4E5369]">{stat.label}</p>
@@ -825,8 +1020,67 @@ export function AdminPanel() {
       )}
 
       {tab === 'users' && (
-        <div className="bg-white rounded-2xl border border-[#141624]/10 overflow-x-auto">
-          <table className="w-full text-sm text-left min-w-[780px]">
+        <div className="space-y-4">
+          {pendingTrials.length > 0 && (
+            <div className="rounded-2xl border border-[#F59E0B]/35 bg-[#FFFBEB]/80 p-4 sm:p-5 space-y-3">
+              <div className="flex items-center gap-2 text-sm font-extrabold text-[#92400E]">
+                <Gift className="h-4.5 w-4.5 text-[#D97706]" />
+                <span>Bonus Trial Video Requests ({pendingTrials.length})</span>
+              </div>
+              <div className="space-y-2.5">
+                {pendingTrials.map((reqItem) => {
+                  const busy = busyTrialId === reqItem.id;
+                  return (
+                    <div
+                      key={reqItem.id}
+                      className="rounded-xl bg-white border border-[#FCD34D]/60 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-sm text-[#141624]">{reqItem.userName || 'Creator'}</span>
+                          <span className="text-xs text-[#737890]">{reqItem.userEmail}</span>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1 ${
+                              reqItem.notificationsEnabled
+                                ? 'bg-[#F0FDFA] text-[#0F766E]'
+                                : 'bg-[#F1F5F9] text-[#475569]'
+                            }`}
+                          >
+                            <Bell className="h-2.5 w-2.5" />
+                            {reqItem.notificationsEnabled ? 'Alerts Allowed' : 'Email Only'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#92400E] font-medium">
+                          Note: {reqItem.note} · {formatTimestamp(reqItem.createdAt)}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleApproveTrialRequest(reqItem)}
+                          className="min-h-[38px] px-3.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-60 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          {busy ? 'Adding…' : '+1 Credit & Send Congrats Mail'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleDeclineTrialRequest(reqItem)}
+                          className="min-h-[38px] px-3 rounded-xl border border-[#141624]/15 bg-white hover:bg-[#FEF2F2] text-[#737890] hover:text-[#B91C1C] text-xs font-semibold cursor-pointer"
+                        >
+                          Decline
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="bg-white rounded-2xl border border-[#141624]/10 overflow-x-auto">
+            <table className="w-full text-sm text-left min-w-[780px]">
             <thead>
               <tr className="border-b border-[#141624]/8 text-xs text-[#737890]">
                 <th className="py-3 px-4 font-medium">User</th>
@@ -949,6 +1203,7 @@ export function AdminPanel() {
               )}
             </tbody>
           </table>
+        </div>
         </div>
       )}
 

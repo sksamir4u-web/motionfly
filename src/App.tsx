@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { LogIn, Menu } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Gift, LogIn, Menu, X } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { FirebaseProvider, useFirebase } from './lib/firebaseContext.tsx';
 import type { NavPage } from './lib/defaults.ts';
@@ -57,8 +57,18 @@ function readInitialPageFromUrl(): NavPage {
 }
 
 function AppShell() {
-  const { user, profile, authBusy, authError, clearAuthError, plans, samples, signInWithGoogle } =
-    useFirebase();
+  const {
+    user,
+    profile,
+    authBusy,
+    authError,
+    clearAuthError,
+    creditBonusNotice,
+    dismissCreditBonusNotice,
+    plans,
+    samples,
+    signInWithGoogle,
+  } = useFirebase();
 
   const [activePage, setActivePage] = useState<NavPage>(() => readInitialPageFromUrl());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -75,7 +85,6 @@ function AppShell() {
     tab: BannerTargetTab;
     nonce: number;
   } | null>(null);
-  const prevCreditsRef = useRef<number | null>(null);
 
   // Sync browser Back/Forward navigation with activePage
   useEffect(() => {
@@ -85,24 +94,6 @@ function AppShell() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
-
-  // Immediately open upgrade popup whenever ANY user's plan limit hits 0 (live transition)
-  useEffect(() => {
-    const current = profile?.creditsRemaining ?? null;
-    if (user && current !== null) {
-      if (prevCreditsRef.current !== null && prevCreditsRef.current > 0 && current <= 0) {
-        const planLabel = profile?.planId === 'free' ? 'free video' : `${(profile?.planId || 'current').toUpperCase()} plan`;
-        setUpgradeReason(
-          `Your ${planLabel} limit is finished (0 videos left). Upgrade to Starter (5), Pro (25), or Business (60) to keep creating.`
-        );
-        setUpgradePlanId('pro');
-        setUpgradeOpen(true);
-      }
-      prevCreditsRef.current = current;
-    } else if (!user) {
-      prevCreditsRef.current = null;
-    }
-  }, [user, profile?.creditsRemaining, profile?.planId]);
 
   const navigate = (page: NavPage) => {
     const targetPath = PAGE_TO_PATH[page] || '/';
@@ -146,7 +137,7 @@ function AppShell() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F8F9FC] text-[#141624] flex flex-col">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-[#F8F9FC] text-[#141624] flex flex-col">
       <OfflineIndicator />
 
       <Sidebar
@@ -159,7 +150,7 @@ function AppShell() {
       />
 
       {/* Main Content Area offset for Desktop Sidebar */}
-      <div className="flex-1 flex flex-col lg:pl-[240px]">
+      <div className="flex-1 min-w-0 w-full flex flex-col lg:pl-[240px]">
         {/* Mobile & Tablet compact top header (<= 64px height) */}
         <header className="lg:hidden sticky top-0 z-30 h-14 px-3 bg-white/95 backdrop-blur-md border-b border-[#141624]/8 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -209,13 +200,51 @@ function AppShell() {
           )}
         </header>
 
+        {creditBonusNotice && (
+          <div className="mx-3 mt-3 lg:mx-8 rounded-2xl bg-gradient-to-r from-[#3730A3] to-[#0D9488] text-white px-4 py-3 shadow-[0_12px_30px_rgba(55,48,163,0.22)] flex flex-wrap items-center justify-between gap-3 animate-fade-up">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="h-9 w-9 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
+                <Gift className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-extrabold leading-tight">
+                  Congratulations! +{creditBonusNotice.added} Bonus Credit{creditBonusNotice.added === 1 ? '' : 's'} Added!
+                </p>
+                <p className="text-xs text-white/90 tabular-nums">
+                  Your balance is now {creditBonusNotice.newBalance} Full HD video{creditBonusNotice.newBalance === 1 ? '' : 's'}.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  dismissCreditBonusNotice();
+                  scrollToStudio();
+                }}
+                className="min-h-[36px] px-3.5 rounded-xl bg-white text-[#3730A3] hover:bg-white/90 text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                Create Video Now
+              </button>
+              <button
+                type="button"
+                onClick={dismissCreditBonusNotice}
+                aria-label="Dismiss notification"
+                className="h-8 w-8 rounded-lg hover:bg-white/15 flex items-center justify-center cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {authError && (
-          <div className="mx-4 mt-3 lg:mx-8 rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-4 py-2.5 text-xs text-[#991B1B] flex items-center justify-between gap-3">
-            <span>{authError}</span>
+          <div className="mx-3 mt-3 lg:mx-8 min-w-0 overflow-hidden rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-3.5 py-2.5 text-xs text-[#991B1B] flex items-start justify-between gap-3">
+            <span className="min-w-0 flex-1 break-words leading-relaxed">{authError}</span>
             <button
               type="button"
               onClick={clearAuthError}
-              className="font-bold underline cursor-pointer whitespace-nowrap"
+              className="font-bold underline cursor-pointer whitespace-nowrap shrink-0"
             >
               Dismiss
             </button>

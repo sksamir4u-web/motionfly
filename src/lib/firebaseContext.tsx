@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -24,7 +25,6 @@ import {
   query,
   runTransaction,
   serverTimestamp,
-  setDoc,
   updateDoc,
   where,
   type Unsubscribe,
@@ -60,6 +60,8 @@ interface FirebaseContextValue {
   plans: SubscriptionPlan[];
   samples: SampleVideo[];
   paymentSettings: PaymentSettingsPublic;
+  creditBonusNotice: { added: number; newBalance: number } | null;
+  dismissCreditBonusNotice: () => void;
   signInWithGoogle: () => Promise<User | null>;
   signOutUser: () => Promise<void>;
   refreshProfile: () => Promise<UserProfile | null>;
@@ -100,6 +102,9 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   const [firestoreOnline, setFirestoreOnline] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [creditBonusNotice, setCreditBonusNotice] = useState<{ added: number; newBalance: number } | null>(null);
+  const inFlightProfileRef = useRef<Map<string, Promise<UserProfile | null>>>(new Map());
+  const prevCreditsRef = useRef<number | null>(null);
   const [plans, setPlans] = useState<SubscriptionPlan[]>(
     DEFAULT_PLANS.map((p) => ({ ...p, updatedAt: null }))
   );
@@ -223,12 +228,16 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     if (!firebaseUser.emailVerified) {
       return null;
     }
-    const ref = doc(db, 'users', firebaseUser.uid);
-    try {
-      const snap = await getDoc(ref);
-      if (snap.exists()) {
-        return snap.data() as UserProfile;
-      }
+
+    // Deduplicate concurrent calls (e.g. signInWithGoogle + onAuthStateChanged firing together)
+    // so two simultaneous setDoc() calls never collide as an invalid update on users/{uid}.
+    const existingPromise = inFlightProfileRef.current.get(firebaseUser.uid);
+    if (existingPromise) {
+      return existingPromise;
+    }
+
+    const work = (async (): Promise<UserProfile | null> => {
+      const ref = doc(db, 'users', firebaseUser.uid);
       const cleanName = (firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Creator')
         .trim()
         .slice(0, 80);
@@ -247,12 +256,43 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       if (firebaseUser.photoURL && firebaseUser.photoURL.length <= 600) {
         newProfile.photoURL = firebaseUser.photoURL;
       }
-      await setDoc(ref, newProfile);
-      const created = await getDoc(ref);
-      return created.exists() ? (created.data() as UserProfile) : null;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `users/${firebaseUser.uid}`);
-    }
+
+      try {
+        const result = await runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (snap.exists()) {
+            return snap.data() as UserProfile;
+          }
+          tx.set(ref, newProfile);
+          return null;
+        });
+        if (result) return result;
+
+        const created = await getDoc(ref);
+        return created.exists() ? (created.data() as UserProfile) : null;
+      } catch (error) {
+        // Cross-tab race fallback: if another tab created the doc at the exact same millisecond, re-read it cleanly.
+        try {
+          const retrySnap = await getDoc(ref);
+          if (retrySnap.exists()) {
+            return retrySnap.data() as UserProfile;
+          }
+        } catch {
+          // ignore secondary error and log structured info below
+        }
+        console.error('ensureUserProfile failed:', {
+          uid: firebaseUser.uid,
+          email: firebaseUser.email,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return null;
+      } finally {
+        inFlightProfileRef.current.delete(firebaseUser.uid);
+      }
+    })();
+
+    inFlightProfileRef.current.set(firebaseUser.uid, work);
+    return work;
   }, []);
 
   useEffect(() => {
@@ -266,12 +306,15 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       setIsAdminDoc(false);
 
       if (!firebaseUser) {
+        prevCreditsRef.current = null;
+        setCreditBonusNotice(null);
         setProfile(null);
         setAuthReady(true);
         return;
       }
 
       if (!firebaseUser.emailVerified) {
+        prevCreditsRef.current = null;
         setAuthError('Please sign in with a verified Google email address.');
         setProfile(null);
         setAuthReady(true);
@@ -290,14 +333,53 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         }
 
         const ensured = await ensureUserProfile(firebaseUser);
-        if (ensured) setProfile(ensured);
+        if (ensured) {
+          prevCreditsRef.current = ensured.creditsRemaining;
+          setProfile(ensured);
+        }
 
         profileUnsub = onSnapshot(
           doc(db, 'users', firebaseUser.uid),
           (snap) => {
-            if (snap.exists()) {
-              setProfile(snap.data() as UserProfile);
+            if (!snap.exists()) return;
+            const nextProfile = snap.data() as UserProfile;
+            const prev = prevCreditsRef.current;
+            const curr = typeof nextProfile.creditsRemaining === 'number' ? nextProfile.creditsRemaining : 0;
+
+            if (prev !== null && curr > prev) {
+              const added = curr - prev;
+              setCreditBonusNotice({ added, newBalance: curr });
+
+              // Fire browser notification if user allowed notifications
+              if (typeof window !== 'undefined' && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                try {
+                  new Notification(`🎉 Congratulations! +${added} Credit${added === 1 ? '' : 's'} Added!`, {
+                    body: `Your MotionFly AI balance is now ${curr} Full HD video${curr === 1 ? '' : 's'}. Tap to create now!`,
+                    icon: '/pwa-192x192.png',
+                    badge: '/pwa-192x192.png',
+                  });
+                } catch {
+                  // ignore on browsers requiring service-worker-only notifications
+                }
+              }
+
+              // Acknowledge any approved trial request once (0 idle reads)
+              const trialRef = doc(db, 'trialRequests', firebaseUser.uid);
+              void getDoc(trialRef)
+                .then((tSnap) => {
+                  if (tSnap.exists() && tSnap.data()?.status === 'approved' && tSnap.data()?.userNotified === false) {
+                    return updateDoc(trialRef, {
+                      userNotified: true,
+                      updatedAt: serverTimestamp(),
+                    });
+                  }
+                  return null;
+                })
+                .catch(() => {});
             }
+
+            prevCreditsRef.current = curr;
+            setProfile(nextProfile);
           },
           (err) => {
             console.error('Profile listener error:', err);
@@ -345,7 +427,11 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       } else if (code === 'auth/unauthorized-domain') {
         setAuthError('This domain is not yet authorized in Firebase Auth. Add it in Firebase Console → Authentication → Settings → Authorized domains.');
       } else {
-        setAuthError(err instanceof Error ? err.message : 'Google sign-in failed. Please try again.');
+        const raw = err instanceof Error ? err.message : '';
+        const friendly = raw.startsWith('{')
+          ? 'Could not complete sign-in right now. Please try again.'
+          : raw || 'Google sign-in failed. Please try again.';
+        setAuthError(friendly);
       }
       return null;
     } finally {
@@ -548,6 +634,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   );
 
   const clearAuthError = useCallback(() => setAuthError(null), []);
+  const dismissCreditBonusNotice = useCallback(() => setCreditBonusNotice(null), []);
 
   const value = useMemo<FirebaseContextValue>(
     () => ({
@@ -561,6 +648,8 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       plans,
       samples,
       paymentSettings,
+      creditBonusNotice,
+      dismissCreditBonusNotice,
       signInWithGoogle,
       signOutUser,
       refreshProfile,
@@ -580,6 +669,8 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       plans,
       samples,
       paymentSettings,
+      creditBonusNotice,
+      dismissCreditBonusNotice,
       signInWithGoogle,
       signOutUser,
       refreshProfile,

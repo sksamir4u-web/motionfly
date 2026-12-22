@@ -39,6 +39,7 @@ import {
   listBufferedInboundEmails,
   pushInboundEmail,
   sendEmailViaResend,
+  sendTrialCreditCongratsEmailViaResend,
   setRuntimeEmailConfig,
   verifyResendWebhookSignature,
 } from './adapters/resend.ts';
@@ -677,6 +678,53 @@ export function createApiApp(): express.Express {
     }
 
     res.json({ ok: true, id: sent.id });
+  });
+
+  app.post('/api/admin/email/trial-congrats', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!(await isAdminAuthorized(req))) {
+      res.status(403).json({ ok: false, message: 'Admin authorization required.' });
+      return;
+    }
+    const parsed = z
+      .object({
+        toEmail: z.string().trim().email().max(160),
+        toName: z.string().trim().max(100).default('Creator'),
+        creditsAdded: z.number().int().min(1).max(10000).default(1),
+        newBalance: z.number().int().min(1).max(100000).default(1),
+        appUrl: z.string().trim().max(200).optional(),
+      })
+      .safeParse(req.body);
+
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Invalid congratulation email payload.' });
+      return;
+    }
+
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const resolvedAppUrl =
+      parsed.data.appUrl || (rawHost ? `${proto}://${rawHost}` : 'https://motionfly-ten.vercel.app');
+
+    const sent = await sendTrialCreditCongratsEmailViaResend({
+      to: parsed.data.toEmail,
+      userName: parsed.data.toName,
+      creditsAdded: parsed.data.creditsAdded,
+      newBalance: parsed.data.newBalance,
+      appUrl: resolvedAppUrl,
+    });
+
+    if (!sent.ok) {
+      res.status(sent.notConfigured ? 503 : 502).json({
+        ok: false,
+        emailed: false,
+        notConfigured: sent.notConfigured,
+        message: sent.error || 'Could not send congratulation email via Resend.',
+      });
+      return;
+    }
+
+    res.json({ ok: true, emailed: true, id: sent.id });
   });
 
   app.get('/api/admin/email/inbound', async (req, res) => {

@@ -144,6 +144,25 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["razorpayKeySecret", "payuMerchantSalt", "updatedAt"]
+    },
+    "TrialRequest": {
+      "title": "Trial Request",
+      "description": "One-time user request for 1 bonus Full HD trial video credit with notification opt-in status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "format": "email", "maxLength": 120 },
+        "userName": { "type": "string", "maxLength": 100 },
+        "note": { "type": "string", "maxLength": 240 },
+        "notificationsEnabled": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending", "approved", "declined"] },
+        "userNotified": { "type": "boolean" },
+        "congratsEmailed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userEmail", "userName", "note", "notificationsEnabled", "status", "userNotified", "congratsEmailed", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -182,6 +201,10 @@
     "/adminSecrets/{secretId}": {
       "schema": { "$ref": "#/entities/PaymentSecretsAdmin" },
       "description": "Admin-only secret configuration (payment only)."
+    },
+    "/trialRequests/{reqId}": {
+      "schema": { "$ref": "#/entities/TrialRequest" },
+      "description": "One-time user requests for 1 extra free trial video credit."
     }
   }
 }

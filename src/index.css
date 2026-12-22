@@ -21,11 +21,17 @@
   color-scheme: light;
 }
 
+html,
+body {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: clip;
+}
+
 body {
   font-family: var(--font-sans);
   background-color: var(--color-canvas);
   color: var(--color-ink);
-  overflow-x: hidden;
 }
 
 .font-display {

@@ -31,6 +31,20 @@ export interface UserProfile {
   updatedAt?: Timestamp | null;
 }
 
+export interface TrialRequest {
+  id: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  note: string;
+  notificationsEnabled: boolean;
+  status: 'pending' | 'approved' | 'declined';
+  userNotified: boolean;
+  congratsEmailed: boolean;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
 export interface VideoRecord {
   id: string;
   ownerId: string;

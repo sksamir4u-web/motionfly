@@ -327,6 +327,30 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidTrialRequest(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userEmail', 'userName', 'note',
+          'notificationsEnabled', 'status', 'userNotified', 'congratsEmailed',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userEmail', 'userName', 'note',
+          'notificationsEnabled', 'status', 'userNotified', 'congratsEmailed',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userEmail is string && data.userEmail.size() <= 120
+        && data.userName is string && data.userName.size() <= 100
+        && data.note is string && data.note.size() >= 1 && data.note.size() <= 240
+        && data.notificationsEnabled is bool
+        && data.status in ['pending', 'approved', 'declined']
+        && data.userNotified is bool
+        && data.congratsEmailed is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ---- Startup Connectivity Probe ----
     match /test/connection {
       allow get: if true;
@@ -593,6 +617,39 @@ service cloud.firestore {
         && incoming().id == faqId
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(faqId) && isAdmin();
+    }
+
+    // ---- One-Time Extra Trial Video Requests (strictly 1 doc per user: reqId == uid) ----
+    match /trialRequests/{reqId} {
+      allow get: if isValidId(reqId) && (isOwner(reqId) || isAdmin());
+      allow list: if isSignedIn() && (isAdmin() || (isVerified() && resource.data.userId == request.auth.uid));
+      allow create: if isValidId(reqId)
+        && isOwner(reqId)
+        && isValidTrialRequest(incoming())
+        && incoming().id == reqId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().userNotified == false
+        && incoming().congratsEmailed == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(reqId)
+        && isValidTrialRequest(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(reqId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['userNotified', 'updatedAt'])
+            && existing().status == 'approved'
+            && existing().userNotified == false
+            && incoming().userNotified == true
+          )
+        );
+      allow delete: if isValidId(reqId) && isAdmin();
     }
   }
 }
