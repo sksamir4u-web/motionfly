@@ -141,6 +141,34 @@ body {
   transform: translateY(0);
 }
 
+@keyframes gloss-sweep {
+  0% { transform: translateX(-140%) skewX(-18deg); }
+  55%, 100% { transform: translateX(260%) skewX(-18deg); }
+}
+
+@keyframes float-stagger {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(0, -5px, 0); }
+}
+
+@keyframes slide-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+.animate-gloss-sweep {
+  animation: gloss-sweep 5.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.animate-float-stagger {
+  animation: float-stagger 3.8s ease-in-out infinite;
+}
+
+.animate-slide-progress {
+  transform-origin: left center;
+  animation: slide-progress 5.2s linear forwards;
+}
+
 /* Respect reduced motion preferences */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
