@@ -207,6 +207,12 @@ function AppShell() {
                 plans={plans}
                 samples={samples}
                 onStartFree={scrollToStudio}
+                onOpenMode={(tab) => {
+                  setTabOverride({ tab, nonce: Date.now() });
+                  window.setTimeout(() => {
+                    document.getElementById('studio')?.scrollIntoView({ behavior: 'smooth' });
+                  }, 40);
+                }}
                 onBuyPlan={(planId) => openUpgrade('Select your plan to unlock more 40-second watermark-free videos.', planId)}
                 onTrySampleScript={handleTrySample}
               />
