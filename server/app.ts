@@ -23,7 +23,15 @@ import {
   createCloudinaryUploadSignature,
   isCloudinaryConfigured,
   verifyFirebaseAdminBearer,
+  verifyFirebaseUserBearer,
 } from './adapters/cloudinary.ts';
+import {
+  createPayUCheckoutParams,
+  createRazorpayOrder,
+  getEffectivePaymentConfig,
+  setRuntimePaymentConfig,
+  verifyRazorpayPayment,
+} from './adapters/payments.ts';
 import {
   ackBufferedInboundEmails,
   getEffectiveEmailConfig,
@@ -834,6 +842,164 @@ export function createApiApp(): express.Express {
     });
 
     res.json({ ok: true, emailed: userMail.ok });
+  });
+
+  // ---- Direct Payment Gateway Routes (Server-verified Razorpay & PayU) ----
+  app.post('/api/admin/payments/config', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!(await isAdminAuthorized(req))) {
+      res.status(403).json({ ok: false, message: 'Admin authorization required.' });
+      return;
+    }
+    const parsed = z
+      .object({
+        razorpayKeyId: z.string().max(120).optional(),
+        razorpayKeySecret: z.string().max(160).optional(),
+        payuMerchantKey: z.string().max(120).optional(),
+        payuMerchantSalt: z.string().max(160).optional(),
+        payuMode: z.enum(['test', 'live']).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Invalid payment config payload.' });
+      return;
+    }
+    setRuntimePaymentConfig(parsed.data);
+    const effective = getEffectivePaymentConfig();
+    res.json({
+      ok: true,
+      razorpayReady: Boolean(effective.razorpayKeyId && effective.razorpayKeySecret),
+      payuReady: Boolean(effective.payuMerchantKey && effective.payuMerchantSalt),
+    });
+  });
+
+  app.post('/api/payments/razorpay/create-order', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOrigin(req)) {
+      res.status(403).json({ ok: false, message: 'Same-origin request required.' });
+      return;
+    }
+    const userCheck = await verifyFirebaseUserBearer(req.headers.authorization);
+    if (!userCheck.ok || !userCheck.uid) {
+      res.status(401).json({ ok: false, message: userCheck.reason || 'Please sign in with Google first.' });
+      return;
+    }
+    const parsed = z.object({ planId: z.string().trim().min(1).max(40) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Please select a valid plan.' });
+      return;
+    }
+    const order = await createRazorpayOrder({
+      userId: userCheck.uid,
+      planId: parsed.data.planId,
+    });
+    if (!order.ok) {
+      res.status(order.httpStatus).json(order);
+      return;
+    }
+    res.json(order);
+  });
+
+  app.post('/api/payments/razorpay/verify', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOrigin(req)) {
+      res.status(403).json({ ok: false, message: 'Same-origin request required.' });
+      return;
+    }
+    const userCheck = await verifyFirebaseUserBearer(req.headers.authorization);
+    if (!userCheck.ok || !userCheck.uid) {
+      res.status(401).json({ ok: false, message: userCheck.reason || 'Please sign in with Google first.' });
+      return;
+    }
+    const parsed = z
+      .object({
+        razorpay_order_id: z.string().trim().min(4).max(120),
+        razorpay_payment_id: z.string().trim().min(4).max(120),
+        razorpay_signature: z.string().trim().min(16).max(200),
+        planId: z.string().trim().min(1).max(40),
+      })
+      .safeParse(req.body);
+
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Incomplete payment verification payload.' });
+      return;
+    }
+
+    const verified = await verifyRazorpayPayment({
+      userId: userCheck.uid,
+      orderId: parsed.data.razorpay_order_id,
+      paymentId: parsed.data.razorpay_payment_id,
+      signature: parsed.data.razorpay_signature,
+      planId: parsed.data.planId,
+    });
+
+    if (!verified.ok) {
+      res.status(verified.httpStatus).json(verified);
+      return;
+    }
+
+    // Best-effort payment receipt email via Resend
+    const emailCfg = getEffectiveEmailConfig();
+    if (userCheck.email && emailCfg.apiKey && emailCfg.fromEmail && emailCfg.outboundEnabled) {
+      void sendEmailViaResend({
+        to: userCheck.email,
+        subject: `Plan Activated — ${verified.plan.name} (${verified.plan.videoCredits} videos)`,
+        bodyText:
+          `Hi ${userCheck.name || 'Creator'},\n\n` +
+          `Your payment of ₹${verified.plan.priceInr} is verified and your ${verified.plan.name} plan is now ACTIVE!\n` +
+          `Credits added: +${verified.plan.videoCredits} Full HD videos\n` +
+          `Payment ID: ${verified.paymentId}\n` +
+          `Order ID: ${verified.orderId}\n\n` +
+          `Open MotionFly AI Studio to start creating right away.`,
+        attachSignature: true,
+      }).catch(() => {});
+    }
+
+    res.json({
+      ok: true,
+      verified: true,
+      orderId: verified.orderId,
+      paymentId: verified.paymentId,
+      planId: verified.plan.id,
+      planName: verified.plan.name,
+      priceInr: verified.plan.priceInr,
+      creditsGranted: verified.plan.videoCredits,
+      verifiedAt: verified.verifiedAt,
+    });
+  });
+
+  app.post('/api/payments/payu/init', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOrigin(req)) {
+      res.status(403).json({ ok: false, message: 'Same-origin request required.' });
+      return;
+    }
+    const userCheck = await verifyFirebaseUserBearer(req.headers.authorization);
+    if (!userCheck.ok || !userCheck.uid || !userCheck.email) {
+      res.status(401).json({ ok: false, message: userCheck.reason || 'Please sign in with Google first.' });
+      return;
+    }
+    const parsed = z.object({ planId: z.string().trim().min(1).max(40) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Please select a valid plan.' });
+      return;
+    }
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const returnUrl = `${proto}://${rawHost}/profile`;
+
+    const init = createPayUCheckoutParams({
+      userId: userCheck.uid,
+      userName: userCheck.name || 'Creator',
+      userEmail: userCheck.email,
+      planId: parsed.data.planId,
+      returnUrl,
+    });
+    if (!init.ok) {
+      res.status(init.httpStatus).json(init);
+      return;
+    }
+    res.json(init);
   });
 
   app.post('/api/jobs/:jobId/complete', (req, res) => {

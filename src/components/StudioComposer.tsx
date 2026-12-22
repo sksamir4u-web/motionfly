@@ -8,11 +8,14 @@ import {
   Film,
   Loader2,
   LogIn,
+  Mic,
   Pause,
   Play,
   Sparkles,
+  Square,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   APP_CONFIG,
@@ -131,8 +134,16 @@ export function StudioComposer({
   const [audioPlaying, setAudioPlaying] = useState(false);
   const [audioError, setAudioError] = useState<{ message: string; fix?: string } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordElapsedMs, setRecordElapsedMs] = useState(0);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const recordChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
+  const recordStartTsRef = useRef<number>(0);
+  const recordCancelledRef = useRef(false);
 
   // Raw video editing state (local Full HD 1080x1920 editor + OpenAI transcription)
   const [rawVideoFile, setRawVideoFile] = useState<File | null>(null);
@@ -223,6 +234,27 @@ export function StudioComposer({
       if (resultExport?.url) URL.revokeObjectURL(resultExport.url);
     };
   }, [resultExport]);
+
+  useEffect(() => {
+    return () => {
+      recordCancelledRef.current = true;
+      if (recordTimerRef.current !== null) {
+        window.clearInterval(recordTimerRef.current);
+        recordTimerRef.current = null;
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+        mediaStreamRef.current = null;
+      }
+    };
+  }, []);
 
   const handleClearRawVideo = () => {
     if (rawVideoUrl) URL.revokeObjectURL(rawVideoUrl);
@@ -354,6 +386,179 @@ export function StudioComposer({
     setAudioPlaying(false);
     setAudioError(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const stopRecordingResources = () => {
+    if (recordTimerRef.current !== null) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+    setIsRecording(false);
+  };
+
+  const handleStopRecording = () => {
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {
+        stopRecordingResources();
+      }
+    } else {
+      stopRecordingResources();
+    }
+  };
+
+  const handleCancelRecording = () => {
+    recordCancelledRef.current = true;
+    recordChunksRef.current = [];
+    setRecordElapsedMs(0);
+    handleStopRecording();
+  };
+
+  const handleStartRecording = async () => {
+    setAudioError(null);
+    setGenError(null);
+
+    if (audioElRef.current && audioPlaying) {
+      audioElRef.current.pause();
+      setAudioPlaying(false);
+    }
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      setAudioError({
+        message: 'Live voice recording is not supported in this browser.',
+        fix: 'Try using Chrome, Safari, or Edge — or upload an MP3/WAV/M4A file instead.',
+      });
+      return;
+    }
+
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      const name = err instanceof Error ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setAudioError({
+          message: 'Microphone permission was denied.',
+          fix: 'Allow microphone access in your browser settings and tap Record Voiceover again.',
+        });
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        setAudioError({
+          message: 'No microphone was detected on this device.',
+          fix: 'Connect a microphone or upload a pre-recorded MP3, WAV, or M4A file.',
+        });
+      } else {
+        setAudioError({
+          message: 'Could not access your microphone.',
+          fix: 'Close other apps using the mic and try again, or upload an audio file.',
+        });
+      }
+      return;
+    }
+
+    mediaStreamRef.current = stream;
+    recordChunksRef.current = [];
+    recordCancelledRef.current = false;
+
+    const preferredTypes = [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/mp4',
+      'audio/ogg;codecs=opus',
+    ];
+    let selectedMime = '';
+    if (typeof MediaRecorder.isTypeSupported === 'function') {
+      selectedMime = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+    }
+
+    let recorder: MediaRecorder;
+    try {
+      recorder = selectedMime
+        ? new MediaRecorder(stream, { mimeType: selectedMime })
+        : new MediaRecorder(stream);
+    } catch {
+      stopRecordingResources();
+      setAudioError({
+        message: 'Could not start the browser audio recorder.',
+        fix: 'Upload an MP3, WAV, or M4A recording instead.',
+      });
+      return;
+    }
+
+    mediaRecorderRef.current = recorder;
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        recordChunksRef.current.push(ev.data);
+      }
+    };
+
+    recorder.onstop = () => {
+      const wasCancelled = recordCancelledRef.current;
+      const mimeType = recorder.mimeType || selectedMime || 'audio/webm';
+      const chunks = recordChunksRef.current;
+      recordChunksRef.current = [];
+      stopRecordingResources();
+
+      if (wasCancelled) return;
+      if (chunks.length === 0) {
+        setAudioError({
+          message: 'No audio was captured.',
+          fix: 'Speak clearly into your microphone and try recording again.',
+        });
+        return;
+      }
+
+      const rawBlob = new Blob(chunks, { type: mimeType });
+      setAudioValidating(true);
+      void (async () => {
+        try {
+          const decoded = await decodeAndMeasureAudio(rawBlob);
+          const wavBlob = await encodeAudioBufferToCompactWavBlob(decoded.buffer, 16000);
+          const wavFile = new File([wavBlob], `voiceover-${Date.now()}.wav`, {
+            type: 'audio/wav',
+          });
+          await processAudioFile(wavFile);
+        } catch {
+          setAudioValidating(false);
+          setAudioError({
+            message: 'Could not process your voiceover recording.',
+            fix: 'Try recording at least 1 second of clear audio or upload an MP3/WAV/M4A file.',
+          });
+        }
+      })();
+    };
+
+    recorder.start(250);
+    recordStartTsRef.current = Date.now();
+    setRecordElapsedMs(0);
+    setIsRecording(true);
+
+    recordTimerRef.current = window.setInterval(() => {
+      const elapsed = Date.now() - recordStartTsRef.current;
+      if (elapsed >= APP_CONFIG.maxDurationMs) {
+        setRecordElapsedMs(APP_CONFIG.maxDurationMs);
+        handleStopRecording();
+      } else {
+        setRecordElapsedMs(elapsed);
+      }
+    }, 150);
+  };
+
+  const formatRecordClock = (ms: number) => {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   };
 
   const processAudioFile = async (file: File) => {
@@ -541,8 +746,12 @@ export function StudioComposer({
     }
 
     if (activeTab === 'audio') {
+      if (isRecording) {
+        setGenError({ message: 'Stop your voiceover recording first before generating your video.' });
+        return;
+      }
       if (!audioFile || !audioBuffer) {
-        setGenError({ message: 'Upload an MP3, WAV, or M4A recording first.' });
+        setGenError({ message: 'Upload an audio file or record a voiceover first.' });
         return;
       }
       if (!audioTranscript) {
@@ -886,6 +1095,7 @@ export function StudioComposer({
                 role="tab"
                 aria-selected={activeTab === 'script'}
                 onClick={() => {
+                  if (isRecording) handleCancelRecording();
                   setActiveTab('script');
                   setGenError(null);
                 }}
@@ -903,6 +1113,7 @@ export function StudioComposer({
                 role="tab"
                 aria-selected={activeTab === 'raw_video'}
                 onClick={() => {
+                  if (isRecording) handleCancelRecording();
                   setActiveTab('raw_video');
                   setGenError(null);
                 }}
@@ -930,7 +1141,53 @@ export function StudioComposer({
                   }}
                 />
 
-                {!audioFile ? (
+                {isRecording ? (
+                  <div className="min-h-[176px] rounded-2xl border border-[#DC2626]/30 bg-[#FEF2F2]/60 flex flex-col items-center justify-center p-5 sm:p-6 text-center space-y-4">
+                    <div className="flex items-center gap-2.5">
+                      <span className="relative flex h-3 w-3">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#DC2626] opacity-75" />
+                        <span className="relative inline-flex rounded-full h-3 w-3 bg-[#DC2626]" />
+                      </span>
+                      <span className="text-[15px] font-bold text-[#991B1B]">
+                        Recording voiceover…
+                      </span>
+                    </div>
+
+                    <div className="w-full max-w-[360px] space-y-1.5">
+                      <div className="flex items-center justify-between text-xs font-semibold tabular-nums text-[#7F1D1D]">
+                        <span>{formatRecordClock(recordElapsedMs)}</span>
+                        <span>{formatRecordClock(APP_CONFIG.maxDurationMs)} max</span>
+                      </div>
+                      <div className="h-2 w-full rounded-full bg-[#FEE2E2] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[#DC2626] transition-[width] duration-150"
+                          style={{
+                            width: `${Math.min(100, (recordElapsedMs / APP_CONFIG.maxDurationMs) * 100)}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleStopRecording}
+                        className="min-h-[44px] px-5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+                      >
+                        <Square className="h-3.5 w-3.5 fill-current" />
+                        Stop &amp; Use
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCancelRecording}
+                        className="min-h-[44px] px-4 rounded-xl bg-white border border-[#141624]/15 hover:bg-[#141624]/5 text-[#4E5369] hover:text-[#141624] text-sm font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <X className="h-4 w-4" />
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : !audioFile ? (
                   <div
                     onDragOver={(e) => {
                       e.preventDefault();
@@ -943,33 +1200,48 @@ export function StudioComposer({
                       const f = e.dataTransfer.files?.[0];
                       if (f) void processAudioFile(f);
                     }}
-                    onClick={() => fileInputRef.current?.click()}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        fileInputRef.current?.click();
-                      }
-                    }}
-                    role="button"
-                    tabIndex={0}
-                    aria-label="Upload MP3, WAV, or M4A audio file up to 20 MB and 40 seconds"
-                    className={`min-h-[176px] rounded-2xl border border-dashed flex flex-col items-center justify-center p-6 text-center transition-colors cursor-pointer ${
+                    className={`min-h-[176px] rounded-2xl border border-dashed flex flex-col items-center justify-center p-5 sm:p-6 text-center transition-colors ${
                       isDragging
                         ? 'border-[#3730A3] bg-[#3730A3]/5'
-                        : 'border-[#141624]/20 bg-[#F8F9FC] hover:border-[#3730A3]/60'
+                        : 'border-[#141624]/20 bg-[#F8F9FC]'
                     }`}
                   >
-                    <Upload className="h-7 w-7 text-[#3730A3] mb-3" strokeWidth={1.7} />
-                    <p className="text-[15px] font-semibold text-[#141624]">
-                      {audioValidating ? 'Processing audio…' : 'Tap or drop your recording'}
-                    </p>
-                    <p className="text-xs text-[#4E5369] mt-1">
-                      MP3, WAV or M4A · Up to 20 MB · Max 40 seconds
-                    </p>
+                    {audioValidating ? (
+                      <div className="flex flex-col items-center gap-2.5">
+                        <Loader2 className="h-7 w-7 text-[#3730A3] animate-spin" />
+                        <p className="text-[15px] font-semibold text-[#141624]">
+                          Processing voiceover &amp; captions…
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-[440px]">
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="min-h-[48px] px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-[0_4px_14px_rgba(55,48,163,0.2)] transition-colors cursor-pointer"
+                          >
+                            <Upload className="h-4 w-4 shrink-0" />
+                            <span>Upload Final Audio</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleStartRecording()}
+                            className="min-h-[48px] px-4 rounded-xl bg-white border border-[#141624]/15 hover:border-[#0D9488] hover:bg-[#0D9488]/5 text-[#141624] text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                          >
+                            <Mic className="h-4 w-4 text-[#0D9488] shrink-0" />
+                            <span>Record Voiceover</span>
+                          </button>
+                        </div>
+                        <p className="text-xs text-[#4E5369] mt-3.5">
+                          Drop MP3, WAV or M4A (max 20 MB) · Or record live voice up to 40 seconds
+                        </p>
+                      </>
+                    )}
                   </div>
                 ) : (
                   <div className="rounded-2xl bg-[#F8F9FC] border border-[#141624]/10 p-4 space-y-3">
-                    <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center justify-between gap-2 sm:gap-3">
                       <div className="flex items-center gap-3 min-w-0">
                         <FileAudio className="h-5 w-5 text-[#3730A3] shrink-0" />
                         <div className="min-w-0">
@@ -979,11 +1251,19 @@ export function StudioComposer({
                           </p>
                         </div>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleStartRecording()}
+                          className="min-h-[40px] px-2.5 sm:px-3 rounded-lg text-xs font-semibold text-[#0D9488] hover:bg-[#0D9488]/10 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Mic className="h-3.5 w-3.5" />
+                          <span className="hidden sm:inline">Re-record</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => fileInputRef.current?.click()}
-                          className="min-h-[44px] px-3 rounded-lg text-xs font-semibold text-[#3730A3] hover:bg-[#3730A3]/8 cursor-pointer"
+                          className="min-h-[40px] px-2.5 sm:px-3 rounded-lg text-xs font-semibold text-[#3730A3] hover:bg-[#3730A3]/8 cursor-pointer"
                         >
                           Replace
                         </button>
@@ -991,7 +1271,7 @@ export function StudioComposer({
                           type="button"
                           onClick={handleClearAudio}
                           aria-label="Remove audio"
-                          className="min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-[#4E5369] hover:text-[#B91C1C] hover:bg-[#FEE2E2]/50 cursor-pointer"
+                          className="min-h-[40px] min-w-[40px] rounded-lg flex items-center justify-center text-[#4E5369] hover:text-[#B91C1C] hover:bg-[#FEE2E2]/50 cursor-pointer"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>

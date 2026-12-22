@@ -25,6 +25,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -162,7 +163,7 @@ export function AdminPanel() {
 
     const unsubs = [
       onSnapshot(
-        collection(db, 'users'),
+        query(collection(db, 'users'), limit(200)),
         (snap) => {
           const rows = snap.docs.map((d) => d.data() as UserProfile);
           rows.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
@@ -175,7 +176,7 @@ export function AdminPanel() {
         }
       ),
       onSnapshot(
-        collection(db, 'subscriptions'),
+        query(collection(db, 'subscriptions'), limit(200)),
         (snap) => {
           const rows = snap.docs.map((d) => d.data() as SubscriptionOrder);
           rows.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
@@ -184,12 +185,12 @@ export function AdminPanel() {
         (err) => console.error('Admin orders error:', err)
       ),
       onSnapshot(
-        query(collection(db, 'plans'), orderBy('sortOrder', 'asc')),
+        query(collection(db, 'plans'), orderBy('sortOrder', 'asc'), limit(50)),
         (snap) => setPlans(snap.docs.map((d) => d.data() as SubscriptionPlan)),
         (err) => console.error('Admin plans error:', err)
       ),
       onSnapshot(
-        collection(db, 'samples'),
+        query(collection(db, 'samples'), limit(50)),
         (snap) => {
           const rows = snap.docs.map((d) => d.data() as SampleVideo);
           rows.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
@@ -198,7 +199,7 @@ export function AdminPanel() {
         (err) => console.error('Admin samples error:', err)
       ),
       onSnapshot(
-        collection(db, 'contactMessages'),
+        query(collection(db, 'contactMessages'), limit(100)),
         (snap) => {
           const rows = snap.docs.map((d) => d.data() as ContactMessage);
           rows.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
@@ -224,20 +225,50 @@ export function AdminPanel() {
           getDoc(doc(db, 'adminSecrets', 'payment')).catch(() => null),
         ]);
         if (!active) return;
+        let loadedRzpId = '';
+        let loadedRzpSecret = '';
+        let loadedPayuKey = '';
+        let loadedPayuSalt = '';
+        let loadedPayuMode: 'test' | 'live' = 'test';
         if (pubSnap?.exists()) {
           const data = pubSnap.data();
           const gw = data.activeGateway === 'razorpay' || data.activeGateway === 'payu' ? data.activeGateway : 'none';
+          loadedRzpId = String(data.razorpayKeyId || '');
+          loadedPayuKey = String(data.payuMerchantKey || '');
+          loadedPayuMode = data.payuMode === 'live' ? 'live' : 'test';
           setActiveGateway(gw);
           setRazorpayEnabled(Boolean(data.razorpayEnabled));
-          setRazorpayKeyId(String(data.razorpayKeyId || ''));
+          setRazorpayKeyId(loadedRzpId);
           setPayuEnabled(Boolean(data.payuEnabled));
-          setPayuMerchantKey(String(data.payuMerchantKey || ''));
-          setPayuMode(data.payuMode === 'live' ? 'live' : 'test');
+          setPayuMerchantKey(loadedPayuKey);
+          setPayuMode(loadedPayuMode);
         }
         if (secSnap?.exists()) {
           const sec = secSnap.data();
-          setRazorpayKeySecret(String(sec.razorpayKeySecret || ''));
-          setPayuMerchantSalt(String(sec.payuMerchantSalt || ''));
+          loadedRzpSecret = String(sec.razorpayKeySecret || '');
+          loadedPayuSalt = String(sec.payuMerchantSalt || '');
+          setRazorpayKeySecret(loadedRzpSecret);
+          setPayuMerchantSalt(loadedPayuSalt);
+        }
+        // Hydrate server payment runtime cache so direct checkout verification works seamlessly
+        const idToken = await getIdToken(false);
+        const token = idToken || pinToken;
+        if (loadedRzpId || loadedRzpSecret || loadedPayuKey || loadedPayuSalt) {
+          void fetch('/api/admin/payments/config', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            body: JSON.stringify({
+              razorpayKeyId: loadedRzpId,
+              razorpayKeySecret: loadedRzpSecret,
+              payuMerchantKey: loadedPayuKey,
+              payuMerchantSalt: loadedPayuSalt,
+              payuMode: loadedPayuMode,
+            }),
+          }).catch(() => {});
         }
       } finally {
         if (active) setPaymentLoaded(true);
@@ -369,6 +400,12 @@ export function AdminPanel() {
         );
       }
       await batch.commit();
+      try {
+        localStorage.removeItem('mf_plans_cache_v1');
+        localStorage.removeItem('mf_samples_cache_v1');
+      } catch {
+        // ignore storage errors
+      }
       flash('ok', 'Default 4 pricing plans and 2 sample reels seeded to Firestore.');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'plans/samples');
@@ -451,6 +488,11 @@ export function AdminPanel() {
         sortOrder: plans.length,
         updatedAt: serverTimestamp(),
       });
+      try {
+        localStorage.removeItem('mf_plans_cache_v1');
+      } catch {
+        // ignore
+      }
       setPlanName('');
       setPlanDesc('');
       flash('ok', `Plan "${trimmed}" saved.`);
@@ -491,15 +533,37 @@ export function AdminPanel() {
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
+      try {
+        localStorage.removeItem('mf_pay_pub_cache_v1');
+      } catch {
+        // ignore
+      }
+      const idToken = await getIdToken(false);
+      const token = idToken || pinToken;
+      void fetch('/api/admin/payments/config', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          razorpayKeyId: cleanRzpId,
+          razorpayKeySecret: cleanRzpSecret,
+          payuMerchantKey: cleanPayuKey,
+          payuMerchantSalt: cleanPayuSalt,
+          payuMode,
+        }),
+      }).catch(() => {});
       setActiveGateway(nextActive);
       setRazorpayEnabled(nextActive === 'razorpay' ? true : nextRzpOn);
       setPayuEnabled(nextActive === 'payu' ? true : nextPayuOn);
       const label =
         nextActive === 'razorpay'
-          ? 'Razorpay is now ON for checkout.'
+          ? 'Razorpay direct auto-activation is now ON.'
           : nextActive === 'payu'
-          ? 'PayU is now ON for checkout.'
-          : 'Online gateways turned off (Manual UPI request active).';
+          ? 'PayU direct checkout is now ON.'
+          : 'Online gateways turned off.';
       flash('ok', `Payment settings saved — ${label}`);
     } catch (err) {
       try {
@@ -521,8 +585,8 @@ export function AdminPanel() {
     setUploadingVideo(true);
     setUploadProgress(0);
     try {
-      // Use Firebase Admin token when signed in as motionflyai@gmail.com; otherwise rely on the verified /arman PIN cookie/token
-      const idToken = isAdmin ? await getIdToken(true) : null;
+      // Use cached Firebase Admin token when signed in as motionflyai@gmail.com (avoids forced Auth refresh quota)
+      const idToken = isAdmin ? await getIdToken(false) : null;
       const bearerToken = idToken || pinToken;
 
       const signRes = await fetch('/api/cloudinary/sign', {
@@ -629,6 +693,11 @@ export function AdminPanel() {
 
     try {
       await setDoc(doc(db, 'samples', id), payload);
+      try {
+        localStorage.removeItem('mf_samples_cache_v1');
+      } catch {
+        // ignore
+      }
       setSampleTitle('');
       setSampleDesc('');
       setSampleScript('');
@@ -911,8 +980,8 @@ export function AdminPanel() {
                     <td className="py-3 px-4 tabular-nums text-xs">
                       ₹{o.priceInr} · +{o.creditsGranted} videos
                     </td>
-                    <td className="py-3 px-4 text-xs text-[#4E5369] max-w-[180px] truncate">
-                      {o.paymentNote || '—'}
+                    <td className="py-3 px-4 text-xs text-[#4E5369] max-w-[200px] truncate">
+                      {o.paymentRef ? `${(o.paymentGateway || 'paid').toUpperCase()} · ${o.paymentRef}` : o.paymentNote || '—'}
                     </td>
                     <td className="py-3 px-4">
                       <span

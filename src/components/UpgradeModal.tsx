@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, Check, CheckCircle2, CreditCard, LogIn, ShieldCheck, X } from 'lucide-react';
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import { AlertCircle, Check, CheckCircle2, CreditCard, LogIn, ShieldCheck, X, Zap } from 'lucide-react';
+import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
 import { useFirebase } from '../lib/firebaseContext.tsx';
-import type { SubscriptionPlan } from '../lib/defaults.ts';
+import type { SubscriptionPlan, UserProfile } from '../lib/defaults.ts';
 
 interface UpgradeModalProps {
   open: boolean;
@@ -12,9 +12,10 @@ interface UpgradeModalProps {
   onClose: () => void;
 }
 
-interface RazorpayResponse {
+interface RazorpaySuccessResponse {
   razorpay_payment_id?: string;
   razorpay_order_id?: string;
+  razorpay_signature?: string;
 }
 
 interface RazorpayConstructor {
@@ -39,25 +40,31 @@ function loadRazorpayScript(): Promise<boolean> {
   });
 }
 
+function safeSubIdFromRef(prefix: string, ref: string): string {
+  const clean = ref.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  return `${prefix}_${clean || Date.now()}`;
+}
+
 export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeModalProps) {
-  const { user, profile, plans, paymentSettings, signInWithGoogle, authBusy } = useFirebase();
+  const { user, profile, plans, paymentSettings, signInWithGoogle, refreshProfile, authBusy, getIdToken } =
+    useFirebase();
   const paidPlans = plans.filter((p) => p.priceInr > 0);
   const [selectedId, setSelectedId] = useState<string>(initialPlanId || 'pro');
-  const [paymentNote, setPaymentNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [submittedOrder, setSubmittedOrder] = useState<{
+  const [activatedOrder, setActivatedOrder] = useState<{
     planName: string;
     priceInr: number;
     credits: number;
+    paymentRef: string;
     gatewayLabel: string;
   } | null>(null);
 
   useEffect(() => {
-    if (open && initialPlanId) {
-      setSelectedId(initialPlanId);
+    if (open) {
+      setSelectedId(initialPlanId || 'pro');
       setError(null);
-      setSubmittedOrder(null);
+      setActivatedOrder(null);
     }
   }, [open, initialPlanId]);
 
@@ -76,32 +83,70 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
     paymentSettings.payuEnabled &&
     paymentSettings.payuMerchantKey.trim().length > 2;
 
-  const saveSubscriptionOrder = async (noteText: string, gatewayLabel: string) => {
-    if (!user || !selectedPlan) return;
-    const subId = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-    await setDoc(doc(db, 'subscriptions', subId), {
-      id: subId,
-      userId: user.uid,
-      userEmail: (user.email || '').slice(0, 120),
-      planId: selectedPlan.id,
-      planName: selectedPlan.name,
-      priceInr: selectedPlan.priceInr,
-      creditsGranted: selectedPlan.videoCredits,
-      status: 'pending',
-      ...(noteText.trim() ? { paymentNote: noteText.trim().slice(0, 240) } : {}),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+  const activateVerifiedPlan = async (params: {
+    gateway: 'razorpay' | 'payu';
+    orderId: string;
+    paymentId: string;
+    planId: string;
+    planName: string;
+    priceInr: number;
+    creditsGranted: number;
+  }) => {
+    const activeUser = auth.currentUser || user;
+    if (!activeUser) throw new Error('Please sign in with Google again.');
+
+    const subId = safeSubIdFromRef(params.gateway === 'razorpay' ? 'rzp' : 'payu', params.paymentId);
+    const subRef = doc(db, 'subscriptions', subId);
+    const userRef = doc(db, 'users', activeUser.uid);
+
+    await runTransaction(db, async (tx) => {
+      const existingSub = await tx.get(subRef);
+      if (existingSub.exists()) {
+        // Already activated once — idempotent protection against double-crediting
+        return;
+      }
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists()) {
+        throw new Error('User profile not found. Please refresh and retry.');
+      }
+      const current = userSnap.data() as Partial<UserProfile>;
+      const prevCredits = typeof current.creditsRemaining === 'number' ? Math.max(0, current.creditsRemaining) : 0;
+
+      tx.set(subRef, {
+        id: subId,
+        userId: activeUser.uid,
+        userEmail: (activeUser.email || '').slice(0, 120),
+        planId: params.planId,
+        planName: params.planName.slice(0, 40),
+        priceInr: Math.round(params.priceInr),
+        creditsGranted: Math.round(params.creditsGranted),
+        status: 'active',
+        paymentGateway: params.gateway,
+        paymentRef: params.paymentId.slice(0, 120),
+        orderRef: params.orderId.slice(0, 120),
+        paymentNote: `${params.gateway.toUpperCase()} verified (${params.paymentId})`.slice(0, 240),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.update(userRef, {
+        planId: params.planId,
+        creditsRemaining: prevCredits + Math.round(params.creditsGranted),
+        updatedAt: serverTimestamp(),
+      });
     });
-    setSubmittedOrder({
-      planName: selectedPlan.name,
-      priceInr: selectedPlan.priceInr,
-      credits: selectedPlan.videoCredits,
-      gatewayLabel,
+
+    await refreshProfile().catch(() => null);
+    setActivatedOrder({
+      planName: params.planName,
+      priceInr: params.priceInr,
+      credits: params.creditsGranted,
+      paymentRef: params.paymentId,
+      gatewayLabel: params.gateway === 'razorpay' ? 'Razorpay' : 'PayU',
     });
-    setPaymentNote('');
   };
 
-  const handleCheckout = async () => {
+  const handleDirectPay = async () => {
     setError(null);
     if (!user) {
       await signInWithGoogle();
@@ -111,19 +156,52 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
 
     setSubmitting(true);
     try {
-      // Razorpay Checkout (when enabled by Admin)
+      const idToken = await getIdToken(false);
+      if (!idToken) {
+        setError('Could not verify your Google session. Please sign out and sign in again.');
+        return;
+      }
+
+      // 1. Direct Razorpay Checkout with server-side Order + HMAC verification + Instant Auto-Activation
       if (razorpayReady) {
+        const orderRes = await fetch('/api/payments/razorpay/create-order', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ planId: selectedPlan.id }),
+        });
+        const orderData = (await orderRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          orderId?: string;
+          amountPaise?: number;
+          currency?: string;
+          keyId?: string;
+          message?: string;
+        };
+
+        if (!orderRes.ok || !orderData.ok || !orderData.orderId || !orderData.keyId) {
+          setError(
+            orderData.message ||
+              'Online checkout is not ready yet. Ask admin to verify Razorpay Key ID & Secret in Admin → Payments.'
+          );
+          return;
+        }
+
         const loaded = await loadRazorpayScript();
         const Rzp = (window as unknown as { Razorpay?: RazorpayConstructor }).Razorpay;
         if (!loaded || !Rzp) {
-          setError('Could not load Razorpay checkout. Please check your internet connection or try again.');
+          setError('Could not load Razorpay checkout. Check your internet connection and retry.');
           return;
         }
 
         const rzp = new Rzp({
-          key: paymentSettings.razorpayKeyId.trim(),
-          amount: Math.round(selectedPlan.priceInr * 100),
-          currency: 'INR',
+          key: orderData.keyId,
+          order_id: orderData.orderId,
+          amount: orderData.amountPaise,
+          currency: orderData.currency || 'INR',
           name: 'MotionFly AI',
           description: `${selectedPlan.name} Plan — ${selectedPlan.videoCredits} Full HD Videos`,
           prefill: {
@@ -131,16 +209,59 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
             email: user.email || '',
           },
           theme: { color: '#3730A3' },
-          handler: async (resp: RazorpayResponse) => {
-            const refId = resp.razorpay_payment_id || 'received';
-            const note = `Razorpay ID: ${refId}${paymentNote.trim() ? ` · ${paymentNote.trim()}` : ''}`;
+          handler: async (resp: RazorpaySuccessResponse) => {
             try {
-              await saveSubscriptionOrder(note, 'Razorpay');
+              const latestToken = (await getIdToken(false)) || idToken;
+              const verifyRes = await fetch('/api/payments/razorpay/verify', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${latestToken}`,
+                },
+                body: JSON.stringify({
+                  razorpay_order_id: resp.razorpay_order_id || orderData.orderId,
+                  razorpay_payment_id: resp.razorpay_payment_id,
+                  razorpay_signature: resp.razorpay_signature,
+                  planId: selectedPlan.id,
+                }),
+              });
+              const verifyData = (await verifyRes.json().catch(() => ({}))) as {
+                ok?: boolean;
+                verified?: boolean;
+                orderId?: string;
+                paymentId?: string;
+                planId?: string;
+                planName?: string;
+                priceInr?: number;
+                creditsGranted?: number;
+                message?: string;
+              };
+
+              if (!verifyRes.ok || !verifyData.verified || !verifyData.paymentId || !verifyData.orderId) {
+                setError(
+                  verifyData.message ||
+                    `Payment ${resp.razorpay_payment_id || ''} could not be verified automatically. Please contact Support with your Payment ID.`
+                );
+                return;
+              }
+
+              await activateVerifiedPlan({
+                gateway: 'razorpay',
+                orderId: verifyData.orderId,
+                paymentId: verifyData.paymentId,
+                planId: verifyData.planId || selectedPlan.id,
+                planName: verifyData.planName || selectedPlan.name,
+                priceInr: verifyData.priceInr ?? selectedPlan.priceInr,
+                creditsGranted: verifyData.creditsGranted ?? selectedPlan.videoCredits,
+              });
             } catch (err) {
               try {
-                handleFirestoreError(err, OperationType.CREATE, 'subscriptions');
+                handleFirestoreError(err, OperationType.WRITE, 'subscriptions');
               } catch {
-                setError(`Payment ID ${refId} captured. Please contact support to record your order.`);
+                setError(
+                  `Payment ID ${resp.razorpay_payment_id || ''} succeeded, but activation could not finish. Please contact Support.`
+                );
               }
             } finally {
               setSubmitting(false);
@@ -152,7 +273,7 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
         });
 
         rzp.on('payment.failed', (resp) => {
-          setError(resp?.error?.description || 'Razorpay payment failed. Please try again.');
+          setError(resp?.error?.description || 'Payment failed or was cancelled. No amount was credited.');
           setSubmitting(false);
         });
 
@@ -160,25 +281,47 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
         return;
       }
 
-      // PayU request flow (salt never exposed to browser; server/admin verifies before crediting)
+      // 2. Direct PayU Checkout (server-signed SHA-512 redirect)
       if (payuReady) {
-        const note = `PayU (${paymentSettings.payuMode.toUpperCase()})${
-          paymentNote.trim() ? ` · ${paymentNote.trim()}` : ''
-        }`;
-        await saveSubscriptionOrder(note, `PayU (${paymentSettings.payuMode})`);
+        const initRes = await fetch('/api/payments/payu/init', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ planId: selectedPlan.id }),
+        });
+        const initData = (await initRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          actionUrl?: string;
+          fields?: Record<string, string>;
+          message?: string;
+        };
+        if (!initRes.ok || !initData.ok || !initData.actionUrl || !initData.fields) {
+          setError(initData.message || 'PayU checkout is not configured on the server yet.');
+          return;
+        }
+        const form = document.createElement('form');
+        form.method = 'POST';
+        form.action = initData.actionUrl;
+        for (const [k, v] of Object.entries(initData.fields)) {
+          const input = document.createElement('input');
+          input.type = 'hidden';
+          input.name = k;
+          input.value = v;
+          form.appendChild(input);
+        }
+        document.body.appendChild(form);
+        form.submit();
         return;
       }
 
-      // Default Manual / UPI Request flow
-      await saveSubscriptionOrder(paymentNote, 'Manual / UPI');
+      setError(
+        'Direct online payment gateway is not enabled yet. Please ask admin to turn ON Razorpay (or PayU) with valid API keys inside Admin → Payments.'
+      );
     } catch (err) {
-      try {
-        handleFirestoreError(err, OperationType.CREATE, 'subscriptions');
-      } catch {
-        setError(
-          'Could not submit your plan request right now. Please make sure the plan is synced in Admin Panel and try again.'
-        );
-      }
+      setError(err instanceof Error ? err.message : 'Could not start payment checkout. Please retry.');
     } finally {
       if (!razorpayReady) {
         setSubmitting(false);
@@ -190,7 +333,7 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Upgrade to Pro plan"
+      aria-label="Upgrade plan"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#141624]/55 backdrop-blur-[2px]"
       onClick={onClose}
     >
@@ -206,8 +349,8 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
             <p className="text-sm text-[#4E5369] mt-1">
               {reason ||
                 (profile?.freeVideoUsed
-                  ? 'Your 1 free video is used. Choose a plan to keep creating 40-second watermark-free videos.'
-                  : 'Create more 40-second Full HD videos with Video Edit, Text to Video & Voice to Video.')}
+                  ? 'Your 1 free video is used. Pay directly to activate more Full HD credits instantly.'
+                  : 'Instant automatic activation — pay via UPI, Card, or Netbanking.')}
             </p>
           </div>
           <button
@@ -220,29 +363,33 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
           </button>
         </div>
 
-        {submittedOrder ? (
+        {activatedOrder ? (
           <div className="rounded-2xl bg-[#F0FDFA] border border-[#0D9488]/25 p-6 text-center space-y-3">
-            <CheckCircle2 className="h-10 w-10 text-[#0D9488] mx-auto" />
-            <h3 className="font-display text-xl font-bold text-[#141624]">
-              Order Recorded — Pending Activation
+            <CheckCircle2 className="h-11 w-11 text-[#0D9488] mx-auto" />
+            <h3 className="font-display text-xl font-extrabold text-[#141624]">
+              {activatedOrder.planName} Plan Activated!
             </h3>
             <p className="text-sm text-[#4E5369] max-w-md mx-auto leading-relaxed">
-              Your <strong className="text-[#141624]">{submittedOrder.planName}</strong> order
-              (₹{submittedOrder.priceInr} · {submittedOrder.credits} videos via {submittedOrder.gatewayLabel})
-              has been saved. Credits are added immediately after payment verification.
+              Payment of <strong className="text-[#141624]">₹{activatedOrder.priceInr}</strong> via{' '}
+              {activatedOrder.gatewayLabel} verified!{' '}
+              <strong className="text-[#0D9488]">+{activatedOrder.credits} Full HD video credits</strong>{' '}
+              have been added to your account immediately.
             </p>
-            <p className="text-xs text-[#0D9488] font-medium">
-              Check status anytime in My Profile → Subscription Orders.
+            <p className="text-xs font-mono text-[#0F766E]">
+              Payment ID: {activatedOrder.paymentRef}
+            </p>
+            <p className="text-[11px] text-[#4E5369]">
+              Tracked automatically in My Profile → Subscription Orders &amp; Admin Panel.
             </p>
             <button
               type="button"
               onClick={() => {
-                setSubmittedOrder(null);
+                setActivatedOrder(null);
                 onClose();
               }}
               className="min-h-[44px] px-6 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-sm font-semibold cursor-pointer mt-2"
             >
-              Done
+              Start Creating Videos
             </button>
           </div>
         ) : (
@@ -298,53 +445,22 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
               })}
             </div>
 
-            {/* Free plan summary row */}
-            <div className="rounded-xl bg-[#F8F9FC] border border-[#141624]/8 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#4E5369]">
-              <span>
-                Free tier: <strong className="text-[#141624]">1 lifetime video</strong> · Video Edit, Text &amp; Voice to Video
+            {/* Instant activation info strip */}
+            <div className="rounded-xl bg-[#F0FDFA] border border-[#0D9488]/20 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#0F766E]">
+              <span className="inline-flex items-center gap-1.5 font-semibold">
+                <Zap className="h-3.5 w-3.5 shrink-0" />
+                Instant Auto-Activation · No manual approval needed
               </span>
-              <span className="text-[#0D9488] font-semibold">Up to 40s · ₹0</span>
+              <span className="inline-flex items-center gap-1 font-bold text-[#3730A3]">
+                <CreditCard className="h-3.5 w-3.5" />
+                {razorpayReady ? 'Razorpay (UPI / Card)' : payuReady ? 'PayU Checkout' : 'Gateway Setup Required'}
+              </span>
             </div>
 
-            {/* Active gateway notice / note input */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="payment-note" className="block text-xs font-semibold text-[#141624]">
-                  {razorpayReady
-                    ? 'WhatsApp / contact note (optional)'
-                    : payuReady
-                    ? 'Transaction ref / WhatsApp number (optional)'
-                    : 'UPI reference / phone / payment note (optional)'}
-                </label>
-                <span className="text-[11px] font-bold text-[#3730A3] inline-flex items-center gap-1">
-                  <CreditCard className="h-3 w-3" />
-                  {razorpayReady ? 'Razorpay' : payuReady ? `PayU (${paymentSettings.payuMode})` : 'Manual / UPI'}
-                </span>
-              </div>
-              <input
-                id="payment-note"
-                type="text"
-                maxLength={240}
-                value={paymentNote}
-                onChange={(e) => setPaymentNote(e.target.value)}
-                placeholder={
-                  razorpayReady
-                    ? 'Optional note for faster activation'
-                    : payuReady
-                    ? 'e.g. PayU Txn ID or WhatsApp number'
-                    : 'e.g. UPI Ref 4123... or WhatsApp number for activation'
-                }
-                className="w-full min-h-[44px] rounded-xl border border-[#141624]/15 bg-[#F8F9FC] px-3.5 text-sm text-[#141624] placeholder:text-[#737890]"
-              />
-              <p className="text-[11px] text-[#4E5369] flex items-center gap-1.5">
-                <ShieldCheck className="h-3.5 w-3.5 text-[#0D9488] shrink-0" />
-                {razorpayReady
-                  ? 'Razorpay checkout opens securely. Credits activate immediately after verification.'
-                  : payuReady
-                  ? 'PayU checkout mode is enabled by Admin. Credits activate after verification.'
-                  : 'Orders start as Pending and credits are added immediately after admin payment verification.'}
-              </p>
-            </div>
+            <p className="text-[11px] text-[#4E5369] flex items-center gap-1.5">
+              <ShieldCheck className="h-3.5 w-3.5 text-[#0D9488] shrink-0" />
+              Every payment is verified on the server, credited automatically, and tracked in your profile &amp; admin console.
+            </p>
 
             {error && (
               <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] p-3 flex items-start gap-2 text-xs text-[#991B1B]">
@@ -356,8 +472,8 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
             <button
               type="button"
               disabled={submitting || authBusy || !selectedPlan}
-              onClick={() => void handleCheckout()}
-              className="w-full min-h-[48px] rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+              onClick={() => void handleDirectPay()}
+              className="w-full min-h-[48px] rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
             >
               {!user ? (
                 <>
@@ -365,13 +481,9 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
                   Sign in with Google to Buy {selectedPlan?.name}
                 </>
               ) : submitting ? (
-                razorpayReady ? 'Opening Razorpay…' : 'Submitting order…'
-              ) : razorpayReady ? (
-                `Pay ₹${selectedPlan?.priceInr} with Razorpay — ${selectedPlan?.name}`
-              ) : payuReady ? (
-                `Proceed with PayU — ₹${selectedPlan?.priceInr}`
+                'Starting secure payment…'
               ) : (
-                `Request ${selectedPlan?.name} Plan — ₹${selectedPlan?.priceInr}`
+                `Pay ₹${selectedPlan?.priceInr} & Activate ${selectedPlan?.name} Now`
               )}
             </button>
           </div>

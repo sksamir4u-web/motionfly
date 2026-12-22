@@ -68,6 +68,9 @@ export interface SubscriptionOrder {
   creditsGranted: number;
   status: 'pending' | 'active' | 'rejected' | 'cancelled';
   paymentNote?: string;
+  paymentGateway?: 'razorpay' | 'payu' | 'manual';
+  paymentRef?: string;
+  orderRef?: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }

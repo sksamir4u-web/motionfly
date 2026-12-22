@@ -358,8 +358,85 @@ export function LandingSections({
   const activeFeature = CORE_FEATURES[activeFeatureIdx];
 
   return (
-    <div className="space-y-20 sm:space-y-24 pb-16">
-      {/* 1. Three Best Features — Interactive Motion Spotlight + Quick Switch Cards */}
+    <div className="space-y-16 sm:space-y-20 pb-16">
+      {/* 1. Sample Reels Showcase — Right below Studio Composer in true 9:16 Reel ratio */}
+      <section id="samples-section" className="max-w-5xl mx-auto px-4 sm:px-6 space-y-5">
+        <Reveal className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-[#3730A3]">
+              Sample Videos
+            </p>
+            <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-[#141624] mt-1 tracking-tight">
+              See what creators make with MotionFly AI
+            </h2>
+          </div>
+          <p className="text-xs text-[#4E5369]">
+            <span className="sm:hidden">Swipe left/right · </span>Tap any sample to load its script
+          </p>
+        </Reveal>
+
+        <div className="flex overflow-x-auto snap-x snap-mandatory gap-3.5 -mx-4 px-4 pb-3 thin-scroll sm:mx-0 sm:px-0 sm:pb-0 sm:overflow-visible sm:flex-wrap sm:justify-center sm:gap-5">
+          {samples.map((sample, idx) => {
+            const fallbackPoster = idx % 2 === 0 ? SAMPLE_HINDI_IMAGE : SAMPLE_BUSINESS_IMAGE;
+            return (
+              <article
+                key={sample.id}
+                className="group w-[60vw] max-w-[230px] shrink-0 snap-start sm:w-[228px] sm:max-w-none bg-white rounded-2xl border border-[#141624]/10 overflow-hidden flex flex-col transition-all duration-300 hover:-translate-y-1.5 shadow-[0_6px_24px_rgba(20,22,36,0.06)] hover:shadow-[0_18px_40px_rgba(20,22,36,0.12)]"
+              >
+                <div className="relative aspect-[9/16] bg-[#141624] overflow-hidden">
+                  {sample.videoUrl ? (
+                    <video
+                      src={sample.videoUrl}
+                      poster={sample.thumbnailUrl || fallbackPoster}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <>
+                      <img
+                        src={sample.thumbnailUrl || fallbackPoster}
+                        alt={sample.title}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#141624]/80 via-transparent to-transparent" />
+                      <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between text-white text-[11px]">
+                        <span className="font-semibold truncate">{sample.category}</span>
+                        <span className="tabular-nums opacity-90 shrink-0 ml-2">
+                          {sample.durationSec}s · 9:16
+                        </span>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                <div className="p-3.5 flex-1 flex flex-col justify-between gap-2.5">
+                  <div>
+                    <h3 className="font-display text-sm font-bold text-[#141624] leading-snug line-clamp-1">
+                      {sample.title}
+                    </h3>
+                    <p className="text-[11px] text-[#4E5369] mt-1 leading-relaxed line-clamp-2">
+                      {sample.description}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onTrySampleScript(sample.script, sample.style)}
+                    className="min-h-[38px] px-3 rounded-xl bg-[#F8F9FC] hover:bg-[#3730A3] hover:text-white text-[#3730A3] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    Try this script
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 2. Three Best Features — Interactive Motion Spotlight + Quick Switch Cards */}
       <section
         id="features-section"
         className="max-w-5xl mx-auto px-4 sm:px-6 space-y-8"
@@ -540,7 +617,7 @@ export function LandingSections({
         </div>
       </section>
 
-      {/* 2. Studio Showcase Banner */}
+      {/* 3. Studio Showcase Banner */}
       <Reveal className="max-w-5xl mx-auto px-4 sm:px-6">
         <div className="group relative overflow-hidden rounded-3xl bg-[#141624] text-white grid lg:grid-cols-12 items-stretch">
           <div className="lg:col-span-6 p-7 sm:p-10 space-y-5 z-10 flex flex-col justify-center">
@@ -581,7 +658,7 @@ export function LandingSections({
         </div>
       </Reveal>
 
-      {/* 3. How It Works */}
+      {/* 4. How It Works */}
       <section className="max-w-5xl mx-auto px-4 sm:px-6 space-y-8">
         <Reveal className="max-w-xl">
           <p className="text-xs font-bold uppercase tracking-wider text-[#0D9488]">How It Works</p>
@@ -624,81 +701,6 @@ export function LandingSections({
                 <h3 className="font-display text-lg font-bold text-[#141624]">{item.title}</h3>
                 <p className="text-sm text-[#4E5369] leading-relaxed">{item.text}</p>
               </Reveal>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* 4. Sample Reels Showcase (Horizontal swipe on mobile) */}
-      <section id="samples-section" className="max-w-5xl mx-auto px-4 sm:px-6 space-y-8">
-        <Reveal className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <p className="text-xs font-bold uppercase tracking-wider text-[#3730A3]">
-              Sample Videos
-            </p>
-            <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-[#141624] mt-1.5 tracking-tight">
-              See what creators make with MotionFly AI
-            </h2>
-          </div>
-          <p className="text-xs text-[#4E5369]">
-            <span className="sm:hidden">Swipe left/right · </span>Tap any sample to load its script
-          </p>
-        </Reveal>
-
-        <div className="flex overflow-x-auto snap-x snap-mandatory gap-4 -mx-4 px-4 pb-3 thin-scroll sm:mx-0 sm:px-0 sm:pb-0 sm:grid sm:grid-cols-2 lg:grid-cols-3 sm:gap-6 sm:overflow-visible">
-          {samples.map((sample, idx) => {
-            const fallbackPoster = idx % 2 === 0 ? SAMPLE_HINDI_IMAGE : SAMPLE_BUSINESS_IMAGE;
-            return (
-              <article
-                key={sample.id}
-                className="group w-[78vw] max-w-[300px] shrink-0 snap-start sm:w-auto sm:max-w-none bg-white rounded-2xl border border-[#141624]/10 overflow-hidden flex flex-col transition-all duration-300 hover:-translate-y-1.5 shadow-[0_6px_24px_rgba(20,22,36,0.05)] hover:shadow-[0_18px_40px_rgba(20,22,36,0.12)]"
-              >
-                <div className="relative aspect-[9/12] bg-[#141624] overflow-hidden">
-                  {sample.videoUrl ? (
-                    <video
-                      src={sample.videoUrl}
-                      poster={sample.thumbnailUrl || fallbackPoster}
-                      controls
-                      playsInline
-                      preload="metadata"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <>
-                      <img
-                        src={sample.thumbnailUrl || fallbackPoster}
-                        alt={sample.title}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#141624]/75 via-transparent to-transparent" />
-                      <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between text-white text-xs">
-                        <span className="font-semibold">{sample.category}</span>
-                        <span className="tabular-nums opacity-85">{sample.durationSec}s · 9:16</span>
-                      </div>
-                    </>
-                  )}
-                </div>
-
-                <div className="p-4 flex-1 flex flex-col justify-between gap-3">
-                  <div>
-                    <h3 className="font-display text-base font-bold text-[#141624]">
-                      {sample.title}
-                    </h3>
-                    <p className="text-xs text-[#4E5369] mt-1 leading-relaxed">
-                      {sample.description}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onTrySampleScript(sample.script, sample.style)}
-                    className="min-h-[40px] px-3.5 rounded-xl bg-[#F8F9FC] hover:bg-[#3730A3] hover:text-white text-[#3730A3] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <Play className="h-3.5 w-3.5 fill-current" />
-                    Try this script
-                  </button>
-                </div>
-              </article>
             );
           })}
         </div>

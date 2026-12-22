@@ -14,6 +14,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  limit,
   onSnapshot,
   query,
   where,
@@ -72,10 +73,11 @@ export function MyVideosView({ onNavigate }: { onNavigate: (page: NavPage) => vo
       return;
     }
 
-    // Query strictly by ownerId (no composite index required) and sort newest-first on the client
+    // Query strictly by ownerId (no composite index required), bounded for free-tier quota
     const q = query(
       collection(db, 'videos'),
-      where('ownerId', '==', user.uid)
+      where('ownerId', '==', user.uid),
+      limit(50)
     );
 
     const unsub = onSnapshot(
@@ -226,7 +228,8 @@ export function MyProfileView({ onOpenUpgrade }: { onOpenUpgrade: () => void }) 
     }
     const q = query(
       collection(db, 'subscriptions'),
-      where('userId', '==', user.uid)
+      where('userId', '==', user.uid),
+      limit(30)
     );
     const unsub = onSnapshot(
       q,
@@ -378,7 +381,14 @@ export function MyProfileView({ onOpenUpgrade }: { onOpenUpgrade: () => void }) 
               <tbody className="divide-y divide-[#141624]/6">
                 {orders.map((o) => (
                   <tr key={o.id}>
-                    <td className="py-3 pr-3 font-semibold text-[#141624]">{o.planName}</td>
+                    <td className="py-3 pr-3">
+                      <p className="font-semibold text-[#141624]">{o.planName}</p>
+                      {o.paymentRef && (
+                        <p className="text-[10px] font-mono text-[#737890] truncate max-w-[160px]">
+                          {(o.paymentGateway || 'paid').toUpperCase()} · {o.paymentRef}
+                        </p>
+                      )}
+                    </td>
                     <td className="py-3 px-3 tabular-nums">₹{o.priceInr}</td>
                     <td className="py-3 px-3 tabular-nums">{o.creditsGranted}</td>
                     <td className="py-3 px-3">

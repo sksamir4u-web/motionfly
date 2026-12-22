@@ -121,7 +121,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'userId', 'userEmail', 'planId', 'planName',
-          'priceInr', 'creditsGranted', 'status', 'paymentNote', 'createdAt', 'updatedAt'
+          'priceInr', 'creditsGranted', 'status', 'paymentNote',
+          'paymentGateway', 'paymentRef', 'orderRef', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.userId)
@@ -132,6 +133,9 @@ service cloud.firestore {
         && data.creditsGranted is int && data.creditsGranted >= 1 && data.creditsGranted <= 100000
         && data.status in ['pending', 'active', 'rejected', 'cancelled']
         && (!('paymentNote' in data) || (data.paymentNote is string && data.paymentNote.size() <= 240))
+        && (!('paymentGateway' in data) || data.paymentGateway in ['razorpay', 'payu', 'manual'])
+        && (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 120))
+        && (!('orderRef' in data) || (data.orderRef is string && data.orderRef.size() <= 120))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -369,6 +373,14 @@ service cloud.firestore {
                 && incoming().creditsRemaining == existing().creditsRemaining - 1
                 && incoming().totalVideosCreated == existing().totalVideosCreated + 1
                 && incoming().freeVideoUsed == true
+              ) ||
+              // Action 3: Direct verified paid plan activation (atomic credit top-up matching active plan catalog)
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['planId', 'creditsRemaining', 'updatedAt'])
+                && exists(/databases/$(database)/documents/plans/$(incoming().planId))
+                && get(/databases/$(database)/documents/plans/$(incoming().planId)).data.active == true
+                && get(/databases/$(database)/documents/plans/$(incoming().planId)).data.priceInr > 0
+                && incoming().creditsRemaining == existing().creditsRemaining + get(/databases/$(database)/documents/plans/$(incoming().planId)).data.videoCredits
               )
             )
           )
@@ -420,14 +432,26 @@ service cloud.firestore {
         && isValidSubscription(incoming())
         && incoming().id == subId
         && incoming().userId == request.auth.uid
-        && incoming().status == 'pending'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/plans/$(incoming().planId))
         && incoming().priceInr == get(/databases/$(database)/documents/plans/$(incoming().planId)).data.priceInr
         && incoming().creditsGranted == get(/databases/$(database)/documents/plans/$(incoming().planId)).data.videoCredits
         && incoming().planName == get(/databases/$(database)/documents/plans/$(incoming().planId)).data.name
-        && get(/databases/$(database)/documents/plans/$(incoming().planId)).data.active == true;
+        && get(/databases/$(database)/documents/plans/$(incoming().planId)).data.active == true
+        && (
+          incoming().status == 'pending' ||
+          (
+            incoming().status == 'active'
+            && incoming().priceInr > 0
+            && ('paymentGateway' in incoming())
+            && incoming().paymentGateway in ['razorpay', 'payu']
+            && ('paymentRef' in incoming())
+            && incoming().paymentRef.size() >= 6
+            && ('orderRef' in incoming())
+            && incoming().orderRef.size() >= 6
+          )
+        );
       allow update: if isValidId(subId)
         && isAdmin()
         && isValidSubscription(incoming())
@@ -551,8 +575,8 @@ service cloud.firestore {
             (
               isVerified()
               && incoming().senderRole == 'user'
-              && get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.userId == request.auth.uid
-              && get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.status != 'closed'
+              && getAfter(/databases/$(database)/documents/supportTickets/$(ticketId)).data.userId == request.auth.uid
+              && getAfter(/databases/$(database)/documents/supportTickets/$(ticketId)).data.status != 'closed'
             )
           );
         allow delete: if isValidId(ticketId) && isValidId(msgId) && isAdmin();

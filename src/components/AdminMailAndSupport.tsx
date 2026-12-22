@@ -27,7 +27,9 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  limit,
   onSnapshot,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -222,7 +224,7 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   const authHeaders = async (): Promise<HeadersInit> => {
-    const idToken = isAdmin ? await getIdToken(true) : null;
+    const idToken = isAdmin ? await getIdToken(false) : null;
     const token = idToken || pinToken;
     return {
       'Content-Type': 'application/json',
@@ -233,7 +235,7 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
   useEffect(() => {
     if (!isAdmin) return;
     const unsub = onSnapshot(
-      collection(db, 'emails'),
+      query(collection(db, 'emails'), limit(100)),
       (snap) => {
         const rows = snap.docs.map((d) => d.data() as EmailRecord);
         rows.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
@@ -1280,7 +1282,7 @@ export function AdminTicketsTab({ pinToken, flash }: AdminTicketsTabProps) {
   useEffect(() => {
     if (!isAdmin) return;
     const unsub = onSnapshot(
-      collection(db, 'supportTickets'),
+      query(collection(db, 'supportTickets'), limit(100)),
       (snap) => {
         const rows = snap.docs.map((d) => d.data() as SupportTicket);
         rows.sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
@@ -1297,7 +1299,7 @@ export function AdminTicketsTab({ pinToken, flash }: AdminTicketsTabProps) {
       return;
     }
     const unsub = onSnapshot(
-      collection(db, 'supportTickets', selectedTicketId, 'messages'),
+      query(collection(db, 'supportTickets', selectedTicketId, 'messages'), limit(100)),
       (snap) => {
         const rows = snap.docs.map((d) => d.data() as TicketMessage);
         rows.sort((a, b) => toMillis(a.createdAt) - toMillis(b.createdAt));
@@ -1320,8 +1322,8 @@ export function AdminTicketsTab({ pinToken, flash }: AdminTicketsTabProps) {
     let emailed = false;
 
     try {
-      // Send Resend email reply to user if configured
-      const idToken = await getIdToken(true);
+      // Send Resend email reply to user if configured (reuses cached ID token)
+      const idToken = await getIdToken(false);
       const token = idToken || pinToken;
       const emailRes = await fetch('/api/admin/email/send', {
         method: 'POST',
@@ -1584,7 +1586,7 @@ export function AdminFaqsTab({ flash }: { flash: (kind: 'ok' | 'err', text: stri
 
   useEffect(() => {
     const unsub = onSnapshot(
-      collection(db, 'faqs'),
+      query(collection(db, 'faqs'), limit(100)),
       (snap) => {
         const rows = snap.docs.map((d) => d.data() as FaqItem);
         rows.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
@@ -1626,6 +1628,11 @@ export function AdminFaqsTab({ flash }: { flash: (kind: 'ok' | 'err', text: stri
         active: true,
         updatedAt: serverTimestamp(),
       });
+      try {
+        localStorage.removeItem('mf_faqs_cache_v1');
+      } catch {
+        // ignore
+      }
       resetForm();
       flash('ok', editingId ? 'FAQ updated!' : 'FAQ added to Support page!');
     } catch {
@@ -1644,6 +1651,11 @@ export function AdminFaqsTab({ flash }: { flash: (kind: 'ok' | 'err', text: stri
         batch.set(doc(db, 'faqs', f.id), { ...f, updatedAt: serverTimestamp() });
       }
       await batch.commit();
+      try {
+        localStorage.removeItem('mf_faqs_cache_v1');
+      } catch {
+        // ignore
+      }
       flash('ok', 'Default bilingual FAQs (English + Hinglish) added!');
     } catch {
       flash('err', 'Could not seed FAQs.');

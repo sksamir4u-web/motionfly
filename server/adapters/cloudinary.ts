@@ -39,11 +39,13 @@ async function getGoogleCerts(): Promise<Record<string, string>> {
   const res = await fetch(GOOGLE_CERTS_URL);
   if (!res.ok) throw new Error('Could not fetch Google token certificates');
   const certs = (await res.json()) as Record<string, string>;
-  certCache = { expiresAt: Date.now() + 60 * 60 * 1000, certs };
+  certCache = { expiresAt: Date.now() + 6 * 60 * 60 * 1000, certs };
   return certs;
 }
 
-export async function verifyFirebaseAdminBearer(authHeader: string | undefined): Promise<{ ok: boolean; email?: string; reason?: string }> {
+export async function verifyFirebaseUserBearer(
+  authHeader: string | undefined
+): Promise<{ ok: boolean; uid?: string; email?: string; name?: string; reason?: string }> {
   if (!authHeader?.startsWith('Bearer ')) {
     return { ok: false, reason: 'Missing Firebase sign-in token.' };
   }
@@ -63,6 +65,9 @@ export async function verifyFirebaseAdminBearer(authHeader: string | undefined):
       iss?: string;
       aud?: string;
       exp?: number;
+      sub?: string;
+      user_id?: string;
+      name?: string;
       email?: string;
       email_verified?: boolean;
     };
@@ -94,14 +99,26 @@ export async function verifyFirebaseAdminBearer(authHeader: string | undefined):
       return { ok: false, reason: 'Token expired or project mismatch.' };
     }
 
-    if (!payload.email_verified || String(payload.email || '').toLowerCase() !== ADMIN_EMAIL) {
-      return { ok: false, reason: 'Admin access is required to upload sample videos.' };
+    const uid = payload.user_id || payload.sub;
+    if (!payload.email_verified || !uid) {
+      return { ok: false, reason: 'A verified Google account is required.' };
     }
 
-    return { ok: true, email: payload.email };
+    return { ok: true, uid, email: payload.email || '', name: payload.name || '' };
   } catch {
-    return { ok: false, reason: 'Could not verify admin authentication token.' };
+    return { ok: false, reason: 'Could not verify authentication token.' };
   }
+}
+
+export async function verifyFirebaseAdminBearer(
+  authHeader: string | undefined
+): Promise<{ ok: boolean; email?: string; reason?: string }> {
+  const userCheck = await verifyFirebaseUserBearer(authHeader);
+  if (!userCheck.ok) return { ok: false, reason: userCheck.reason };
+  if (String(userCheck.email || '').toLowerCase() !== ADMIN_EMAIL) {
+    return { ok: false, reason: 'Admin access is required to upload sample videos.' };
+  }
+  return { ok: true, email: userCheck.email };
 }
 
 export interface CloudinarySignPayload {

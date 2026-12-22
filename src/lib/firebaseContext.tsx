@@ -17,6 +17,8 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -114,90 +116,106 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     void testFirestoreConnection().then((ok) => setFirestoreOnline(ok));
   }, []);
 
-  // Live public plans & sample videos (graceful fallback to default display constants if empty)
+  // Public plans, sample videos & payment settings:
+  // One-time cached fetches (30-min TTL) instead of 3 permanent real-time listeners per visitor
+  // so 500+ concurrent users stay comfortably inside Firebase's free daily read quota.
   useEffect(() => {
-    const unsubs: Unsubscribe[] = [];
+    let active = true;
+    const PUBLIC_CACHE_TTL_MS = 30 * 60 * 1000;
 
-    try {
-      const plansQuery = query(collection(db, 'plans'), orderBy('sortOrder', 'asc'));
-      unsubs.push(
-        onSnapshot(
-          plansQuery,
-          (snap) => {
-            if (!snap.empty) {
-              const items = snap.docs.map((d) => d.data() as SubscriptionPlan);
-              setPlans(items.filter((p) => p.active !== false));
-            } else {
-              setPlans(DEFAULT_PLANS.map((p) => ({ ...p, updatedAt: null })));
-            }
-          },
-          () => {
-            setPlans(DEFAULT_PLANS.map((p) => ({ ...p, updatedAt: null })));
+    const readCache = <T,>(key: string): T | null => {
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as { ts?: number; data?: T };
+        if (!parsed.ts || Date.now() - parsed.ts > PUBLIC_CACHE_TTL_MS || parsed.data === undefined) {
+          return null;
+        }
+        return parsed.data;
+      } catch {
+        return null;
+      }
+    };
+
+    const writeCache = <T,>(key: string, data: T): void => {
+      try {
+        localStorage.setItem(key, JSON.stringify({ ts: Date.now(), data }));
+      } catch {
+        // Ignore storage errors
+      }
+    };
+
+    const cachedPlans = readCache<SubscriptionPlan[]>('mf_plans_cache_v1');
+    if (cachedPlans && cachedPlans.length > 0) {
+      setPlans(cachedPlans);
+    } else {
+      void getDocs(query(collection(db, 'plans'), orderBy('sortOrder', 'asc'), limit(20)))
+        .then((snap) => {
+          if (!active) return;
+          if (!snap.empty) {
+            const items = snap.docs
+              .map((d) => d.data() as SubscriptionPlan)
+              .filter((p) => p.active !== false);
+            setPlans(items);
+            writeCache('mf_plans_cache_v1', items);
+          } else {
+            const defaults = DEFAULT_PLANS.map((p) => ({ ...p, updatedAt: null }));
+            setPlans(defaults);
+            writeCache('mf_plans_cache_v1', defaults);
           }
-        )
-      );
-    } catch {
-      // Keep default display plans
+        })
+        .catch(() => {
+          if (active) setPlans(DEFAULT_PLANS.map((p) => ({ ...p, updatedAt: null })));
+        });
     }
 
-    try {
-      const samplesQuery = query(
-        collection(db, 'samples'),
-        orderBy('createdAt', 'desc')
-      );
-      unsubs.push(
-        onSnapshot(
-          samplesQuery,
-          (snap) => {
-            if (!snap.empty) {
-              setSamples(snap.docs.map((d) => d.data() as SampleVideo));
-            } else {
-              setSamples(
-                DEFAULT_SAMPLES.map((s) => ({
-                  ...s,
-                  createdAt: null,
-                  updatedAt: null,
-                }))
-              );
-            }
-          },
-          () => {
-            setSamples(
-              DEFAULT_SAMPLES.map((s) => ({
-                ...s,
-                createdAt: null,
-                updatedAt: null,
-              }))
-            );
+    const cachedSamples = readCache<SampleVideo[]>('mf_samples_cache_v1');
+    if (cachedSamples && cachedSamples.length > 0) {
+      setSamples(cachedSamples);
+    } else {
+      void getDocs(query(collection(db, 'samples'), orderBy('createdAt', 'desc'), limit(20)))
+        .then((snap) => {
+          if (!active) return;
+          if (!snap.empty) {
+            const items = snap.docs.map((d) => d.data() as SampleVideo);
+            setSamples(items);
+            writeCache('mf_samples_cache_v1', items);
+          } else {
+            const defaults = DEFAULT_SAMPLES.map((s) => ({ ...s, createdAt: null, updatedAt: null }));
+            setSamples(defaults);
+            writeCache('mf_samples_cache_v1', defaults);
           }
-        )
-      );
-    } catch {
-      // Keep default sample showcases
+        })
+        .catch(() => {
+          if (active) {
+            setSamples(DEFAULT_SAMPLES.map((s) => ({ ...s, createdAt: null, updatedAt: null })));
+          }
+        });
     }
 
-    try {
-      unsubs.push(
-        onSnapshot(
-          doc(db, 'settings', 'paymentPublic'),
-          (snap) => {
-            if (snap.exists()) {
-              setPaymentSettings(snap.data() as PaymentSettingsPublic);
-            } else {
-              setPaymentSettings({ ...DEFAULT_PAYMENT_SETTINGS, updatedAt: null });
-            }
-          },
-          () => {
-            setPaymentSettings({ ...DEFAULT_PAYMENT_SETTINGS, updatedAt: null });
+    const cachedPay = readCache<PaymentSettingsPublic>('mf_pay_pub_cache_v1');
+    if (cachedPay) {
+      setPaymentSettings(cachedPay);
+    } else {
+      void getDoc(doc(db, 'settings', 'paymentPublic'))
+        .then((snap) => {
+          if (!active) return;
+          if (snap.exists()) {
+            const data = snap.data() as PaymentSettingsPublic;
+            setPaymentSettings(data);
+            writeCache('mf_pay_pub_cache_v1', data);
+          } else {
+            const defaults = { ...DEFAULT_PAYMENT_SETTINGS, updatedAt: null };
+            setPaymentSettings(defaults);
           }
-        )
-      );
-    } catch {
-      // Keep default payment settings
+        })
+        .catch(() => {
+          if (active) setPaymentSettings({ ...DEFAULT_PAYMENT_SETTINGS, updatedAt: null });
+        });
     }
 
     return () => {
-      for (const u of unsubs) u();
+      active = false;
     };
   }, []);
 
@@ -261,9 +279,15 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       }
 
       try {
-        // Check admin doc membership (optional beyond bootstrap email)
-        const adminSnap = await getDoc(doc(db, 'admins', firebaseUser.uid)).catch(() => null);
-        setIsAdminDoc(Boolean(adminSnap?.exists()));
+        // Only check admins/{uid} for the admin email or when visiting /arman (saves 1 read per regular user login)
+        const isBootstrapAdmin =
+          (firebaseUser.email || '').toLowerCase() === ADMIN_BOOTSTRAP_EMAIL.toLowerCase();
+        const onAdminPath =
+          typeof window !== 'undefined' && window.location.pathname.toLowerCase().startsWith('/arman');
+        if (isBootstrapAdmin || onAdminPath) {
+          const adminSnap = await getDoc(doc(db, 'admins', firebaseUser.uid)).catch(() => null);
+          setIsAdminDoc(Boolean(adminSnap?.exists()));
+        }
 
         const ensured = await ensureUserProfile(firebaseUser);
         if (ensured) setProfile(ensured);
