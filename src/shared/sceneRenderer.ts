@@ -1,3 +1,5 @@
+import { cueAt, motionCues, sceneIndex } from './motionCues.ts';
+import { illustrate } from './illustrations.ts';
 import {
   APP_CONFIG,
   type ColorPalette,
@@ -1321,7 +1323,7 @@ function drawClosingScene(
 ) {
   const cx = w / 2;
   const safeW = w * (1 - APP_CONFIG.safeMarginX * 2);
-  const badgeY = has3D ? h * 0.45 : h * 0.34;
+  const badgeY = h * 0.335;
   const pop = easeOutBack(Math.min(1, localT / 0.4));
 
   if (logoImage && (scene.showLogoHero !== false)) {
@@ -1344,6 +1346,9 @@ function drawClosingScene(
       glowColor: palette.accent,
       energy: voiceEnergy,
     });
+    ctx.fillStyle = '#f8f8ff';
+    roundRectPath(ctx, -logoMaxW * .52, -logoMaxH * .51, logoMaxW * 1.04, logoMaxH * 1.02, w * .03);
+    ctx.fill();
     drawImageContain(ctx, logoImage, -logoMaxW * 0.46, -logoMaxH * 0.46, logoMaxW * 0.92, logoMaxH * 0.92);
     ctx.restore();
   } else {
@@ -1399,6 +1404,9 @@ function drawCornerBrandBadge(
 
   ctx.save();
   drawGlassCard(ctx, marginX, topY, drawW + padX * 2, drawH + padY * 2, Math.min(99, (drawH + padY * 2) * 0.36), palette, { alpha: 0.92 });
+  ctx.fillStyle = '#f8f8ff';
+  roundRectPath(ctx, marginX, topY, drawW + padX*2, drawH + padY*2, padY*2);
+  ctx.fill();
   ctx.drawImage(logoImage, marginX + padX, topY + padY, drawW, drawH);
   ctx.restore();
 }
@@ -1485,7 +1493,8 @@ function drawHighlightedCaption(
   ctx.stroke();
 
   // Active word index (exact Whisper timestamps when available, else smooth proportional step)
-  const exactActiveWord = activeWords?.find((wd) => timeMs >= wd.startMs && timeMs < wd.endMs)?.word;
+  const timed = activeWords?.filter(w => w.startMs >= cue.startMs && w.startMs < cue.endMs);
+  const exactIndex = timed?.findIndex(w => timeMs >= w.startMs && timeMs < w.endMs) ?? -1;
   const flatTokens = lines.flatMap((l) => l.split(/\s+/).filter(Boolean));
   const cueFrac = clamp01((timeMs - cue.startMs) / Math.max(120, cue.endMs - cue.startMs));
   const estimatedActiveIdx = Math.min(flatTokens.length - 1, Math.floor(cueFrac * flatTokens.length));
@@ -1504,9 +1513,7 @@ function drawHighlightedCaption(
     ctx.textAlign = 'left';
     tokens.forEach((tok, ti) => {
       const tw = ctx.measureText(tok).width;
-      const isActive = exactActiveWord
-        ? tok.toLowerCase().replace(/[.,!?।]/g, '') === exactActiveWord.toLowerCase().replace(/[.,!?।]/g, '')
-        : runningWordIdx === estimatedActiveIdx;
+      const isActive = runningWordIdx === (timed?.length === flatTokens.length ? exactIndex : estimatedActiveIdx);
 
       if (isActive) {
         const pillPadX = w * 0.011;
@@ -1518,10 +1525,7 @@ function drawHighlightedCaption(
           fontSize * 1.24,
           Math.max(6, fontSize * 0.24)
         );
-        const pg = ctx.createLinearGradient(cursorX, centerY, cursorX + tw, centerY);
-        pg.addColorStop(0, palette.accent);
-        pg.addColorStop(1, palette.accentSecondary);
-        ctx.fillStyle = pg;
+        ctx.fillStyle = '#3723bd';
         ctx.fill();
         ctx.fillStyle = '#FFFFFF';
       } else {
@@ -1560,10 +1564,7 @@ export function renderFrame(
   ctx.save();
   drawDynamicBackground(ctx, w, h, palette, timeMs, plan.style, voiceEnergy);
 
-  const activeIdx = Math.max(
-    0,
-    plan.scenes.findIndex((s) => timeMs >= s.startMs && timeMs <= s.endMs)
-  );
+  const activeIdx = sceneIndex(plan, timeMs);
   const scene = plan.scenes[activeIdx] || plan.scenes[plan.scenes.length - 1];
   const sceneSpan = Math.max(100, scene.endMs - scene.startMs);
   const localT = clamp01((timeMs - scene.startMs) / sceneSpan);
@@ -1578,107 +1579,182 @@ export function renderFrame(
       (scene.showProduct || (activeIdx === 0 && plan.showProductImage))
   );
 
-  // Composite Three.js WebGL layer (softened behind product showcase card so product stays crystal sharp)
-  const has3D = Boolean(threeCanvas && scene.object3d !== 'none' && !showingProductCard);
-  if (threeCanvas && scene.object3d !== 'none') {
+  const cue = cueAt(plan, scene.startMs, timeMs);
+  const useIllustration = !showingProductCard &&
+    ['kinetic', 'orbit_3d', 'icon_reveal'].includes(scene.kind);
+  const hasIllustration = useIllustration && motionCues(plan).some(c => c.motif && c.ms >= scene.startMs && c.ms < scene.endMs);
+  if (!hasIllustration && !showingProductCard && scene.kind === 'kinetic' && scene.object3d === 'none') {
+    // Type-led poster for abstract subjects. A single voice-responsive composition
+    // replaces unrelated stock symbols when there is no literal illustration.
     ctx.save();
-    const base3dAlpha = showingProductCard ? 0.32 : 1;
-    ctx.globalAlpha = base3dAlpha * easeOutCubic(Math.min(1, localT / 0.24));
-    ctx.drawImage(threeCanvas, 0, 0, w, h);
+    ctx.translate(w * .5, h * .385);
+    const elapsed = Math.max(0, timeMs - scene.startMs);
+    const arrival = easeOutCubic(clamp01(elapsed / 320));
+    const side = activeIdx % 2 ? -1 : 1;
+    ctx.rotate(side * .045 * (1-arrival));
+    const pulse = voiceEnergy * w * .018;
+    for (let i=0; i<6; i++) {
+      ctx.beginPath();
+      const angle = side * (.18 + Math.sin(elapsed / 1300 + i * .15) * .22);
+      ctx.ellipse(0, 0, w * (.344+i*.034) + pulse, h * (.121+i*.017) + pulse, angle, 0, Math.PI * 2);
+      ctx.strokeStyle = hexToRgba(i%2 ? palette.accent : palette.accentSecondary, .18 + .04*i);
+      ctx.lineWidth = w * .002;
+      ctx.stroke();
+    }
+    const title = fitTextToBox(ctx, scene.headline, w*.74, w*.115, w*.045, 850, font, 3);
+    ctx.textBaseline = 'middle';
+    title.lines.forEach((line, i) => {
+      const p = easeOutCubic(clamp01((elapsed-i*55)/225));
+      const y = (i-(title.lines.length-1)/2)*title.lineH;
+      ctx.fillStyle = palette.ink;
+      ctx.globalAlpha = .3+.7*p;
+      drawSafeSingleLine(ctx,line,(1-p)*side*w*.07,y,w*.74,title.fontSize,title.fontSize,850,font);
+    });
     ctx.restore();
-  }
+    ctx.save();
+    for (let j=-16; j<=16; j++) {
+      const height = w*(.01+(.014+voiceEnergy*.085)*(.52+.48*Math.cos(elapsed/100+j*.71)));
+      ctx.fillStyle = Math.abs(j)<10 ? palette.accent : palette.accentSecondary;
+      roundRectPath(ctx,w*(.495+j*.016),h*.61-height/2,w*.009,height,w*.004);
+      ctx.fill();
+    }
+    if (scene.sublabel) {
+      ctx.fillStyle=palette.muted;
+      ctx.textBaseline='middle';
+      drawSafeSingleLine(ctx,scene.sublabel,w*.5,h*.15,w*.7,w*.042,w*.027,700,font);
+    }
+    ctx.restore();
+  } else if (hasIllustration) {
+    const age = timeMs - (cue?.ms ?? scene.startMs);
+    ctx.save();
+    ctx.translate(w / 2, h * 0.448);
+    ctx.scale(w / 540, h / 960);
+    if (cue?.motif) {
+      illustrate(ctx, cue.motif, age, voiceEnergy, palette.accent, cue.variation);
+    } else {
+      ctx.fillStyle = palette.accent;
+      for (let i = -17; i <= 17; i++) {
+        const size = 8 + (22 + 124 * voiceEnergy) * (.52 + .48 * Math.sin(age / 86 + i * .51));
+        roundRectPath(ctx, i * 10 - 3, -size / 2, 6, size, 3);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+    // Keep one focal phrase above the illustration instead of duplicating full subtitles.
+    const label = plan.plannerSource === 'deterministic' && cue?.word
+      ? cue.word.replace(/[,.!?।]+$/u, '').toUpperCase()
+      : scene.headline;
+    const title = fitTextToBox(ctx, label, w * .78, w * (label.length < 13 ? .108 : .083), w * .044, 850, font, 2);
+    ctx.fillStyle = palette.ink;
+    ctx.textBaseline = 'middle';
+    title.lines.forEach((line, i) => {
+      const y = h * .213 + 12 * (1 - easeOutCubic(clamp01(age / 180))) + (i - (title.lines.length - 1) / 2) * title.lineH;
+      drawSafeSingleLine(ctx, line, w / 2, y, w * .78, title.fontSize, title.fontSize, 850, font);
+    });
+  } else {
+    // Composite Three.js WebGL layer (softened behind product showcase card so product stays crystal sharp)
+    const has3D = Boolean(threeCanvas && scene.object3d !== 'none' && !showingProductCard);
+    if (threeCanvas && scene.object3d !== 'none') {
+      ctx.save();
+      const base3dAlpha = showingProductCard ? 0.32 : 1;
+      ctx.globalAlpha = base3dAlpha * easeOutCubic(Math.min(1, localT / 0.24));
+      ctx.drawImage(threeCanvas, 0, 0, w, h);
+      ctx.restore();
+    }
 
-  // Transition choreography with crisp energy
-  const enterT = easeOutExpo(Math.min(1, localT / 0.24));
-  let offsetX = 0;
-  let camScale = 1 + 0.032 * localT + voiceEnergy * 0.012;
-  let alpha = 1;
+    // Transition choreography with crisp energy
+    const enterT = easeOutExpo(Math.min(1, localT / 0.24));
+    let offsetX = 0;
+    let camScale = 1 + 0.032 * localT + voiceEnergy * 0.012;
+    let alpha = 1;
 
-  if (scene.transition === 'slide') {
-    offsetX = (1 - enterT) * w * 0.14;
-    alpha = 0.25 + 0.75 * enterT;
-  } else if (scene.transition === 'zoom') {
-    camScale = 0.92 + 0.08 * enterT + 0.03 * localT;
-    alpha = 0.3 + 0.7 * enterT;
-  } else if (scene.transition === 'fade') {
-    alpha = 0.18 + 0.82 * enterT;
-  } else if (scene.transition === 'wipe') {
+    if (scene.transition === 'slide') {
+      offsetX = (1 - enterT) * w * 0.14;
+      alpha = 0.25 + 0.75 * enterT;
+    } else if (scene.transition === 'zoom') {
+      camScale = 0.92 + 0.08 * enterT + 0.03 * localT;
+      alpha = 0.3 + 0.7 * enterT;
+    } else if (scene.transition === 'fade') {
+      alpha = 0.18 + 0.82 * enterT;
+    } else if (scene.transition === 'wipe') {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, w * enterT, h);
+      ctx.clip();
+    }
+
+    if (activeIdx < plan.scenes.length - 1 && localT > 0.92) {
+      alpha *= clamp01((1 - localT) / 0.08);
+    }
+
+    // STRICT GLOBAL SAFE-AREA CLIPPING so ZERO scene content can ever spill past horizontal video edges
     ctx.save();
     ctx.beginPath();
-    ctx.rect(0, 0, w * enterT, h);
+    ctx.rect(w * 0.03, 0, w * 0.94, h);
     ctx.clip();
-  }
 
-  if (activeIdx < plan.scenes.length - 1 && localT > 0.92) {
-    alpha *= clamp01((1 - localT) / 0.08);
-  }
+    ctx.translate(w / 2 + offsetX, h / 2);
+    ctx.scale(camScale, camScale);
+    ctx.translate(-w / 2, -h / 2);
+    ctx.globalAlpha = alpha;
 
-  // STRICT GLOBAL SAFE-AREA CLIPPING so ZERO scene content can ever spill past horizontal video edges
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(w * 0.03, 0, w * 0.94, h);
-  ctx.clip();
-
-  ctx.translate(w / 2 + offsetX, h / 2);
-  ctx.scale(camScale, camScale);
-  ctx.translate(-w / 2, -h / 2);
-  ctx.globalAlpha = alpha;
-
-  if (showingProductCard && productImage) {
-    // Dedicated studio flagship Product Showcase layout
-    drawProductHeroCard(ctx, productImage, palette, w / 2, h * 0.34, w * 0.64, h * 0.3, localT, timeMs, voiceEnergy);
-    const safeW = w * (1 - APP_CONFIG.safeMarginX * 2);
-    if (scene.sublabel) {
-      ctx.save();
-      ctx.fillStyle = palette.accentSecondary;
-      drawSafeSingleLine(ctx, scene.sublabel.toUpperCase(), w / 2, h * 0.545, safeW, w * 0.032, w * 0.022, 700, font);
-      ctx.restore();
-    }
-    drawKineticHeadline(ctx, scene.headline, w / 2, h * 0.625, safeW, w * 0.082, w * 0.044, palette, localT, font, 2, scene.emphasisWord, voiceEnergy);
-  } else {
-    switch (scene.kind) {
-      case 'clock':
-        drawClockScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy);
-        break;
-      case 'timeline':
-        drawTimelineScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy);
-        break;
-      case 'counter':
-        drawCounterScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy);
-        break;
-      case 'chart_bar':
-        drawChartBarScene(ctx, scene, palette, w, h, localT, font, voiceEnergy);
-        break;
-      case 'comparison':
-        drawComparisonScene(ctx, scene, palette, w, h, localT, font, voiceEnergy);
-        break;
-      case 'connected_points':
-        drawConnectedPointsScene(ctx, scene, palette, w, h, localT, font, voiceEnergy);
-        break;
-      case 'icon_reveal':
-        drawIconRevealScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy);
-        break;
-      case 'closing':
-        drawClosingScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy, logoImage, opts.brandName || plan.brandName);
-        break;
-      case 'orbit_3d':
-      case 'kinetic':
-      default:
-        drawKineticOrOrbitScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy);
-        break;
-    }
-  }
-  ctx.restore();
-
-  if (scene.transition === 'wipe') {
-    // Glowing edge beam along the wipe edge
-    if (enterT > 0.02 && enterT < 0.98) {
-      ctx.save();
-      ctx.fillStyle = palette.accentSecondary;
-      ctx.fillRect(w * enterT - 3, 0, 6, h);
-      ctx.restore();
+    if (showingProductCard && productImage) {
+      // Dedicated studio flagship Product Showcase layout
+      drawProductHeroCard(ctx, productImage, palette, w / 2, h * 0.34, w * 0.64, h * 0.3, localT, timeMs, voiceEnergy);
+      const safeW = w * (1 - APP_CONFIG.safeMarginX * 2);
+      if (scene.sublabel) {
+        ctx.save();
+        ctx.fillStyle = palette.accentSecondary;
+        drawSafeSingleLine(ctx, scene.sublabel.toUpperCase(), w / 2, h * 0.545, safeW, w * 0.032, w * 0.022, 700, font);
+        ctx.restore();
+      }
+      drawKineticHeadline(ctx, scene.headline, w / 2, h * 0.625, safeW, w * 0.082, w * 0.044, palette, localT, font, 2, scene.emphasisWord, voiceEnergy);
+    } else {
+      switch (scene.kind) {
+        case 'clock':
+          drawClockScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy);
+          break;
+        case 'timeline':
+          drawTimelineScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy);
+          break;
+        case 'counter':
+          drawCounterScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy);
+          break;
+        case 'chart_bar':
+          drawChartBarScene(ctx, scene, palette, w, h, localT, font, voiceEnergy);
+          break;
+        case 'comparison':
+          drawComparisonScene(ctx, scene, palette, w, h, localT, font, voiceEnergy);
+          break;
+        case 'connected_points':
+          drawConnectedPointsScene(ctx, scene, palette, w, h, localT, font, voiceEnergy);
+          break;
+        case 'icon_reveal':
+          drawIconRevealScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy);
+          break;
+        case 'closing':
+          drawClosingScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy, logoImage, opts.brandName || plan.brandName);
+          break;
+        case 'orbit_3d':
+        case 'kinetic':
+        default:
+          drawKineticOrOrbitScene(ctx, scene, palette, w, h, localT, font, has3D, voiceEnergy);
+          break;
+      }
     }
     ctx.restore();
+
+    if (scene.transition === 'wipe') {
+      // Glowing edge beam along the wipe edge
+      if (enterT > 0.02 && enterT < 0.98) {
+        ctx.save();
+        ctx.fillStyle = palette.accentSecondary;
+        ctx.fillRect(w * enterT - 3, 0, 6, h);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
   }
 
   // Top gradient progress rail inside safe zone

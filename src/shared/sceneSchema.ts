@@ -1,3 +1,4 @@
+import { motifNames } from './motionCues.ts';
 import { z } from 'zod';
 
 export const APP_CONFIG = {
@@ -157,6 +158,7 @@ export const SceneItemSchema = z.object({
   emphasisWord: z.string().trim().max(32).optional(),
   showProduct: z.boolean().optional(),
   showLogoHero: z.boolean().optional(),
+  illustration: z.enum(motifNames).optional(),
   visual: VisualIdSchema.default('none'),
   object3d: Object3DIdSchema.default('none'),
   particles: ParticleStyleSchema.default('dust'),
@@ -203,7 +205,7 @@ export const ScenePlanSchema = z.object({
   typography: TypographyStyleSchema.default('bold_sans'),
   timingSource: TimingSourceSchema.default('estimated'),
   plannerSource: z.enum(['openai', 'deterministic']).default('deterministic'),
-  scenes: z.array(SceneItemSchema).min(1).max(10),
+  scenes: z.array(SceneItemSchema).min(1).max(20),
   captions: z.array(CaptionCueSchema).max(40),
   words: z.array(WordTimestampSchema).max(200).optional(),
 });

@@ -1,3 +1,4 @@
+import { followSpeech, sceneIndex } from '../shared/motionCues.ts';
 import { APP_CONFIG, type ScenePlan } from '../shared/sceneSchema.ts';
 import { DEFAULT_PALETTES } from '../shared/deterministicPlanner.ts';
 import { renderFrame } from '../shared/sceneRenderer.ts';
@@ -77,6 +78,7 @@ export async function exportVideoInBrowser(params: {
   ]);
   const voiceEnvelope = computeVoiceEnvelope(params.voiceBuffer, APP_CONFIG.fps);
 
+  params = { ...params, plan: followSpeech(params.plan, voiceEnvelope, APP_CONFIG.fps) };
   const width = APP_CONFIG.defaultWidth;
   const height = APP_CONFIG.defaultHeight;
 
@@ -98,10 +100,7 @@ export async function exportVideoInBrowser(params: {
   const audioDest = audioCtx.createMediaStreamDestination();
 
   const paintAt = (timeMs: number) => {
-    const activeIdx = Math.max(
-      0,
-      params.plan.scenes.findIndex((s) => timeMs >= s.startMs && timeMs <= s.endMs)
-    );
+    const activeIdx = sceneIndex(params.plan, timeMs);
     const scene = params.plan.scenes[activeIdx] || params.plan.scenes[params.plan.scenes.length - 1];
     const localT = Math.max(0, Math.min(1, (timeMs - scene.startMs) / Math.max(100, scene.endMs - scene.startMs)));
 
@@ -225,7 +224,9 @@ export async function exportVideoInBrowser(params: {
 
     const tick = () => {
       if (settled) return;
-      const elapsed = performance.now() - startWall;
+      const elapsed = audioCtx.state === 'running'
+        ? Math.max(0, (audioCtx.currentTime - audioHandle.startedAt) * 1000)
+        : performance.now() - startWall;
       const t = Math.min(durationMs, elapsed);
       paintAt(t);
       params.onProgress?.(t / Math.max(1, durationMs), 'rendering');
