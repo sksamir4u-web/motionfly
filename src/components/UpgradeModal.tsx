@@ -90,7 +90,7 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
               {reason ||
                 (profile?.freeVideoUsed
                   ? 'Your 1 free video is used. Choose a plan to keep creating 40-second watermark-free videos.'
-                  : 'Create more 40-second HD videos with Hindi, Hinglish & English narration.')}
+                  : 'Create more 40-second Full HD videos with Hindi, Hinglish & English narration.')}
             </p>
           </div>
           <button
@@ -159,7 +159,7 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
                       {plan.videoCredits} videos · Up to {plan.maxSeconds}s
                     </p>
                     <p className="text-[11px] text-[#4E5369] mt-2 leading-relaxed">
-                      No watermark · HD 9:16 download
+                      No watermark · Full HD 9:16 download
                     </p>
                   </button>
                 );

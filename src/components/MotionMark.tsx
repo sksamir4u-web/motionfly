@@ -1,5 +1,5 @@
 export function MotionMark({
-  className = 'h-8 w-8',
+  className = 'h-7 w-9',
   animated = true,
 }: {
   className?: string;
@@ -7,26 +7,26 @@ export function MotionMark({
 }) {
   return (
     <svg
-      viewBox="0 0 64 56"
+      viewBox="0 0 88 64"
       fill="none"
       aria-hidden="true"
       className={className}
     >
       <defs>
-        <linearGradient id="mfWingGrad" x1="2" y1="6" x2="60" y2="50" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#4338F5" />
-          <stop offset="100%" stopColor="#3423DD" />
+        <linearGradient id="mfExactWing" x1="2" y1="6" x2="84" y2="58" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#3B2FF2" />
+          <stop offset="100%" stopColor="#3622DB" />
         </linearGradient>
       </defs>
-      {/* Winged forward play-arrow mark matching MotionFly AI brand */}
-      <g className={animated ? 'animate-logo-play' : undefined} style={{ transformOrigin: '32px 28px' }}>
+      {/* Original MotionFly AI winged forward play mark */}
+      <g className={animated ? 'animate-logo-play' : undefined} style={{ transformOrigin: '44px 32px' }}>
         <path
-          d="M3 4C12 7.5 22 10.5 34 11.5C47 12.6 59 17.8 59 28C59 38.2 47 43.4 34 44.5C22 45.5 12 48.5 3 52C7.8 43.2 13.5 36.2 21.5 33.4L29 31L29 25L21.5 22.6C13.5 19.8 7.8 12.8 3 4Z"
-          fill="url(#mfWingGrad)"
+          d="M2 2C14.5 7.2 26.5 10.6 46 11.4C67.5 12.2 84 19.6 84 32C84 44.4 67.5 51.8 46 52.6C26.5 53.4 14.5 56.8 2 62C11.5 51.2 19.2 44.5 31.8 40.4C37.2 38.6 43 37.5 49 36.8L46.5 43.2C46.2 44 47 44.7 47.8 44.3L70.2 33.4C71.4 32.8 71.4 31.2 70.2 30.6L47.8 19.7C47 19.3 46.2 20 46.5 20.8L49 27.2C43 26.5 37.2 25.4 31.8 23.6C19.2 19.5 11.5 12.8 2 2Z"
+          fill="url(#mfExactWing)"
         />
-        {/* Crisp white center forward arrow / play triangle cutout */}
+        {/* Clean white forward arrow cutout matching user logo */}
         <path
-          d="M17 24.4L31.5 26.8L30.2 21.2C30.1 20.6 30.7 20.1 31.3 20.4L47.5 27.3C48.2 27.6 48.2 28.4 47.5 28.7L31.3 35.6C30.7 35.9 30.1 35.4 30.2 34.8L31.5 29.2L17 31.6C21 29.2 22.5 28 22.5 28C22.5 28 21 26.8 17 24.4Z"
+          d="M17 28.6C27.5 29.2 38 30.1 48 31.2L45.4 20.4C45.2 19.5 46.1 18.8 46.9 19.2L71.2 31C72 31.4 72 32.6 71.2 33L46.9 44.8C46.1 45.2 45.2 44.5 45.4 43.6L48 32.8C38 33.9 27.5 34.8 17 35.4C24.5 33.4 28.5 32.2 28.5 32C28.5 31.8 24.5 30.6 17 28.6Z"
           fill="#FFFFFF"
         />
       </g>
@@ -35,7 +35,7 @@ export function MotionMark({
 }
 
 export function BrandLogo({
-  iconClassName = 'h-7 w-8',
+  iconClassName = 'h-7 w-9',
   textClassName = 'text-[18px]',
   animated = true,
 }: {
@@ -46,9 +46,9 @@ export function BrandLogo({
   return (
     <span className="inline-flex items-center gap-2 whitespace-nowrap shrink-0">
       <MotionMark className={iconClassName} animated={animated} />
-      <span className={`font-display font-extrabold tracking-[-0.03em] leading-none ${textClassName}`}>
-        <span className="text-[#070E23]">MotionFly</span>{' '}
-        <span className="text-[#3B2AE8]">AI</span>
+      <span className={`font-display font-extrabold tracking-[-0.035em] leading-none ${textClassName}`}>
+        <span className="text-[#050C24]">MotionFly</span>{' '}
+        <span className="text-[#3B2FF2]">AI</span>
       </span>
     </span>
   );

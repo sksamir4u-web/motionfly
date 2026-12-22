@@ -7,6 +7,7 @@ import type { StylePreset } from './shared/sceneSchema.ts';
 import { BrandLogo } from './components/MotionMark.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
 import { StudioComposer } from './components/StudioComposer.tsx';
+import { AllInOneBanner, type BannerTargetTab } from './components/AllInOneBanner.tsx';
 import { LandingSections } from './components/LandingSections.tsx';
 import { UpgradeModal } from './components/UpgradeModal.tsx';
 import { MyProfileView, MyVideosView } from './components/AccountViews.tsx';
@@ -31,6 +32,10 @@ function AppShell() {
   const [prefillScript, setPrefillScript] = useState<{
     text: string;
     style?: StylePreset;
+    nonce: number;
+  } | null>(null);
+  const [tabOverride, setTabOverride] = useState<{
+    tab: BannerTargetTab;
     nonce: number;
   } | null>(null);
   const prevCreditsRef = useRef<number | null>(null);
@@ -170,21 +175,32 @@ function AppShell() {
         <main className="flex-1 w-full">
           {activePage === 'home' && (
             <div className="space-y-14 sm:space-y-20">
-              {/* Studio Tool ALWAYS at the very top on Mobile and embedded in the Hero on Desktop */}
-              <section className="relative overflow-hidden px-4 pt-6 pb-10 sm:pt-12 sm:pb-14">
-                {/* Soft decorative gradient aura */}
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[760px] h-[360px] rounded-full bg-gradient-to-r from-[#4F46E5]/12 via-[#0D9488]/10 to-[#F59E0B]/12 blur-3xl"
+              {/* Ultra-slim All-in-One Banner Slider at the very top */}
+              <div className="space-y-0">
+                <AllInOneBanner
+                  onSelectMode={(tab) => {
+                    setTabOverride({ tab, nonce: Date.now() });
+                    document.getElementById('studio')?.scrollIntoView({ behavior: 'smooth' });
+                  }}
                 />
-                <div className="relative z-10">
-                  <StudioComposer
-                    prefillScript={prefillScript}
-                    onOpenUpgrade={(reason) => openUpgrade(reason, 'pro')}
-                    onOpenVideos={() => navigate('videos')}
+
+                {/* Studio Tool ALWAYS at the very top on Mobile and embedded in the Hero on Desktop */}
+                <section className="relative overflow-hidden px-4 pt-5 pb-10 sm:pt-8 sm:pb-14">
+                  {/* Soft decorative gradient aura */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[760px] h-[360px] rounded-full bg-gradient-to-r from-[#4F46E5]/12 via-[#0D9488]/10 to-[#F59E0B]/12 blur-3xl"
                   />
-                </div>
-              </section>
+                  <div className="relative z-10">
+                    <StudioComposer
+                      prefillScript={prefillScript}
+                      tabOverride={tabOverride}
+                      onOpenUpgrade={(reason) => openUpgrade(reason, 'pro')}
+                      onOpenVideos={() => navigate('videos')}
+                    />
+                  </div>
+                </section>
+              </div>
 
               {/* Full Colorful Animated Landing Page directly below the Studio Tool */}
               <LandingSections

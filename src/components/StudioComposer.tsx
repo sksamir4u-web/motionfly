@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Download,
   FileAudio,
+  Film,
   LogIn,
   Pause,
   Play,
@@ -33,11 +34,16 @@ import {
   encodeAudioBufferToCompactWavBlob,
 } from '../engine/audioMix.ts';
 import { detectExportCodec, exportVideoInBrowser } from '../engine/browserExporter.ts';
+import {
+  exportRawVideoInBrowser,
+  probeRawVideoFile,
+  type RawVideoFraming,
+} from '../engine/rawVideoEditor.ts';
 import { VideoPreview } from './VideoPreview.tsx';
 import { useFirebase } from '../lib/firebaseContext.tsx';
 
 type ViewMode = 'create' | 'progress' | 'result';
-type InputTab = 'audio' | 'script';
+type InputTab = 'audio' | 'script' | 'raw_video';
 type StageKey = 'preparing_voice' | 'designing_scenes' | 'rendering' | 'checking_video';
 
 const STAGES: Array<{ key: StageKey; label: string }> = [
@@ -89,11 +95,17 @@ function describeNonJsonError(res: Response, endpoint: string): { message: strin
 
 interface StudioComposerProps {
   prefillScript?: { text: string; style?: StylePreset; nonce: number } | null;
+  tabOverride?: { tab: InputTab; nonce: number } | null;
   onOpenUpgrade: (reason?: string) => void;
   onOpenVideos: () => void;
 }
 
-export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: StudioComposerProps) {
+export function StudioComposer({
+  prefillScript,
+  tabOverride,
+  onOpenUpgrade,
+  onOpenVideos,
+}: StudioComposerProps) {
   const { user, profile, authReady, authBusy, signInWithGoogle, recordGeneratedVideo } = useFirebase();
 
   const [view, setView] = useState<ViewMode>('create');
@@ -121,6 +133,22 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Raw video editing state (local Full HD 1080x1920 editor + OpenAI transcription)
+  const [rawVideoFile, setRawVideoFile] = useState<File | null>(null);
+  const [rawVideoUrl, setRawVideoUrl] = useState<string | null>(null);
+  const [rawVideoDurationMs, setRawVideoDurationMs] = useState<number>(0);
+  const [rawVideoDims, setRawVideoDims] = useState<{ w: number; h: number } | null>(null);
+  const [rawVideoAudioBuffer, setRawVideoAudioBuffer] = useState<AudioBuffer | null>(null);
+  const [rawVideoTranscript, setRawVideoTranscript] = useState('');
+  const [rawVideoWords, setRawVideoWords] = useState<WordTimestamp[] | undefined>(undefined);
+  const [rawVideoTimingSource, setRawVideoTimingSource] = useState<'word' | 'phrase' | 'estimated'>('estimated');
+  const [rawVideoValidating, setRawVideoValidating] = useState(false);
+  const [rawVideoError, setRawVideoError] = useState<{ message: string; fix?: string } | null>(null);
+  const [rawVideoFraming, setRawVideoFraming] = useState<RawVideoFraming>('blur_fit');
+  const [rawCaptionsEnabled, setRawCaptionsEnabled] = useState(true);
+  const [rawIsDragging, setRawIsDragging] = useState(false);
+  const rawVideoInputRef = useRef<HTMLInputElement | null>(null);
+
   // Generation & result state
   const [stage, setStage] = useState<StageKey>('preparing_voice');
   const [renderFraction, setRenderFraction] = useState(0);
@@ -128,6 +156,7 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
   const [resultPlan, setResultPlan] = useState<ScenePlan | null>(null);
   const [resultVoiceBuffer, setResultVoiceBuffer] = useState<AudioBuffer | null>(null);
   const [resultExport, setResultExport] = useState<{ url: string; extension: 'mp4' | 'webm' } | null>(null);
+  const [resultIsRawVideo, setResultIsRawVideo] = useState(false);
   const [savedToAccount, setSavedToAccount] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -146,6 +175,14 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
   }, [prefillScript]);
 
   useEffect(() => {
+    if (tabOverride) {
+      setActiveTab(tabOverride.tab);
+      setView('create');
+      setGenError(null);
+    }
+  }, [tabOverride]);
+
+  useEffect(() => {
     return () => {
       if (audioUrl) URL.revokeObjectURL(audioUrl);
     };
@@ -153,9 +190,133 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
 
   useEffect(() => {
     return () => {
+      if (rawVideoUrl) URL.revokeObjectURL(rawVideoUrl);
+    };
+  }, [rawVideoUrl]);
+
+  useEffect(() => {
+    return () => {
       if (resultExport?.url) URL.revokeObjectURL(resultExport.url);
     };
   }, [resultExport]);
+
+  const handleClearRawVideo = () => {
+    if (rawVideoUrl) URL.revokeObjectURL(rawVideoUrl);
+    setRawVideoFile(null);
+    setRawVideoUrl(null);
+    setRawVideoDurationMs(0);
+    setRawVideoDims(null);
+    setRawVideoAudioBuffer(null);
+    setRawVideoTranscript('');
+    setRawVideoWords(undefined);
+    setRawVideoTimingSource('estimated');
+    setRawVideoError(null);
+    if (rawVideoInputRef.current) rawVideoInputRef.current.value = '';
+  };
+
+  const processRawVideoFile = async (file: File) => {
+    setRawVideoError(null);
+    setRawVideoTranscript('');
+    setRawVideoWords(undefined);
+
+    const MAX_RAW_VIDEO_BYTES = 50 * 1024 * 1024;
+    if (file.size === 0) {
+      setRawVideoError({ message: 'This video file is empty (0 bytes).' });
+      return;
+    }
+    if (file.size > MAX_RAW_VIDEO_BYTES) {
+      setRawVideoError({
+        message: 'Raw video is larger than 50 MB.',
+        fix: 'Compress or trim the clip under 40 seconds and 50 MB before uploading.',
+      });
+      return;
+    }
+
+    const extOk = /\.(mp4|webm|mov|m4v)$/i.test(file.name);
+    const mimeOk = file.type.startsWith('video/');
+    if (!extOk && !mimeOk) {
+      setRawVideoError({
+        message: `Unsupported video format (${file.type || file.name.split('.').pop() || 'unknown'}).`,
+        fix: 'Upload an MP4, WebM, or MOV video file.',
+      });
+      return;
+    }
+
+    setRawVideoValidating(true);
+    try {
+      let info;
+      try {
+        info = await probeRawVideoFile(file);
+      } catch (err) {
+        setRawVideoError({
+          message: err instanceof Error ? err.message : 'Could not read video file.',
+          fix: 'Try exporting the clip as standard MP4 (H.264) and upload again.',
+        });
+        return;
+      }
+
+      if (info.durationMs > APP_CONFIG.maxDurationMs + 500) {
+        URL.revokeObjectURL(info.url);
+        setRawVideoError({
+          message: `Video is ${(info.durationMs / 1000).toFixed(1)}s long (max 40 seconds).`,
+          fix: 'Trim your raw video to 40 seconds or shorter and upload again.',
+        });
+        return;
+      }
+      if (info.durationMs < 1000) {
+        URL.revokeObjectURL(info.url);
+        setRawVideoError({ message: 'Video is too short (under 1 second).' });
+        return;
+      }
+
+      if (rawVideoUrl) URL.revokeObjectURL(rawVideoUrl);
+      setRawVideoFile(file);
+      setRawVideoUrl(info.url);
+      setRawVideoDurationMs(info.durationMs);
+      setRawVideoDims({ w: info.width, h: info.height });
+      // Auto-pick best framing: cover for vertical, blur_fit for horizontal/square
+      setRawVideoFraming(info.height >= info.width ? 'cover' : 'blur_fit');
+
+      // Extract audio track locally and send only compact 16kHz WAV to OpenAI Whisper
+      try {
+        const decoded = await decodeAndMeasureAudio(file);
+        setRawVideoAudioBuffer(decoded.buffer);
+
+        if (decoded.rms >= 0.002) {
+          const compactWav = await encodeAudioBufferToCompactWavBlob(decoded.buffer, 16000);
+          const fd = new FormData();
+          fd.append('audio', compactWav, 'raw-video-audio.wav');
+          fd.append('clientDurationMs', String(decoded.durationMs));
+          fd.append('clientRms', String(decoded.rms));
+
+          const res = await fetch('/api/audio/process', { method: 'POST', body: fd });
+          const parsed = await safeParseJson<{
+            ok?: boolean;
+            transcript?: string;
+            words?: WordTimestamp[];
+            timingSource?: 'word' | 'phrase' | 'estimated';
+            message?: string;
+            fix?: string;
+          }>(res);
+
+          if (res.ok && parsed.data?.ok) {
+            setRawVideoTranscript(parsed.data.transcript || '');
+            setRawVideoWords(parsed.data.words);
+            setRawVideoTimingSource(parsed.data.timingSource || 'estimated');
+          } else if (parsed.data?.message) {
+            setRawVideoError({
+              message: `Video loaded! Caption sync skipped: ${parsed.data.message}`,
+              fix: parsed.data.fix || 'You can still export Full HD 9:16 video with framing & music.',
+            });
+          }
+        }
+      } catch {
+        setRawVideoAudioBuffer(null);
+      }
+    } finally {
+      setRawVideoValidating(false);
+    }
+  };
 
   const handleClearAudio = () => {
     if (audioUrl) URL.revokeObjectURL(audioUrl);
@@ -362,6 +523,11 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
         setGenError({ message: msg });
         return;
       }
+    } else if (activeTab === 'raw_video') {
+      if (!rawVideoFile || rawVideoDurationMs <= 0) {
+        setGenError({ message: 'Upload a raw MP4, WebM, or MOV video (up to 40s) first.' });
+        return;
+      }
     } else {
       if (!script.trim()) {
         setGenError({ message: 'Type a short script or tap "Try an example".' });
@@ -379,6 +545,7 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
     setView('progress');
     setStage('preparing_voice');
     setRenderFraction(0);
+    setResultIsRawVideo(activeTab === 'raw_video');
     if (resultExport?.url) {
       URL.revokeObjectURL(resultExport.url);
       setResultExport(null);
@@ -388,6 +555,89 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
     abortRef.current = abortController;
 
     try {
+      if (activeTab === 'raw_video' && rawVideoFile) {
+        setStage('designing_scenes');
+        const transcriptForPlan =
+          rawVideoTranscript.trim() || rawVideoFile.name.replace(/\.[a-z0-9]+$/i, '').replace(/[_-]+/g, ' ').trim() || 'Watch till the end';
+
+        let rawPlan: ScenePlan;
+        let jobId: string | null = null;
+        const planRes = await fetch('/api/plan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            transcript: transcriptForPlan,
+            durationMs: rawVideoDurationMs,
+            style,
+            timingSource: rawVideoTranscript ? rawVideoTimingSource : 'estimated',
+            words: rawVideoTranscript ? rawVideoWords : undefined,
+          }),
+        });
+        const planParsed = await safeParseJson<{ plan?: ScenePlan; jobId?: string }>(planRes);
+        if (planRes.ok && planParsed.isJson && planParsed.data?.plan) {
+          rawPlan = planParsed.data.plan;
+          jobId = planParsed.data.jobId || null;
+        } else {
+          rawPlan = buildDeterministicPlan(
+            transcriptForPlan,
+            rawVideoDurationMs,
+            style,
+            rawVideoTranscript ? rawVideoTimingSource : 'estimated',
+            rawVideoTranscript ? rawVideoWords : undefined
+          );
+        }
+
+        setResultPlan(rawPlan);
+        setResultVoiceBuffer(rawVideoAudioBuffer);
+
+        setStage('rendering');
+        const exported = await exportRawVideoInBrowser({
+          videoFile: rawVideoFile,
+          plan: rawPlan,
+          voiceBuffer: rawVideoAudioBuffer,
+          framing: rawVideoFraming,
+          showCaptions: rawCaptionsEnabled && Boolean(rawVideoTranscript),
+          musicEnabled,
+          signal: abortController.signal,
+          onProgress: (frac, nextStage) => {
+            setRenderFraction(frac);
+            if (nextStage === 'checking_video') setStage('checking_video');
+          },
+        });
+
+        setStage('checking_video');
+        setResultExport({ url: exported.url, extension: exported.extension });
+
+        if (jobId) {
+          void fetch(`/api/jobs/${encodeURIComponent(jobId)}/complete`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ durationMs: exported.durationMs }),
+          }).catch(() => {});
+        }
+
+        const previousCredits = profile?.creditsRemaining ?? null;
+        const recorded = await recordGeneratedVideo({
+          title: rawPlan.scenes[0]?.headline || rawVideoFile.name.slice(0, 60) || 'Edited Reel',
+          inputType: 'audio',
+          durationMs: exported.durationMs,
+          style,
+          musicEnabled,
+          format: exported.extension,
+          language: rawPlan.language || 'auto',
+        });
+        if (recorded) setSavedToAccount(true);
+
+        setView('result');
+        if (previousCredits !== null && previousCredits - 1 <= 0) {
+          const planLabel = !profile || profile.planId === 'free' ? 'free video' : `${profile.planId.toUpperCase()} plan`;
+          onOpenUpgrade(
+            `Your ${planLabel} limit is complete (0 videos left). Your Full HD video is ready to download below — upgrade anytime to create more!`
+          );
+        }
+        return;
+      }
+
       let voiceBuf: AudioBuffer | null = activeTab === 'audio' ? audioBuffer : null;
       let durationMs = activeTab === 'audio' ? audioDurationMs : estScriptMs;
       const activeText = activeTab === 'audio' ? audioTranscript : script.trim();
@@ -520,7 +770,7 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
       const previousCredits = profile?.creditsRemaining ?? null;
       const recorded = await recordGeneratedVideo({
         title: plan.scenes[0]?.headline || activeText.slice(0, 60) || 'MotionFly AI Video',
-        inputType: activeTab,
+        inputType: activeTab === 'script' ? 'script' : 'audio',
         durationMs: exported.durationMs,
         style,
         musicEnabled,
@@ -571,11 +821,11 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
 
           {/* Main Composer Card */}
           <div className="bg-white rounded-3xl border border-[#141624]/10 p-4 sm:p-6 shadow-[0_14px_40px_rgba(55,48,163,0.08)]">
-            {/* Two large tabs */}
+            {/* Three tabs: Audio / Script / Edit Raw Video */}
             <div
               role="tablist"
               aria-label="Input mode"
-              className="grid grid-cols-2 gap-1.5 p-1 bg-[#F8F9FC] rounded-xl border border-[#141624]/6 mb-5"
+              className="grid grid-cols-3 gap-1 p-1 bg-[#F8F9FC] rounded-xl border border-[#141624]/6 mb-5"
             >
               <button
                 type="button"
@@ -585,13 +835,14 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
                   setActiveTab('audio');
                   setGenError(null);
                 }}
-                className={`min-h-[44px] rounded-lg text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                className={`min-h-[44px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
                   activeTab === 'audio'
                     ? 'bg-white text-[#141624] shadow-[0_1px_4px_rgba(20,22,36,0.09)]'
                     : 'text-[#4E5369] hover:text-[#141624]'
                 }`}
               >
-                Upload Audio
+                <span className="sm:hidden">Audio</span>
+                <span className="hidden sm:inline">Upload Audio</span>
               </button>
               <button
                 type="button"
@@ -601,13 +852,31 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
                   setActiveTab('script');
                   setGenError(null);
                 }}
-                className={`min-h-[44px] rounded-lg text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                className={`min-h-[44px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
                   activeTab === 'script'
                     ? 'bg-white text-[#141624] shadow-[0_1px_4px_rgba(20,22,36,0.09)]'
                     : 'text-[#4E5369] hover:text-[#141624]'
                 }`}
               >
-                Type Script
+                <span className="sm:hidden">Script</span>
+                <span className="hidden sm:inline">Type Script</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'raw_video'}
+                onClick={() => {
+                  setActiveTab('raw_video');
+                  setGenError(null);
+                }}
+                className={`min-h-[44px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                  activeTab === 'raw_video'
+                    ? 'bg-white text-[#3730A3] shadow-[0_1px_4px_rgba(20,22,36,0.09)]'
+                    : 'text-[#4E5369] hover:text-[#141624]'
+                }`}
+              >
+                <span className="sm:hidden">Edit Video</span>
+                <span className="hidden sm:inline">Edit Raw Video</span>
               </button>
             </div>
 
@@ -736,6 +1005,152 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
                     <div>
                       <p className="font-semibold text-[#991B1B]">{audioError.message}</p>
                       {audioError.fix && <p className="text-xs text-[#991B1B]/85 mt-0.5">{audioError.fix}</p>}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : activeTab === 'raw_video' ? (
+              <div className="space-y-4">
+                <input
+                  ref={rawVideoInputRef}
+                  type="file"
+                  accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v"
+                  className="sr-only"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void processRawVideoFile(f);
+                  }}
+                />
+
+                {!rawVideoFile ? (
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setRawIsDragging(true);
+                    }}
+                    onDragLeave={() => setRawIsDragging(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setRawIsDragging(false);
+                      const f = e.dataTransfer.files?.[0];
+                      if (f) void processRawVideoFile(f);
+                    }}
+                    onClick={() => rawVideoInputRef.current?.click()}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        rawVideoInputRef.current?.click();
+                      }
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Upload raw MP4, WebM, or MOV video up to 40 seconds and 50 MB"
+                    className={`min-h-[176px] rounded-2xl border border-dashed flex flex-col items-center justify-center p-6 text-center transition-colors cursor-pointer ${
+                      rawIsDragging
+                        ? 'border-[#3730A3] bg-[#3730A3]/5'
+                        : 'border-[#141624]/20 bg-[#F8F9FC] hover:border-[#3730A3]/60'
+                    }`}
+                  >
+                    <Film className="h-7 w-7 text-[#3730A3] mb-3" strokeWidth={1.7} />
+                    <p className="text-[15px] font-semibold text-[#141624]">
+                      {rawVideoValidating ? 'Extracting audio & captions…' : 'Tap or drop your raw video'}
+                    </p>
+                    <p className="text-xs text-[#4E5369] mt-1">
+                      MP4, WebM or MOV · Max 40 seconds · Auto captions, hook &amp; Full HD 9:16
+                    </p>
+                  </div>
+                ) : (
+                  <div className="rounded-2xl bg-[#F8F9FC] border border-[#141624]/10 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-[#141624] truncate">{rawVideoFile.name}</p>
+                        <p className="text-xs text-[#4E5369] tabular-nums">
+                          {(rawVideoDurationMs / 1000).toFixed(1)}s
+                          {rawVideoDims ? ` · ${rawVideoDims.w}×${rawVideoDims.h}` : ''} ·{' '}
+                          {(rawVideoFile.size / (1024 * 1024)).toFixed(1)} MB
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => rawVideoInputRef.current?.click()}
+                          className="min-h-[40px] px-3 rounded-lg text-xs font-semibold text-[#3730A3] hover:bg-[#3730A3]/8 cursor-pointer"
+                        >
+                          Replace
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleClearRawVideo}
+                          aria-label="Remove raw video"
+                          className="min-h-[40px] min-w-[40px] rounded-lg flex items-center justify-center text-[#4E5369] hover:text-[#B91C1C] hover:bg-[#FEE2E2]/50 cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {rawVideoUrl && (
+                      <video
+                        src={rawVideoUrl}
+                        controls
+                        playsInline
+                        preload="metadata"
+                        className="w-full max-h-[220px] rounded-xl bg-[#0D1020] object-contain"
+                      />
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setRawVideoFraming('blur_fit')}
+                        className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold border cursor-pointer ${
+                          rawVideoFraming === 'blur_fit'
+                            ? 'bg-[#3730A3] text-white border-[#3730A3]'
+                            : 'bg-white text-[#141624] border-[#141624]/12'
+                        }`}
+                      >
+                        Blur Studio Fit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRawVideoFraming('cover')}
+                        className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold border cursor-pointer ${
+                          rawVideoFraming === 'cover'
+                            ? 'bg-[#3730A3] text-white border-[#3730A3]'
+                            : 'bg-white text-[#141624] border-[#141624]/12'
+                        }`}
+                      >
+                        Full 9:16 Crop
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-xs text-[#4E5369]">
+                      <span>
+                        {rawVideoValidating
+                          ? 'Transcribing speech with OpenAI…'
+                          : rawVideoTranscript
+                          ? 'OpenAI captions ready'
+                          : 'Ready for Full HD framing & polish'}
+                      </span>
+                      <label className="inline-flex items-center gap-1.5 font-medium text-[#141624] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={rawCaptionsEnabled}
+                          onChange={(e) => setRawCaptionsEnabled(e.target.checked)}
+                          className="accent-[#3730A3]"
+                        />
+                        Captions
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                {rawVideoError && (
+                  <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] p-3.5 flex gap-2.5 text-sm">
+                    <AlertCircle className="h-4 w-4 text-[#B91C1C] shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-semibold text-[#991B1B]">{rawVideoError.message}</p>
+                      {rawVideoError.fix && <p className="text-xs text-[#991B1B]/85 mt-0.5">{rawVideoError.fix}</p>}
                     </div>
                   </div>
                 )}
@@ -916,19 +1331,21 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
                 <button
                   type="button"
                   onClick={() => void handleGenerate()}
-                  disabled={audioValidating || authBusy}
+                  disabled={audioValidating || rawVideoValidating || authBusy}
                   className="w-full min-h-[50px] rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-[15px] font-bold transition-colors cursor-pointer shadow-[0_6px_20px_rgba(55,48,163,0.24)] inline-flex items-center justify-center gap-2"
                 >
                   {!user && authReady && <LogIn className="h-4 w-4" />}
                   {user
-                    ? 'Generate Video'
+                    ? activeTab === 'raw_video'
+                      ? 'Edit & Export Full HD Video'
+                      : 'Generate Full HD Video'
                     : 'Start Free — 40 Second Video'}
                 </button>
               )}
 
               <p className="text-center text-xs text-[#4E5369] tabular-nums">
                 {user && profile
-                  ? `${profile.creditsRemaining} credit${profile.creditsRemaining === 1 ? '' : 's'} remaining · 1080×1920 · No watermark`
+                  ? `${profile.creditsRemaining} credit${profile.creditsRemaining === 1 ? '' : 's'} remaining · Full HD 1080×1920 · No watermark`
                   : 'Google sign-in required · 1 free lifetime video · Zero watermark'}
               </p>
             </div>
@@ -939,10 +1356,12 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
       {view === 'progress' && (
         <div className="max-w-[460px] mx-auto py-8">
           <div className="bg-white rounded-3xl border border-[#141624]/10 p-6 sm:p-8 shadow-[0_8px_30px_rgba(20,22,36,0.06)]">
-            <h2 className="font-display text-2xl font-bold text-[#141624] mb-1">Creating your video</h2>
+            <h2 className="font-display text-2xl font-bold text-[#141624] mb-1">
+              {resultIsRawVideo ? 'Editing your raw video' : 'Creating your video'}
+            </h2>
             <p className="text-xs text-[#4E5369] mb-6 tabular-nums">
               {stage === 'rendering'
-                ? `Rendering 1080×1920 (${Math.round(renderFraction * 100)}%)`
+                ? `Rendering Full HD 1080×1920 (${Math.round(renderFraction * 100)}%)`
                 : 'Keep this tab open while rendering completes.'}
             </p>
 
@@ -987,7 +1406,17 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
 
       {view === 'result' && resultPlan && (
         <div className="py-4 flex flex-col items-center">
-          <VideoPreview plan={resultPlan} voiceBuffer={resultVoiceBuffer} musicEnabled={musicEnabled} />
+          {resultIsRawVideo && resultExport ? (
+            <video
+              src={resultExport.url}
+              controls
+              playsInline
+              autoPlay
+              className="w-full max-w-[300px] aspect-[9/16] rounded-3xl bg-[#0D1020] shadow-[0_18px_48px_rgba(20,22,36,0.22)] object-cover"
+            />
+          ) : (
+            <VideoPreview plan={resultPlan} voiceBuffer={resultVoiceBuffer} musicEnabled={musicEnabled} />
+          )}
 
           <div className="w-full max-w-[320px] mt-5 space-y-2.5">
             {resultExport && (
@@ -1003,7 +1432,9 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
                 className="w-full min-h-[48px] rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-[0_6px_20px_rgba(55,48,163,0.24)]"
               >
                 <Download className="h-4 w-4" />
-                {resultExport.extension === 'mp4' ? 'Download MP4 (No Watermark)' : 'Download Video (WebM)'}
+                {resultExport.extension === 'mp4'
+                  ? 'Download Full HD MP4'
+                  : 'Download Full HD Video (WebM)'}
               </button>
             )}
 
@@ -1011,7 +1442,7 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
               type="button"
               onClick={() => {
                 if (profile && profile.creditsRemaining <= 0) {
-                  onOpenUpgrade('Your free video is ready! Upgrade to create your next 40-second video.');
+                  onOpenUpgrade('Your free video is ready! Upgrade to create your next 40-second Full HD video.');
                 } else {
                   setView('create');
                 }
@@ -1033,7 +1464,7 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
           </div>
 
           <p className="text-xs text-[#4E5369] mt-3 tabular-nums text-center">
-            1080×1920 · 30 FPS · {(resultPlan.durationMs / 1000).toFixed(1)}s · 9:16 Reel
+            Full HD 1080×1920 · 30 FPS · {(resultPlan.durationMs / 1000).toFixed(1)}s · 9:16 Reel
           </p>
           {resultExport?.extension === 'webm' && (
             <p className="text-[11px] text-[#737890] mt-1 text-center max-w-[320px]">

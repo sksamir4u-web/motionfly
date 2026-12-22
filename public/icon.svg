@@ -1,17 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" fill="none">
   <defs>
-    <linearGradient id="mfBg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#F2F1FF"/>
-    </linearGradient>
-    <linearGradient id="mfWing" x1="6" y1="10" x2="58" y2="54" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#4338F5"/>
-      <stop offset="100%" stop-color="#3423DD"/>
+    <linearGradient id="mfExactWing" x1="2" y1="6" x2="84" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B2FF2"/>
+      <stop offset="100%" stop-color="#3622DB"/>
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="16" fill="url(#mfBg)"/>
-  <g transform="translate(2,4)">
-    <path d="M5 6C13.5 9.3 23 12 34.5 13C46.8 14 57 18.8 57 28C57 37.2 46.8 42 34.5 43C23 44 13.5 46.7 5 50C9.5 41.8 14.8 35.4 22.2 32.8L29.2 30.6L29.2 25.4L22.2 23.2C14.8 20.6 9.5 14.2 5 6Z" fill="url(#mfWing)"/>
-    <path d="M18 24.6L31.4 26.8L30.2 21.8C30.1 21.2 30.7 20.8 31.2 21L46.4 27.4C47 27.6 47 28.4 46.4 28.6L31.2 35C30.7 35.2 30.1 34.8 30.2 34.2L31.4 29.2L18 31.4C21.6 29.1 23 28 23 28C23 28 21.6 26.9 18 24.6Z" fill="#FFFFFF"/>
+  <rect width="96" height="96" rx="22" fill="#FFFFFF"/>
+  <g transform="translate(5,16)">
+    <path d="M2 2C14.5 7.2 26.5 10.6 46 11.4C67.5 12.2 84 19.6 84 32C84 44.4 67.5 51.8 46 52.6C26.5 53.4 14.5 56.8 2 62C11.5 51.2 19.2 44.5 31.8 40.4C37.2 38.6 43 37.5 49 36.8L46.5 43.2C46.2 44 47 44.7 47.8 44.3L70.2 33.4C71.4 32.8 71.4 31.2 70.2 30.6L47.8 19.7C47 19.3 46.2 20 46.5 20.8L49 27.2C43 26.5 37.2 25.4 31.8 23.6C19.2 19.5 11.5 12.8 2 2Z" fill="url(#mfExactWing)"/>
+    <path d="M17 28.6C27.5 29.2 38 30.1 48 31.2L45.4 20.4C45.2 19.5 46.1 18.8 46.9 19.2L71.2 31C72 31.4 72 32.6 71.2 33L46.9 44.8C46.1 45.2 45.2 44.5 45.4 43.6L48 32.8C38 33.9 27.5 34.8 17 35.4C24.5 33.4 28.5 32.2 28.5 32C28.5 31.8 24.5 30.6 17 28.6Z" fill="#FFFFFF"/>
   </g>
 </svg>

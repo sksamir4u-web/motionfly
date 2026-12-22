@@ -101,8 +101,8 @@ export function LandingSections({
             {
               step: '03',
               icon: Subtitles,
-              title: 'Download watermark-free HD',
-              text: 'Preview and export a crisp 1080×1920 vertical video ready for Instagram Reels, YouTube Shorts, and WhatsApp Status.',
+              title: 'Download watermark-free Full HD',
+              text: 'Preview and export a crisp Full HD 1080×1920 vertical video ready for Instagram Reels, YouTube Shorts, and WhatsApp Status.',
               color: 'text-[#D97706]',
             },
           ].map((item) => {
@@ -130,16 +130,18 @@ export function LandingSections({
               See what creators make with MotionFly AI
             </h2>
           </div>
-          <p className="text-xs text-[#4E5369]">Tap any sample to load its script into the studio</p>
+          <p className="text-xs text-[#4E5369]">
+            <span className="sm:hidden">Swipe left/right · </span>Tap any sample to load its script
+          </p>
         </div>
 
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+        <div className="flex overflow-x-auto snap-x snap-mandatory gap-4 -mx-4 px-4 pb-3 thin-scroll sm:mx-0 sm:px-0 sm:pb-0 sm:grid sm:grid-cols-2 lg:grid-cols-3 sm:gap-6 sm:overflow-visible">
           {samples.map((sample, idx) => {
             const fallbackPoster = idx % 2 === 0 ? SAMPLE_HINDI_IMAGE : SAMPLE_BUSINESS_IMAGE;
             return (
               <article
                 key={sample.id}
-                className="group bg-white rounded-2xl border border-[#141624]/10 overflow-hidden flex flex-col transition-transform duration-300 hover:-translate-y-1 shadow-[0_6px_24px_rgba(20,22,36,0.05)]"
+                className="group w-[78vw] max-w-[300px] shrink-0 snap-start sm:w-auto sm:max-w-none bg-white rounded-2xl border border-[#141624]/10 overflow-hidden flex flex-col transition-transform duration-300 hover:-translate-y-1 shadow-[0_6px_24px_rgba(20,22,36,0.05)]"
               >
                 <div className="relative aspect-[9/12] bg-[#141624] overflow-hidden">
                   {sample.videoUrl ? (
@@ -239,7 +241,7 @@ export function LandingSections({
                     </li>
                     <li className="flex items-start gap-2">
                       <Check className={`h-3.5 w-3.5 shrink-0 mt-0.5 ${isPopular ? 'text-[#FDE68A]' : 'text-[#0D9488]'}`} />
-                      <span>No watermark · Free HD download</span>
+                      <span>No watermark · Free Full HD download</span>
                     </li>
                     <li className="flex items-start gap-2">
                       <Check className={`h-3.5 w-3.5 shrink-0 mt-0.5 ${isPopular ? 'text-[#FDE68A]' : 'text-[#0D9488]'}`} />
