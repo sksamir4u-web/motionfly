@@ -1,0 +1,241 @@
+import assert from 'node:assert/strict';
+import {
+  buildCaptionsFromWords,
+  buildDeterministicPlan,
+  buildShorterDraft,
+  detectLanguage,
+  estimateSpeakingDurationMs,
+  EXAMPLE_SCRIPT,
+  HINDI_EXAMPLE_SCRIPT,
+  splitGraphemes,
+} from '../src/shared/deterministicPlanner.ts';
+import { APP_CONFIG, validateScenePlan } from '../src/shared/sceneSchema.ts';
+import { validateAudioUpload } from '../server/audioValidator.ts';
+import { MotionFlyLocalStore, signMediaToken, verifyMediaToken } from '../server/store.ts';
+import {
+  generateScenePlanWithOpenAI,
+  isOpenAIConfigured,
+  synthesizeSpeechWithOpenAI,
+  transcribeAudioWithOpenAI,
+} from '../server/adapters/openai.ts';
+
+function makeWav(durationSec: number, amplitude = 0.25, sampleRate = 16000): Buffer {
+  const numSamples = Math.round(durationSec * sampleRate);
+  const dataSize = numSamples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20); // PCM
+  buf.writeUInt16LE(1, 22); // mono
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(dataSize, 40);
+  for (let i = 0; i < numSamples; i++) {
+    const sample = Math.sin((2 * Math.PI * 440 * i) / sampleRate) * amplitude;
+    buf.writeInt16LE(Math.round(sample * 32767), 44 + i * 2);
+  }
+  return buf;
+}
+
+async function runTests() {
+  let passed = 0;
+  const test = async (name: string, fn: () => void | Promise<void>) => {
+    await fn();
+    passed++;
+    console.log(`PASS  ${name}`);
+  };
+
+  await test('Hinglish example builds 4-scene 3D storyboard with SFX and continuous timeline', () => {
+    assert.equal(detectLanguage(EXAMPLE_SCRIPT), 'hinglish');
+    const plan = buildDeterministicPlan(EXAMPLE_SCRIPT, 7800, 'auto', 'estimated');
+    const validation = validateScenePlan(plan, 7800);
+    assert.equal(validation.ok, true, validation.errors.join('; '));
+    assert.equal(plan.plannerSource, 'deterministic');
+    assert.equal(plan.scenes.length, 4);
+    assert.equal(plan.scenes[0].kind, 'clock');
+    assert.equal(plan.scenes[0].object3d, 'clock_3d');
+    assert.equal(plan.scenes[0].sfx, 'tick');
+    assert.equal(plan.scenes[1].kind, 'timeline');
+    assert.equal(plan.scenes[1].object3d, 'bars_3d');
+    assert.equal(plan.scenes[1].sfx, 'whoosh');
+    assert.equal(plan.scenes[2].kind, 'counter');
+    assert.equal(plan.scenes[2].object3d, 'orbit_rings');
+    assert.equal(plan.scenes[2].value, 70);
+    assert.equal(plan.scenes[2].sfx, 'bass_impact');
+    assert.equal(plan.scenes[3].kind, 'closing');
+    assert.equal(plan.scenes[3].object3d, 'pulse_core');
+    assert.equal(plan.scenes[3].sfx, 'chime');
+    assert.equal(plan.scenes[0].startMs, 0);
+    assert.equal(plan.scenes[3].endMs, 7800);
+    assert.ok(plan.palette && /^#[0-9a-fA-F]{6}$/.test(plan.palette.accent));
+    assert.equal(APP_CONFIG.defaultWidth, 1080);
+    assert.equal(APP_CONFIG.defaultHeight, 1920);
+  });
+
+  await test('Hindi Devanagari script is preserved and grapheme-safe', () => {
+    assert.equal(detectLanguage(HINDI_EXAMPLE_SCRIPT), 'hi');
+    const plan = buildDeterministicPlan(HINDI_EXAMPLE_SCRIPT, 8000, 'auto', 'estimated');
+    assert.equal(plan.language, 'hi');
+    assert.match(plan.scenes[0].headline, /मिनट/);
+    assert.match(plan.scenes[3].headline, /आज से शुरू करो/);
+    const clusters = splitGraphemes('पढ़ोगे');
+    assert.ok(clusters.length > 0 && clusters.join('') === 'पढ़ोगे');
+  });
+
+  await test('Word-timestamp captions group words cleanly within duration', () => {
+    const words = [
+      { word: 'Har', startMs: 0, endMs: 300 },
+      { word: 'din', startMs: 320, endMs: 600 },
+      { word: 'sirf', startMs: 620, endMs: 900 },
+      { word: '10', startMs: 920, endMs: 1200 },
+      { word: 'minute', startMs: 1220, endMs: 1600 },
+      { word: 'padho.', startMs: 1650, endMs: 2100 },
+      { word: 'Aaj', startMs: 2200, endMs: 2500 },
+      { word: 'shuru', startMs: 2520, endMs: 2900 },
+      { word: 'karo.', startMs: 2920, endMs: 3400 },
+    ];
+    const cues = buildCaptionsFromWords(words, 3500);
+    assert.ok(cues.length >= 2);
+    assert.equal(cues[0].startMs, 0);
+    assert.ok(cues[cues.length - 1].endMs <= 3500);
+    for (let i = 1; i < cues.length; i++) {
+      assert.ok(cues[i].startMs >= cues[i - 1].startMs);
+    }
+  });
+
+  await test('Long script over 30s triggers shorter draft under 30s', () => {
+    const longScript = Array(12)
+      .fill('Har din 10 minute padhoge toh ek mahine mein bahut bada badlav dekhoge.')
+      .join(' ');
+    const est = estimateSpeakingDurationMs(longScript);
+    assert.ok(est > 30000, `Expected >30000ms, got ${est}`);
+    const shorter = buildShorterDraft(longScript);
+    const shorterEst = estimateSpeakingDurationMs(shorter);
+    assert.ok(shorter.length < longScript.length);
+    assert.ok(shorterEst <= 30000, `Expected shorter draft <=30000ms, got ${shorterEst}`);
+  });
+
+  await test('validateScenePlan rejects invalid enum, hex color, and out-of-range duration', () => {
+    const base = buildDeterministicPlan(EXAMPLE_SCRIPT, 7000, 'auto', 'estimated');
+    const badKind = {
+      ...base,
+      scenes: [{ ...base.scenes[0], kind: 'execute_arbitrary_js' }],
+    };
+    assert.equal(validateScenePlan(badKind, 7000).ok, false);
+
+    const badHex = {
+      ...base,
+      palette: { ...base.palette!, accent: 'not-a-hex' },
+    };
+    assert.equal(validateScenePlan(badHex, 7000).ok, false);
+
+    const badDuration = { ...base, durationMs: 99999 };
+    assert.equal(validateScenePlan(badDuration, 7000).ok, false);
+  });
+
+  await test('validateAudioUpload validates magic bytes, WAV corruption, silence, and 30s limit', () => {
+    const valid = validateAudioUpload(makeWav(4, 0.25));
+    assert.equal(valid.ok, true);
+    assert.equal(valid.extension, 'wav');
+    assert.ok(Math.abs((valid.durationMs || 0) - 4000) < 50);
+
+    const fakeMp3 = validateAudioUpload(Buffer.from('not an audio file at all'));
+    assert.equal(fakeMp3.ok, false);
+    assert.equal(fakeMp3.code, 'INVALID_TYPE');
+
+    const corruptWav = validateAudioUpload(Buffer.from('RIFFxxxxWAVEbadchunk'));
+    assert.equal(corruptWav.ok, false);
+    assert.equal(corruptWav.code, 'CORRUPT_AUDIO');
+
+    const silent = validateAudioUpload(makeWav(3, 0.0));
+    assert.equal(silent.ok, false);
+    assert.equal(silent.code, 'SILENT_AUDIO');
+
+    const tooLong = validateAudioUpload(makeWav(31, 0.2));
+    assert.equal(tooLong.ok, false);
+    assert.equal(tooLong.code, 'TOO_LONG');
+  });
+
+  await test('MotionFlyLocalStore handles idempotent create, status transitions, delete, and signed tokens', () => {
+    const localStore = new MotionFlyLocalStore();
+    const plan = buildDeterministicPlan(EXAMPLE_SCRIPT, 7000, 'auto', 'estimated');
+
+    const first = localStore.createJob({
+      idempotencyKey: 'idem-1',
+      title: 'Test video',
+      inputType: 'script',
+      durationMs: 7000,
+      style: 'auto',
+      musicEnabled: true,
+      voiceId: 'coral',
+      plan,
+    });
+    const second = localStore.createJob({
+      idempotencyKey: 'idem-1',
+      title: 'Duplicate retry',
+      inputType: 'script',
+      durationMs: 7000,
+      style: 'auto',
+      musicEnabled: true,
+      voiceId: 'coral',
+      plan,
+    });
+    assert.equal(first.reused, false);
+    assert.equal(second.reused, true);
+    assert.equal(second.job.id, first.job.id);
+
+    const ready = localStore.markReady(first.job.id, 6950);
+    assert.equal(ready?.status, 'ready');
+    assert.equal(ready?.outputFormat, 'webm_browser');
+
+    const failed = localStore.markFailed(first.job.id, 'Export canceled');
+    assert.equal(failed?.status, 'failed');
+
+    const token = signMediaToken(first.job.id, 60);
+    assert.equal(verifyMediaToken(token, first.job.id), true);
+    assert.equal(verifyMediaToken(token, 'other-job-id'), false);
+    assert.equal(verifyMediaToken(`${token}x`, first.job.id), false);
+    const expired = signMediaToken(first.job.id, -1);
+    assert.equal(verifyMediaToken(expired, first.job.id), false);
+
+    assert.equal(localStore.deleteJob(first.job.id), true);
+    assert.equal(localStore.getJob(first.job.id), undefined);
+  });
+
+  await test('OpenAI adapter reports unconfigured honestly without fabricating API success', async () => {
+    const prevKey = process.env.OPENAI_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    try {
+      assert.equal(isOpenAIConfigured(), false);
+
+      const transcribeRes = await transcribeAudioWithOpenAI(makeWav(2, 0.2), 'audio/wav', 'wav');
+      assert.equal(transcribeRes.ok, false);
+      assert.equal(transcribeRes.disconnected, true);
+
+      const ttsRes = await synthesizeSpeechWithOpenAI(EXAMPLE_SCRIPT, 'coral', 'hinglish');
+      assert.equal(ttsRes.ok, false);
+      assert.equal(ttsRes.disconnected, true);
+
+      const planRes = await generateScenePlanWithOpenAI(EXAMPLE_SCRIPT, 7800, 'auto', 'estimated');
+      assert.equal(planRes.usedFallback, true);
+      assert.equal(planRes.reason, 'openai_not_configured');
+      assert.equal(planRes.plan.plannerSource, 'deterministic');
+      assert.equal(validateScenePlan(planRes.plan, 7800).ok, true);
+    } finally {
+      if (prevKey !== undefined) process.env.OPENAI_API_KEY = prevKey;
+    }
+  });
+
+  console.log(`\nAll ${passed} tests passed.`);
+}
+
+runTests().catch((err) => {
+  console.error('TEST FAILED:', err);
+  process.exit(1);
+});

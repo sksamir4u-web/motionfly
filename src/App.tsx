@@ -1,0 +1,858 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  ChevronDown,
+  Download,
+  FileAudio,
+  Pause,
+  Play,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import {
+  APP_CONFIG,
+  VOICE_OPTIONS,
+  type ScenePlan,
+  type StylePreset,
+  type VoiceId,
+  type WordTimestamp,
+} from './shared/sceneSchema.ts';
+import {
+  EXAMPLE_SCRIPT,
+  HINDI_EXAMPLE_SCRIPT,
+  buildDeterministicPlan,
+  buildShorterDraft,
+  estimateSpeakingDurationMs,
+} from './shared/deterministicPlanner.ts';
+import { base64WavToBlob, decodeAndMeasureAudio } from './engine/audioMix.ts';
+import { detectExportCodec, exportVideoInBrowser } from './engine/browserExporter.ts';
+import { MotionMark } from './components/MotionMark.tsx';
+import { VideoPreview } from './components/VideoPreview.tsx';
+
+type ViewMode = 'create' | 'progress' | 'result';
+type InputTab = 'audio' | 'script';
+type StageKey = 'preparing_voice' | 'designing_scenes' | 'rendering' | 'checking_video';
+
+const STAGES: Array<{ key: StageKey; label: string }> = [
+  { key: 'preparing_voice', label: 'Preparing voice' },
+  { key: 'designing_scenes', label: 'Designing scenes' },
+  { key: 'rendering', label: 'Rendering' },
+  { key: 'checking_video', label: 'Checking video' },
+];
+
+export default function App() {
+  const [view, setView] = useState<ViewMode>('create');
+  const [activeTab, setActiveTab] = useState<InputTab>('script');
+
+  // Script state
+  const [script, setScript] = useState('');
+  const [voiceId, setVoiceId] = useState<VoiceId>('coral');
+  const [style, setStyle] = useState<StylePreset>('auto');
+  const [musicEnabled, setMusicEnabled] = useState(true);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+
+  // Audio state
+  const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [audioBuffer, setAudioBuffer] = useState<AudioBuffer | null>(null);
+  const [audioDurationMs, setAudioDurationMs] = useState<number>(0);
+  const [audioTranscript, setAudioTranscript] = useState<string>('');
+  const [audioWords, setAudioWords] = useState<WordTimestamp[] | undefined>(undefined);
+  const [audioTimingSource, setAudioTimingSource] = useState<'word' | 'phrase' | 'estimated'>('estimated');
+  const [audioValidating, setAudioValidating] = useState(false);
+  const [audioPlaying, setAudioPlaying] = useState(false);
+  const [audioError, setAudioError] = useState<{ message: string; fix?: string } | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Generation & result state
+  const [stage, setStage] = useState<StageKey>('preparing_voice');
+  const [renderFraction, setRenderFraction] = useState(0);
+  const [genError, setGenError] = useState<{ message: string; suggestedDraft?: string } | null>(null);
+  const [resultPlan, setResultPlan] = useState<ScenePlan | null>(null);
+  const [resultVoiceBuffer, setResultVoiceBuffer] = useState<AudioBuffer | null>(null);
+  const [resultExport, setResultExport] = useState<{ url: string; extension: 'mp4' | 'webm' } | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const codecInfo = useMemo(() => detectExportCodec(), []);
+  const estScriptMs = useMemo(() => estimateSpeakingDurationMs(script), [script]);
+  const scriptTooLong = estScriptMs > APP_CONFIG.maxDurationMs;
+
+  useEffect(() => {
+    return () => {
+      if (audioUrl) URL.revokeObjectURL(audioUrl);
+    };
+  }, [audioUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (resultExport?.url) URL.revokeObjectURL(resultExport.url);
+    };
+  }, [resultExport]);
+
+  const handleClearAudio = () => {
+    if (audioUrl) URL.revokeObjectURL(audioUrl);
+    setAudioFile(null);
+    setAudioUrl(null);
+    setAudioBuffer(null);
+    setAudioDurationMs(0);
+    setAudioTranscript('');
+    setAudioWords(undefined);
+    setAudioTimingSource('estimated');
+    setAudioPlaying(false);
+    setAudioError(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const processAudioFile = async (file: File) => {
+    setAudioError(null);
+    setAudioTranscript('');
+    setAudioWords(undefined);
+
+    if (file.size > APP_CONFIG.maxAudioBytes) {
+      setAudioError({
+        message: 'Audio file is larger than 20 MB.',
+        fix: 'Trim to 30 seconds or save as a smaller MP3 or M4A file.',
+      });
+      return;
+    }
+
+    const extOk = /\.(mp3|wav|m4a)$/i.test(file.name);
+    const mimeOk = ['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/mp4', 'audio/x-m4a'].includes(file.type);
+    if (!extOk && !mimeOk) {
+      setAudioError({
+        message: 'Unsupported file format.',
+        fix: 'Upload an MP3, WAV, or M4A recording.',
+      });
+      return;
+    }
+
+    setAudioValidating(true);
+    try {
+      let decoded;
+      try {
+        decoded = await decodeAndMeasureAudio(file);
+      } catch {
+        setAudioError({
+          message: 'This audio file appears corrupt or unreadable.',
+          fix: 'Try exporting it again as MP3, WAV, or M4A.',
+        });
+        return;
+      }
+
+      if (decoded.durationMs > APP_CONFIG.maxDurationMs + 500) {
+        setAudioError({
+          message: `Recording is ${(decoded.durationMs / 1000).toFixed(1)}s long (max 30 seconds).`,
+          fix: 'Trim your recording to 30 seconds or shorter and try again.',
+        });
+        return;
+      }
+
+      if (decoded.durationMs < 800) {
+        setAudioError({
+          message: 'Recording is too short (under 1 second).',
+          fix: 'Upload a clip at least 1–2 seconds long.',
+        });
+        return;
+      }
+
+      if (decoded.rms < 0.003) {
+        setAudioError({
+          message: 'This recording sounds completely silent.',
+          fix: 'Check your microphone volume and record again.',
+        });
+        return;
+      }
+
+      if (audioUrl) URL.revokeObjectURL(audioUrl);
+      setAudioFile(file);
+      setAudioUrl(URL.createObjectURL(file));
+      setAudioBuffer(decoded.buffer);
+      setAudioDurationMs(decoded.durationMs);
+
+      // Automatically transcribe with OpenAI speech recognition on the server
+      const fd = new FormData();
+      fd.append('audio', file);
+      fd.append('clientDurationMs', String(decoded.durationMs));
+      fd.append('clientRms', String(decoded.rms));
+
+      const res = await fetch('/api/audio/process', { method: 'POST', body: fd });
+      const data = await res.json();
+
+      if (res.ok && data.ok) {
+        setAudioTranscript(data.transcript || '');
+        setAudioWords(data.words);
+        setAudioTimingSource(data.timingSource || 'estimated');
+        if (data.durationMs) setAudioDurationMs(data.durationMs);
+      } else if (data.code === 'OPENAI_DISCONNECTED') {
+        setAudioError({
+          message: 'Automatic speech transcription is currently unavailable.',
+          fix: 'Use Type Script to create a video right now, or enable speech transcription on the server.',
+        });
+      } else {
+        setAudioError({
+          message: data.message || 'Could not process this recording.',
+          fix: data.fix,
+        });
+      }
+    } catch {
+      setAudioError({
+        message: 'Could not validate this recording right now.',
+        fix: 'Check your connection and try again.',
+      });
+    } finally {
+      setAudioValidating(false);
+    }
+  };
+
+  const triggerDownload = (url: string, title: string, ext: 'mp4' | 'webm') => {
+    const safeName =
+      title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/gi, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 32) || 'motionfly-video';
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeName}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const handleGenerate = async () => {
+    setGenError(null);
+
+    if (activeTab === 'audio') {
+      if (!audioFile || !audioBuffer) {
+        setGenError({ message: 'Upload an MP3, WAV, or M4A recording first.' });
+        return;
+      }
+      if (!audioTranscript) {
+        setGenError({
+          message: audioError?.message || 'Speech transcription is required to sync captions and visuals.',
+        });
+        return;
+      }
+    } else {
+      if (!script.trim()) {
+        setGenError({ message: 'Type a short script or tap "Try an example".' });
+        return;
+      }
+      if (scriptTooLong) {
+        setGenError({
+          message: `This script is about ${(estScriptMs / 1000).toFixed(1)} seconds long (max 30 seconds).`,
+          suggestedDraft: buildShorterDraft(script),
+        });
+        return;
+      }
+    }
+
+    setView('progress');
+    setStage('preparing_voice');
+    setRenderFraction(0);
+    if (resultExport?.url) {
+      URL.revokeObjectURL(resultExport.url);
+      setResultExport(null);
+    }
+
+    const abortController = new AbortController();
+    abortRef.current = abortController;
+
+    try {
+      let voiceBuf: AudioBuffer | null = activeTab === 'audio' ? audioBuffer : null;
+      let durationMs = activeTab === 'audio' ? audioDurationMs : estScriptMs;
+      const activeText = activeTab === 'audio' ? audioTranscript : script.trim();
+
+      // Stage 1: Generate natural narration with OpenAI TTS (for script input when connected)
+      if (activeTab === 'script') {
+        const ttsRes = await fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ script: activeText, voice: voiceId }),
+        });
+        if (ttsRes.status === 422) {
+          const data = await ttsRes.json();
+          setView('create');
+          setGenError({
+            message: data.message || 'Narration exceeded 30 seconds.',
+            suggestedDraft: data.suggestedDraft || buildShorterDraft(script),
+          });
+          return;
+        }
+        if (ttsRes.ok) {
+          const ttsData = await ttsRes.json();
+          if (ttsData.wavBase64) {
+            const decoded = await decodeAndMeasureAudio(base64WavToBlob(ttsData.wavBase64));
+            voiceBuf = decoded.buffer;
+            durationMs = decoded.durationMs;
+          }
+        }
+      }
+
+      // Stage 2: Creative direction & scene planning
+      setStage('designing_scenes');
+      let plan: ScenePlan;
+      let jobId: string | null = null;
+
+      const planRes = await fetch('/api/plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          transcript: activeText,
+          durationMs,
+          style,
+          timingSource: activeTab === 'audio' ? audioTimingSource : 'estimated',
+          words: activeTab === 'audio' ? audioWords : undefined,
+        }),
+      });
+
+      if (planRes.status === 422) {
+        const data = await planRes.json();
+        setView('create');
+        setGenError({
+          message: data.message || 'Script exceeds 30 seconds.',
+          suggestedDraft: data.suggestedDraft,
+        });
+        return;
+      }
+
+      if (planRes.ok) {
+        const data = await planRes.json();
+        plan = data.plan;
+        jobId = data.jobId || null;
+      } else {
+        plan = buildDeterministicPlan(
+          activeText,
+          durationMs,
+          style,
+          activeTab === 'audio' ? audioTimingSource : 'estimated',
+          activeTab === 'audio' ? audioWords : undefined
+        );
+      }
+
+      setResultPlan(plan);
+      setResultVoiceBuffer(voiceBuf);
+
+      // Stage 3: Render 1080x1920 30 FPS video locally (Three.js + Canvas 2D + Web Audio)
+      setStage('rendering');
+      const exported = await exportVideoInBrowser({
+        plan,
+        voiceBuffer: voiceBuf,
+        musicEnabled,
+        signal: abortController.signal,
+        onProgress: (frac, nextStage) => {
+          setRenderFraction(frac);
+          if (nextStage === 'checking_video') setStage('checking_video');
+        },
+      });
+
+      // Stage 4: Verify & present result
+      setStage('checking_video');
+      setResultExport({ url: exported.url, extension: exported.extension });
+
+      if (jobId) {
+        void fetch(`/api/jobs/${encodeURIComponent(jobId)}/complete`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ durationMs: exported.durationMs }),
+        }).catch(() => {});
+      }
+
+      setView('result');
+    } catch (err) {
+      setView('create');
+      setGenError({
+        message: err instanceof Error ? err.message : 'Something went wrong while creating your video. Please retry.',
+      });
+    } finally {
+      abortRef.current = null;
+    }
+  };
+
+  const stageIndex = STAGES.findIndex((s) => s.key === stage);
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#FAF9F6] text-[#1C1B1F]">
+      {/* Minimal header */}
+      <header className="w-full max-w-[960px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => setView('create')}
+          className="flex items-center gap-2.5 text-[#1C1B1F] whitespace-nowrap shrink-0 cursor-pointer rounded-lg py-1 pr-2"
+        >
+          <MotionMark className="h-7 w-7 shrink-0" />
+          <span className="text-[16px] font-bold tracking-tight">{APP_CONFIG.appName}</span>
+        </button>
+
+        {view !== 'create' && (
+          <button
+            type="button"
+            onClick={() => {
+              abortRef.current?.abort();
+              setView('create');
+            }}
+            className="min-h-[44px] px-3 text-sm font-medium text-[#5C5962] hover:text-[#1C1B1F] cursor-pointer"
+          >
+            New video
+          </button>
+        )}
+      </header>
+
+      <main className="flex-1 w-full">
+        {view === 'create' && (
+          <section className="w-full max-w-[680px] mx-auto px-4 pt-8 pb-16 sm:pt-12">
+            <div className="text-center mb-7">
+              <h1 className="text-[28px] sm:text-[36px] font-extrabold tracking-[-0.025em] leading-[1.15] text-[#1C1B1F] [text-wrap:balance]">
+                Turn your words into a video
+              </h1>
+              <p className="text-[15px] sm:text-[16px] text-[#5C5962] mt-2.5">
+                Up to 30 seconds. Music, captions and animation included.
+              </p>
+            </div>
+
+            <div className="bg-white rounded-2xl border border-[#1C1B1F]/10 p-4 sm:p-6 shadow-[0_2px_12px_rgba(28,27,31,0.04)]">
+              {/* Two large tabs */}
+              <div
+                role="tablist"
+                aria-label="Input mode"
+                className="grid grid-cols-2 gap-1.5 p-1 bg-[#FAF9F6] rounded-xl border border-[#1C1B1F]/6 mb-5"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'audio'}
+                  onClick={() => {
+                    setActiveTab('audio');
+                    setGenError(null);
+                  }}
+                  className={`min-h-[44px] rounded-lg text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                    activeTab === 'audio'
+                      ? 'bg-white text-[#1C1B1F] shadow-[0_1px_3px_rgba(28,27,31,0.08)]'
+                      : 'text-[#5C5962] hover:text-[#1C1B1F]'
+                  }`}
+                >
+                  Upload Audio
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'script'}
+                  onClick={() => {
+                    setActiveTab('script');
+                    setGenError(null);
+                  }}
+                  className={`min-h-[44px] rounded-lg text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                    activeTab === 'script'
+                      ? 'bg-white text-[#1C1B1F] shadow-[0_1px_3px_rgba(28,27,31,0.08)]'
+                      : 'text-[#5C5962] hover:text-[#1C1B1F]'
+                  }`}
+                >
+                  Type Script
+                </button>
+              </div>
+
+              {activeTab === 'audio' ? (
+                <div className="space-y-4">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".mp3,.wav,.m4a,audio/mpeg,audio/wav,audio/mp4"
+                    className="sr-only"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void processAudioFile(f);
+                    }}
+                  />
+
+                  {!audioFile ? (
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDragging(true);
+                      }}
+                      onDragLeave={() => setIsDragging(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDragging(false);
+                        const f = e.dataTransfer.files?.[0];
+                        if (f) void processAudioFile(f);
+                      }}
+                      onClick={() => fileInputRef.current?.click()}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          fileInputRef.current?.click();
+                        }
+                      }}
+                      role="button"
+                      tabIndex={0}
+                      aria-label="Upload MP3, WAV, or M4A audio file up to 20 MB"
+                      className={`min-h-[176px] rounded-xl border border-dashed flex flex-col items-center justify-center p-6 text-center transition-colors cursor-pointer ${
+                        isDragging
+                          ? 'border-[#3730A3] bg-[#3730A3]/5'
+                          : 'border-[#1C1B1F]/20 bg-[#FAF9F6] hover:border-[#3730A3]/60'
+                      }`}
+                    >
+                      <Upload className="h-7 w-7 text-[#3730A3] mb-3" strokeWidth={1.7} />
+                      <p className="text-[15px] font-semibold text-[#1C1B1F]">
+                        {audioValidating ? 'Processing audio…' : 'Tap or drop your recording'}
+                      </p>
+                      <p className="text-xs text-[#5C5962] mt-1">
+                        MP3, WAV or M4A · Up to 20 MB · Max 30 seconds
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl bg-[#FAF9F6] border border-[#1C1B1F]/10 p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <FileAudio className="h-5 w-5 text-[#3730A3] shrink-0" />
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-[#1C1B1F] truncate">
+                              {audioFile.name}
+                            </p>
+                            <p className="text-xs text-[#5C5962] tabular-nums">
+                              {(audioDurationMs / 1000).toFixed(1)}s · {(audioFile.size / (1024 * 1024)).toFixed(2)} MB
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="min-h-[44px] px-3 rounded-lg text-xs font-semibold text-[#3730A3] hover:bg-[#3730A3]/8 cursor-pointer"
+                          >
+                            Replace
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleClearAudio}
+                            aria-label="Remove audio"
+                            className="min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-[#5C5962] hover:text-[#B91C1C] hover:bg-[#FEE2E2]/50 cursor-pointer"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {audioUrl && (
+                        <div className="flex items-center gap-3">
+                          <audio
+                            ref={audioElRef}
+                            src={audioUrl}
+                            onEnded={() => setAudioPlaying(false)}
+                            className="hidden"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const el = audioElRef.current;
+                              if (!el) return;
+                              if (audioPlaying) {
+                                el.pause();
+                                setAudioPlaying(false);
+                              } else {
+                                void el.play();
+                                setAudioPlaying(true);
+                              }
+                            }}
+                            className="min-h-[44px] px-4 rounded-lg bg-white border border-[#1C1B1F]/12 text-xs font-semibold text-[#1C1B1F] flex items-center gap-2 cursor-pointer hover:bg-[#1C1B1F]/5"
+                          >
+                            {audioPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+                            {audioPlaying ? 'Pause' : 'Play'}
+                          </button>
+                          <span className="text-xs text-[#5C5962]">
+                            {audioValidating
+                              ? 'Transcribing speech…'
+                              : audioTranscript
+                              ? 'Captions synced automatically'
+                              : 'Original voice preserved'}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {audioError && (
+                    <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] p-3.5 flex gap-2.5 text-sm">
+                      <AlertCircle className="h-4 w-4 text-[#B91C1C] shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-semibold text-[#991B1B]">{audioError.message}</p>
+                        {audioError.fix && <p className="text-xs text-[#991B1B]/85 mt-0.5">{audioError.fix}</p>}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <label htmlFor="script-input" className="sr-only">
+                    Write your video script in Hindi, Hinglish, or English
+                  </label>
+                  <textarea
+                    id="script-input"
+                    rows={5}
+                    value={script}
+                    onChange={(e) => {
+                      setScript(e.target.value);
+                      if (genError) setGenError(null);
+                    }}
+                    maxLength={APP_CONFIG.maxScriptChars}
+                    placeholder="Write in Hindi, Hinglish, or English…"
+                    className="w-full rounded-xl border border-[#1C1B1F]/12 bg-[#FAF9F6] p-4 text-[16px] leading-[1.55] text-[#1C1B1F] placeholder:text-[#787480] resize-none min-h-[176px]"
+                  />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className={`tabular-nums ${scriptTooLong ? 'text-[#B91C1C] font-semibold' : 'text-[#5C5962]'}`}>
+                      {script.trim() ? `Est. ${(estScriptMs / 1000).toFixed(1)}s / 30s` : 'Est. 0.0s / 30s'}
+                    </span>
+
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScript(EXAMPLE_SCRIPT);
+                          setGenError(null);
+                        }}
+                        className="min-h-[36px] text-[#3730A3] hover:text-[#312E81] font-semibold underline-offset-4 hover:underline cursor-pointer"
+                      >
+                        Try an example
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScript(HINDI_EXAMPLE_SCRIPT);
+                          setGenError(null);
+                        }}
+                        className="min-h-[36px] text-[#5C5962] hover:text-[#1C1B1F] font-medium cursor-pointer"
+                      >
+                        हिन्दी
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Optional collapsed Customize disclosure */}
+              <div className="mt-5 pt-4 border-t border-[#1C1B1F]/8">
+                <button
+                  type="button"
+                  aria-expanded={customizeOpen}
+                  onClick={() => setCustomizeOpen((o) => !o)}
+                  className="w-full min-h-[44px] flex items-center justify-between text-sm font-medium text-[#5C5962] hover:text-[#1C1B1F] cursor-pointer"
+                >
+                  <span>
+                    Customize{' '}
+                    <span className="text-xs text-[#787480] font-normal ml-1">
+                      {style === 'auto' ? 'Auto' : style[0].toUpperCase() + style.slice(1)} · Music {musicEnabled ? 'on' : 'off'}
+                    </span>
+                  </span>
+                  <ChevronDown className={`h-4 w-4 transition-transform ${customizeOpen ? 'rotate-180' : ''}`} />
+                </button>
+
+                {customizeOpen && (
+                  <div className="pt-3 pb-1 space-y-4">
+                    <div>
+                      <p className="text-xs font-medium text-[#1C1B1F] mb-2">Style</p>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {(['auto', 'clean', 'bold', 'infographic'] as StylePreset[]).map((s) => (
+                          <button
+                            key={s}
+                            type="button"
+                            onClick={() => setStyle(s)}
+                            className={`min-h-[44px] rounded-xl text-xs font-semibold capitalize border transition-colors cursor-pointer ${
+                              style === s
+                                ? 'bg-[#3730A3] text-white border-[#3730A3]'
+                                : 'bg-[#FAF9F6] text-[#1C1B1F] border-[#1C1B1F]/12 hover:border-[#3730A3]/50'
+                            }`}
+                          >
+                            {s}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-4">
+                      <div>
+                        <p className="text-xs font-medium text-[#1C1B1F]">Background music</p>
+                        <p className="text-[11px] text-[#5C5962]">Lowers automatically during speech</p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={musicEnabled}
+                        onClick={() => setMusicEnabled((m) => !m)}
+                        className={`relative w-12 h-7 rounded-full transition-colors cursor-pointer shrink-0 ${
+                          musicEnabled ? 'bg-[#3730A3]' : 'bg-[#1C1B1F]/20'
+                        }`}
+                      >
+                        <span
+                          className={`block h-5 w-5 rounded-full bg-white shadow-sm transform transition-transform ${
+                            musicEnabled ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {activeTab === 'script' && (
+                      <div>
+                        <p className="text-xs font-medium text-[#1C1B1F] mb-2">Voice</p>
+                        <div className="grid grid-cols-2 gap-2">
+                          {VOICE_OPTIONS.map((v) => (
+                            <button
+                              key={v.id}
+                              type="button"
+                              onClick={() => setVoiceId(v.id)}
+                              className={`min-h-[44px] px-3 py-2 rounded-xl text-left border transition-colors cursor-pointer ${
+                                voiceId === v.id
+                                  ? 'bg-[#3730A3]/8 border-[#3730A3] text-[#1C1B1F]'
+                                  : 'bg-[#FAF9F6] border-[#1C1B1F]/10 text-[#5C5962] hover:text-[#1C1B1F]'
+                              }`}
+                            >
+                              <span className="block text-xs font-semibold text-[#1C1B1F]">{v.label}</span>
+                              <span className="block text-[11px] text-[#5C5962]">{v.tone}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {genError && (
+                <div className="mt-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] p-3.5 text-sm space-y-2.5">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="h-4 w-4 text-[#B91C1C] shrink-0 mt-0.5" />
+                    <p className="text-[#991B1B] font-medium">{genError.message}</p>
+                  </div>
+                  {genError.suggestedDraft && (
+                    <div className="bg-white rounded-lg p-3 border border-[#FECACA]/80 space-y-2">
+                      <p className="text-xs font-semibold text-[#1C1B1F]">Suggested shorter draft:</p>
+                      <p className="text-xs text-[#5C5962] leading-relaxed">{genError.suggestedDraft}</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScript(genError.suggestedDraft!);
+                          setGenError(null);
+                        }}
+                        className="min-h-[40px] px-3.5 rounded-lg bg-[#3730A3] text-white text-xs font-semibold cursor-pointer hover:bg-[#312E81]"
+                      >
+                        Use shorter draft
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="mt-5">
+                <button
+                  type="button"
+                  onClick={() => void handleGenerate()}
+                  disabled={audioValidating}
+                  className="w-full min-h-[50px] rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-[15px] font-semibold transition-colors cursor-pointer shadow-[0_4px_14px_rgba(55,48,163,0.22)]"
+                >
+                  Generate Video
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {view === 'progress' && (
+          <section className="w-full max-w-[460px] mx-auto px-4 py-14">
+            <div className="bg-white rounded-2xl border border-[#1C1B1F]/10 p-6 sm:p-8 shadow-[0_2px_12px_rgba(28,27,31,0.04)]">
+              <h1 className="text-xl font-bold text-[#1C1B1F] mb-1">Creating your video</h1>
+              <p className="text-xs text-[#5C5962] mb-6 tabular-nums">
+                {stage === 'rendering'
+                  ? `Rendering 1080×1920 (${Math.round(renderFraction * 100)}%)`
+                  : 'Keep this tab open while rendering completes.'}
+              </p>
+
+              <ol className="space-y-3.5 mb-6">
+                {STAGES.map((st, idx) => {
+                  const done = idx < stageIndex;
+                  const active = idx === stageIndex;
+                  return (
+                    <li key={st.key} className="flex items-center gap-3 text-sm">
+                      <span
+                        className={`h-6 w-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
+                          done
+                            ? 'bg-[#15803D] text-white'
+                            : active
+                            ? 'bg-[#3730A3] text-white'
+                            : 'bg-[#FAF9F6] text-[#787480] border border-[#1C1B1F]/12'
+                        }`}
+                      >
+                        {done ? <Check className="h-3.5 w-3.5" /> : idx + 1}
+                      </span>
+                      <span className={active ? 'font-semibold text-[#1C1B1F]' : done ? 'text-[#5C5962]' : 'text-[#787480]'}>
+                        {st.label}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ol>
+
+              <button
+                type="button"
+                onClick={() => {
+                  abortRef.current?.abort();
+                  setView('create');
+                }}
+                className="min-h-[44px] px-4 rounded-xl text-sm font-medium text-[#5C5962] hover:text-[#1C1B1F] cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </section>
+        )}
+
+        {view === 'result' && resultPlan && (
+          <section className="w-full max-w-[680px] mx-auto px-4 py-8 sm:py-10">
+            <div className="flex flex-col items-center">
+              <VideoPreview plan={resultPlan} voiceBuffer={resultVoiceBuffer} musicEnabled={musicEnabled} />
+
+              <div className="w-full max-w-[320px] mt-5 space-y-2.5">
+                {resultExport && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      triggerDownload(
+                        resultExport.url,
+                        resultPlan.scenes[0]?.headline || 'motionfly-video',
+                        resultExport.extension
+                      )
+                    }
+                    className="w-full min-h-[48px] rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-[0_4px_14px_rgba(55,48,163,0.22)]"
+                  >
+                    <Download className="h-4 w-4" />
+                    {resultExport.extension === 'mp4' ? 'Download MP4' : 'Download Video (WebM)'}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setView('create')}
+                  className="w-full min-h-[46px] rounded-xl bg-white border border-[#1C1B1F]/12 text-[#1C1B1F] hover:bg-[#1C1B1F]/5 text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  Create another
+                </button>
+              </div>
+
+              <p className="text-xs text-[#5C5962] mt-4 tabular-nums text-center">
+                1080×1920 · 30 FPS · {(resultPlan.durationMs / 1000).toFixed(1)}s · 9:16 Reel
+              </p>
+              {resultExport?.extension === 'webm' && (
+                <p className="text-[11px] text-[#787480] mt-1 text-center max-w-[320px]">
+                  This browser exported {codecInfo.label}. Native MP4 download depends on browser codec support.
+                </p>
+              )}
+            </div>
+          </section>
+        )}
+      </main>
+    </div>
+  );
+}
