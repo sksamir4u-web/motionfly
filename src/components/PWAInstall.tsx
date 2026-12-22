@@ -102,14 +102,14 @@ export function PWAInstallPopup({
   return (
     <div
       role="dialog"
-      aria-label="Install Ai Motion Fly app"
+      aria-label="Install MotionFly AI app"
       className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:bottom-6 sm:w-[360px] z-50 bg-white rounded-2xl border border-[#141624]/12 p-4 shadow-[0_16px_44px_rgba(20,22,36,0.16)] animate-fade-up"
     >
       <div className="flex items-start gap-3">
-        <MotionMark className="h-11 w-11 shrink-0" />
+        <MotionMark className="h-10 w-11 shrink-0" />
         <div className="min-w-0 flex-1">
           <p className="font-display text-[15px] font-bold text-[#141624]">
-            Install Ai Motion Fly
+            Install MotionFly AI
           </p>
           <p className="text-xs text-[#4E5369] mt-0.5 leading-relaxed">
             {isIOS

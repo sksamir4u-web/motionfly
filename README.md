@@ -1,4 +1,4 @@
-# Ai Motion Fly
+# MotionFly AI
 
 Turn one spoken recording (MP3, WAV, or M4A up to 20 MB, **max 40 seconds**) or a short Hindi, Hinglish, or English script into a downloadable **1080×1920** watermark-free vertical video.
 
@@ -22,8 +22,8 @@ CLOUDINARY_API_SECRET=your_api_secret
 | Plan | Price | Videos |
 | --- | --- | --- |
 | Free | ₹0 | 1 lifetime (no watermark) |
-| Starter | ₹199 | 10 |
-| Pro | ₹499 | 30 |
+| Starter | ₹199 | 5 |
+| Pro | ₹499 | 25 |
 | Business | ₹999 | 60 |
 
 ## Commands

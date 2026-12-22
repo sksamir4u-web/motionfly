@@ -253,7 +253,7 @@ export function createApiApp(): express.Express {
       parsed.data.words
     );
 
-    const title = parsed.data.transcript.split(/[.!?।\n]/)[0].trim().slice(0, 48) || 'Ai Motion Fly video';
+    const title = parsed.data.transcript.split(/[.!?।\n]/)[0].trim().slice(0, 48) || 'MotionFly AI video';
     const { job } = store.createJob({
       idempotencyKey: `plan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       title,
@@ -380,7 +380,7 @@ export function createApiApp(): express.Express {
       ok: false,
       code: 'API_NOT_FOUND',
       message: 'API endpoint not found on this server.',
-      fix: 'Verify the backend server is running the latest version of Ai Motion Fly.',
+      fix: 'Verify the backend server is running the latest version of MotionFly AI.',
     });
   });
 

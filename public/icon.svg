@@ -1,20 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#3730A3"/>
-      <stop offset="55%" stop-color="#4F46E5"/>
-      <stop offset="100%" stop-color="#0D9488"/>
-    </linearGradient>
-    <linearGradient id="play" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="mfBg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#E0E7FF"/>
+      <stop offset="100%" stop-color="#F2F1FF"/>
+    </linearGradient>
+    <linearGradient id="mfWing" x1="6" y1="10" x2="58" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4338F5"/>
+      <stop offset="100%" stop-color="#3423DD"/>
     </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
-  <!-- Film frame corners -->
-  <rect x="116" y="128" width="280" height="256" rx="48" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="18"/>
-  <!-- Motion wing play button -->
-  <path d="M214 188 L338 256 L214 324 Z" fill="url(#play)" stroke="#FFFFFF" stroke-width="14" stroke-linejoin="round"/>
-  <!-- Accent spark bar -->
-  <circle cx="358" cy="172" r="18" fill="#F59E0B"/>
+  <rect width="64" height="64" rx="16" fill="url(#mfBg)"/>
+  <g transform="translate(2,4)">
+    <path d="M5 6C13.5 9.3 23 12 34.5 13C46.8 14 57 18.8 57 28C57 37.2 46.8 42 34.5 43C23 44 13.5 46.7 5 50C9.5 41.8 14.8 35.4 22.2 32.8L29.2 30.6L29.2 25.4L22.2 23.2C14.8 20.6 9.5 14.2 5 6Z" fill="url(#mfWing)"/>
+    <path d="M18 24.6L31.4 26.8L30.2 21.8C30.1 21.2 30.7 20.8 31.2 21L46.4 27.4C47 27.6 47 28.4 46.4 28.6L31.2 35C30.7 35.2 30.1 34.8 30.2 34.2L31.4 29.2L18 31.4C21.6 29.1 23 28 23 28C23 28 21.6 26.9 18 24.6Z" fill="#FFFFFF"/>
+  </g>
 </svg>

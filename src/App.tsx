@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { LogIn, Menu } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { FirebaseProvider, useFirebase } from './lib/firebaseContext.tsx';
 import type { NavPage } from './lib/defaults.ts';
 import type { StylePreset } from './shared/sceneSchema.ts';
-import { MotionMark } from './components/MotionMark.tsx';
+import { BrandLogo } from './components/MotionMark.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
 import { StudioComposer } from './components/StudioComposer.tsx';
 import { LandingSections } from './components/LandingSections.tsx';
@@ -33,6 +33,25 @@ function AppShell() {
     style?: StylePreset;
     nonce: number;
   } | null>(null);
+  const prevCreditsRef = useRef<number | null>(null);
+
+  // Immediately open upgrade popup whenever ANY user's plan limit hits 0 (live transition)
+  useEffect(() => {
+    const current = profile?.creditsRemaining ?? null;
+    if (user && current !== null) {
+      if (prevCreditsRef.current !== null && prevCreditsRef.current > 0 && current <= 0) {
+        const planLabel = profile?.planId === 'free' ? 'free video' : `${(profile?.planId || 'current').toUpperCase()} plan`;
+        setUpgradeReason(
+          `Your ${planLabel} limit is finished (0 videos left). Upgrade to Starter (5), Pro (25), or Business (60) to keep creating.`
+        );
+        setUpgradePlanId('pro');
+        setUpgradeOpen(true);
+      }
+      prevCreditsRef.current = current;
+    } else if (!user) {
+      prevCreditsRef.current = null;
+    }
+  }, [user, profile?.creditsRemaining, profile?.planId]);
 
   const navigate = (page: NavPage) => {
     setActivePage(page);
@@ -100,12 +119,9 @@ function AppShell() {
             <button
               type="button"
               onClick={() => navigate('home')}
-              className="flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+              className="flex items-center cursor-pointer whitespace-nowrap shrink-0"
             >
-              <MotionMark className="h-7 w-7 shrink-0" />
-              <span className="font-display text-[15px] font-extrabold tracking-tight text-[#141624]">
-                Ai Motion Fly
-              </span>
+              <BrandLogo iconClassName="h-6 w-7 shrink-0" textClassName="text-[16px]" />
             </button>
           </div>
 
@@ -194,12 +210,7 @@ function AppShell() {
         <footer className="border-t border-[#141624]/8 bg-white">
           <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 grid sm:grid-cols-3 gap-8 items-start">
             <div className="space-y-2.5">
-              <div className="flex items-center gap-2.5">
-                <MotionMark className="h-8 w-8 shrink-0" animated={false} />
-                <span className="font-display text-lg font-extrabold text-[#141624]">
-                  Ai Motion Fly
-                </span>
-              </div>
+              <BrandLogo iconClassName="h-7 w-8 shrink-0" textClassName="text-[19px]" animated={false} />
               <p className="text-xs text-[#4E5369] leading-relaxed max-w-xs">
                 Turn Hindi, Hinglish, or English voice recordings and scripts into 40-second watermark-free vertical videos.
               </p>
@@ -226,14 +237,14 @@ function AppShell() {
             <div className="space-y-2.5">
               <p className="text-xs font-bold uppercase tracking-wider text-[#141624]">Get the App</p>
               <p className="text-xs text-[#4E5369]">
-                Install Ai Motion Fly on your phone or desktop for quick access with no app store download.
+                Install MotionFly AI on your phone or desktop for quick access with no app store download.
               </p>
               <PWAInstallFooterButton onShowGuide={() => setForceInstallPopup(true)} />
             </div>
           </div>
 
           <div className="border-t border-[#141624]/6 py-4 px-4 sm:px-6 text-center text-xs text-[#737890]">
-            © {new Date().getFullYear()} Ai Motion Fly. Powered by OpenAI. All rights reserved.
+            © {new Date().getFullYear()} MotionFly AI. Powered by OpenAI. All rights reserved.
           </div>
         </footer>
       </div>

@@ -70,7 +70,7 @@ export function AdminPanel() {
   // Plan creator state
   const [planName, setPlanName] = useState('');
   const [planPrice, setPlanPrice] = useState('199');
-  const [planCredits, setPlanCredits] = useState('10');
+  const [planCredits, setPlanCredits] = useState('5');
   const [planDesc, setPlanDesc] = useState('');
 
   // Sample creator + Cloudinary upload state
@@ -355,7 +355,7 @@ export function AdminPanel() {
     const payload: Record<string, unknown> = {
       id,
       title: title.slice(0, 80),
-      description: (sampleDesc.trim() || 'Sample vertical video made with Ai Motion Fly.').slice(0, 200),
+      description: (sampleDesc.trim() || 'Sample vertical video made with MotionFly AI.').slice(0, 200),
       script: (sampleScript.trim() || title).slice(0, 1600),
       style: sampleStyle,
       durationSec: Math.max(1, Math.min(120, Math.round(Number(sampleDuration) || 15))),
@@ -398,7 +398,7 @@ export function AdminPanel() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <p className="text-xs font-bold uppercase tracking-wider text-[#0D9488]">Admin Console</p>
-          <h1 className="font-display text-3xl font-extrabold text-[#141624]">Ai Motion Fly Management</h1>
+          <h1 className="font-display text-3xl font-extrabold text-[#141624]">MotionFly AI Management</h1>
         </div>
         <button
           type="button"
@@ -407,7 +407,7 @@ export function AdminPanel() {
           className="min-h-[42px] px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
         >
           <Database className="h-4 w-4" />
-          {seeding ? 'Seeding…' : 'Seed Default Plans & Samples'}
+          {seeding ? 'Syncing…' : 'Sync Plans (5 / 25 / 60) & Samples'}
         </button>
       </div>
 

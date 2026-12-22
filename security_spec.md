@@ -1,4 +1,4 @@
-# Ai Motion Fly — Firestore Security Spec
+# MotionFly AI — Firestore Security Spec
 
 ## Access Matrix
 | Collection | Get | List | Create | Update | Delete |

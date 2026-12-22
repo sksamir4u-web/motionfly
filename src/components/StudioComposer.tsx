@@ -319,7 +319,7 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
         .toLowerCase()
         .replace(/[^a-z0-9]+/gi, '-')
         .replace(/^-|-$/g, '')
-        .slice(0, 32) || 'ai-motion-fly-video';
+        .slice(0, 32) || 'motionfly-ai-video';
     const a = document.createElement('a');
     a.href = url;
     a.download = `${safeName}.${ext}`;
@@ -341,10 +341,11 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
       }
     }
 
-    // Check remaining credits; prompt Pro upgrade popup if exhausted
+    // Check remaining credits; prompt upgrade popup immediately if exhausted
     if (profile && profile.creditsRemaining <= 0) {
+      const planLabel = profile.planId === 'free' ? 'free video' : `${profile.planId.toUpperCase()} plan`;
       onOpenUpgrade(
-        'You have used your free video credit. Choose Starter, Pro, or Business to keep creating 40-second videos.'
+        `Your ${planLabel} limit is finished (0 videos remaining). Upgrade now to keep creating 40-second watermark-free videos.`
       );
       return;
     }
@@ -516,8 +517,9 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
       }
 
       // Persist video record and consume 1 credit in Firestore (keeps freeVideoUsed=true)
+      const previousCredits = profile?.creditsRemaining ?? null;
       const recorded = await recordGeneratedVideo({
-        title: plan.scenes[0]?.headline || activeText.slice(0, 60) || 'Ai Motion Fly Video',
+        title: plan.scenes[0]?.headline || activeText.slice(0, 60) || 'MotionFly AI Video',
         inputType: activeTab,
         durationMs: exported.durationMs,
         style,
@@ -528,6 +530,14 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
       if (recorded) setSavedToAccount(true);
 
       setView('result');
+
+      // Pop upgrade modal immediately when the user's very last credit hits 0
+      if (previousCredits !== null && previousCredits - 1 <= 0) {
+        const planLabel = !profile || profile.planId === 'free' ? 'free video' : `${profile.planId.toUpperCase()} plan`;
+        onOpenUpgrade(
+          `Your ${planLabel} limit is complete (0 videos left). Your video is ready to download below — upgrade anytime to create more!`
+        );
+      }
     } catch (err) {
       setView('create');
       setGenError({
@@ -986,7 +996,7 @@ export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: S
                 onClick={() =>
                   triggerDownload(
                     resultExport.url,
-                    resultPlan.scenes[0]?.headline || 'ai-motion-fly-video',
+                    resultPlan.scenes[0]?.headline || 'motionfly-ai-video',
                     resultExport.extension
                   )
                 }

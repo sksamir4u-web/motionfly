@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import type { NavPage } from '../lib/defaults.ts';
 import { useFirebase } from '../lib/firebaseContext.tsx';
-import { MotionMark } from './MotionMark.tsx';
+import { BrandLogo } from './MotionMark.tsx';
 
 interface SidebarProps {
   activePage: NavPage;
@@ -61,12 +61,9 @@ export function Sidebar({
         <button
           type="button"
           onClick={() => go('home')}
-          className="flex items-center gap-2.5 cursor-pointer whitespace-nowrap shrink-0 rounded-lg py-1"
+          className="flex items-center cursor-pointer whitespace-nowrap shrink-0 rounded-lg py-1"
         >
-          <MotionMark className="h-8 w-8 shrink-0" />
-          <span className="font-display text-[17px] font-extrabold tracking-tight text-[#141624]">
-            Ai Motion Fly
-          </span>
+          <BrandLogo iconClassName="h-7 w-8 shrink-0" textClassName="text-[18px]" />
         </button>
 
         {isMobileDrawer && (

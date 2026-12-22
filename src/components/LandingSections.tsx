@@ -45,7 +45,7 @@ export function LandingSections({
             </h2>
             <p className="text-sm sm:text-[15px] text-white/75 leading-relaxed">
               Record your voice on your phone or paste a Hindi, Hinglish, or English script.
-              Ai Motion Fly animates scenes, syncs captions, mixes background music, and exports
+              MotionFly AI animates scenes, syncs captions, mixes background music, and exports
               watermark-free 9:16 video right inside this page.
             </p>
             <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -127,7 +127,7 @@ export function LandingSections({
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-[#3730A3]">Sample Videos</p>
             <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-[#141624] mt-1.5 tracking-tight">
-              See what creators make with Ai Motion Fly
+              See what creators make with MotionFly AI
             </h2>
           </div>
           <p className="text-xs text-[#4E5369]">Tap any sample to load its script into the studio</p>

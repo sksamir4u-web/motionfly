@@ -348,7 +348,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       if (!user || !profile) return null;
       const clampedDuration = Math.min(41000, Math.max(1000, Math.round(input.durationMs)));
       const videoId = makeId('vid');
-      const safeTitle = input.title.trim().slice(0, 100) || 'Ai Motion Fly Video';
+      const safeTitle = input.title.trim().slice(0, 100) || 'MotionFly AI Video';
 
       // Create video metadata record and decrement 1 credit (freeVideoUsed stays true permanently)
       try {

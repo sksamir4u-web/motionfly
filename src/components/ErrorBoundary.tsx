@@ -46,7 +46,7 @@ export class ErrorBoundary extends Component<Props, State> {
               className="min-h-[44px] px-5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
             >
               <RotateCcw className="h-4 w-4" />
-              Reload Ai Motion Fly
+              Reload MotionFly AI
             </button>
           </div>
         </div>

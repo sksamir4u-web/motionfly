@@ -13,7 +13,7 @@ export function AboutPage({ onNavigate }: { onNavigate: (page: NavPage) => void 
           Built for creators who speak first and edit never.
         </h1>
         <p className="text-base text-[#4E5369] leading-relaxed">
-          Ai Motion Fly turns one spoken recording or a short script into a ready-to-post 9:16 vertical video
+          MotionFly AI turns one spoken recording or a short script into a ready-to-post 9:16 vertical video
           in minutes — with synced captions, music, and animated visuals built for Hindi, Hinglish, and English creators.
         </p>
       </div>
@@ -50,7 +50,7 @@ export function AboutPage({ onNavigate }: { onNavigate: (page: NavPage) => void 
       <div className="bg-white rounded-2xl border border-[#141624]/8 p-6 space-y-3">
         <h2 className="font-display text-xl font-bold text-[#141624]">Our Technology</h2>
         <p className="text-sm text-[#4E5369] leading-relaxed">
-          Ai Motion Fly runs directly in your browser as an installable web app (PWA) so you never have to
+          MotionFly AI runs directly in your browser as an installable web app (PWA) so you never have to
           download bulky desktop software. Speech transcription, narration, and scene direction are powered
           by OpenAI, while final 1080×1920 rendering completes right on your device for instant download.
         </p>
@@ -132,7 +132,7 @@ export function ContactPage() {
         <div className="bg-[#F0FDFA] border border-[#0D9488]/25 rounded-2xl p-6 text-center space-y-3">
           <CheckCircle2 className="h-10 w-10 text-[#0D9488] mx-auto" />
           <h2 className="font-display text-xl font-bold text-[#141624]">Message received</h2>
-          <p className="text-sm text-[#4E5369]">Thank you for contacting Ai Motion Fly. Our team will respond shortly.</p>
+          <p className="text-sm text-[#4E5369]">Thank you for contacting MotionFly AI. Our team will respond shortly.</p>
           <button
             type="button"
             onClick={() => setSent(false)}
@@ -207,7 +207,7 @@ export function ContactPage() {
 
       <div className="flex items-center gap-2 text-xs text-[#4E5369]">
         <Mail className="h-4 w-4 text-[#3730A3]" />
-        <span>Support inquiries are reviewed daily inside the Ai Motion Fly admin desk.</span>
+        <span>Support inquiries are reviewed daily inside the MotionFly AI admin desk.</span>
       </div>
     </div>
   );
@@ -225,7 +225,7 @@ export function TermsPage() {
       <div className="bg-white rounded-2xl border border-[#141624]/8 p-6 space-y-5 text-sm text-[#4E5369] leading-relaxed">
         <section className="space-y-1.5">
           <h2 className="font-display text-base font-bold text-[#141624]">1. Service Overview</h2>
-          <p>Ai Motion Fly converts uploaded audio recordings (MP3, WAV, M4A up to 20 MB and 40 seconds) or text scripts into downloadable vertical videos up to 40 seconds long.</p>
+          <p>MotionFly AI converts uploaded audio recordings (MP3, WAV, M4A up to 20 MB and 40 seconds) or text scripts into downloadable vertical videos up to 40 seconds long.</p>
         </section>
         <section className="space-y-1.5">
           <h2 className="font-display text-base font-bold text-[#141624]">2. Accounts &amp; Free Credit</h2>
@@ -233,7 +233,7 @@ export function TermsPage() {
         </section>
         <section className="space-y-1.5">
           <h2 className="font-display text-base font-bold text-[#141624]">3. Paid Plans &amp; Activation</h2>
-          <p>Paid plan requests (Starter ₹199 for 10 videos, Pro ₹499 for 30 videos, Business ₹999 for 60 videos) are submitted as pending orders and activated once payment is verified by the administrator.</p>
+          <p>Paid plan requests (Starter ₹199 for 5 videos, Pro ₹499 for 25 videos, Business ₹999 for 60 videos) are submitted as pending orders and activated once payment is verified by the administrator.</p>
         </section>
         <section className="space-y-1.5">
           <h2 className="font-display text-base font-bold text-[#141624]">4. Acceptable Content</h2>
