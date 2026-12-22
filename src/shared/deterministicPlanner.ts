@@ -153,7 +153,7 @@ export function buildCaptionsFromWords(words: WordTimestamp[], durationMs: numbe
     }
     bucket.push(w);
     charCount += w.word.length + 1;
-    if (/[.!?।]$/.test(w.word) && bucket.length >= 2) flush();
+    if (/[.!?।]$/.test(w.word) ) flush();
   }
   flush();
   return cues;
@@ -395,7 +395,30 @@ export function buildDeterministicPlan(
     }
   }
 
-  const maxScenes = durationMs >= 32000 ? 10 : durationMs >= 22000 ? 8 : durationMs >= 14000 ? 6 : 4;
+  // Group the entire track before limiting shots. Never dump excess sentences into the outro.
+  const maxScenes = Math.min(20, Math.max(1, Math.floor(durationMs / 1000)));
+  const groups: { start: number; tokens: string[] }[] = [];
+  for (const [index, word] of words.entries()) {
+    if (word.startMs >= durationMs) continue;
+    const last = groups[groups.length - 1];
+    const span = last ? word.startMs - last.start : 0;
+    const punctuation = last && /[.!?,।]$/.test(last.tokens[last.tokens.length - 1]);
+    const closeToStop = words.slice(index,index+3).some(w => /[.!?।]$/.test(w.word));
+    const phraseStart = /^(aur|ya|phir|ab|bas|to|bina|mobile|ek|turant|pehli|पहली|एक|तुरंत|और|या|फिर|अब|बस|तो|बिना|मोबाइल)$/i.test(word.word);
+    if (!last || (durationMs - word.startMs >= 850 && span >= 950 &&
+        (punctuation || (phraseStart && span >= 1300) || span >= 3450 || (!closeToStop && (span >= 2950 || last.tokens.length >= 10))))) {
+      groups.push({start: last ? word.startMs : 0, tokens: [word.word]});
+    } else last.tokens.push(word.word);
+  }
+  while (groups.length > maxScenes) {
+    let best = 0, shortest = Infinity;
+    for (let j = 0; j < groups.length - 1; j++) {
+      const span = (groups[j+2]?.start ?? durationMs) - groups[j].start;
+      if (span < shortest) { best = j; shortest = span; }
+    }
+    groups[best].tokens.push(...groups.splice(best + 1, 1)[0].tokens);
+  }
+  if (groups.length) clauses = groups.map(g => g.tokens.join(' '));
   while (clauses.length > maxScenes) {
     const tail = clauses.pop()!;
     clauses[clauses.length - 1] = `${clauses[clauses.length - 1]} ${tail}`.trim();
@@ -403,8 +426,7 @@ export function buildDeterministicPlan(
   if (!clauses.length) clauses = [cleaned || 'MotionFly AI'];
 
   const totalWeight = clauses.reduce((acc, c) => acc + Math.max(6, c.length), 0);
-  const seed = Math.floor(Math.random() * 1000);
-  const objectsCycle: SceneItem['object3d'][] = ['crystal_prism', 'orbit_rings', 'pulse_core', 'globe_nodes', 'bars_3d', 'coin_stack'];
+  const seed = cleaned.length;
   const transitionsCycle: SceneItem['transition'][] = ['fade', 'slide', 'zoom', 'wipe', 'cut'];
   const cameraCycle: SceneItem['cameraMove'][] = ['push_in', 'orbit', 'drift', 'punch'];
   const scenes: SceneItem[] = [];
@@ -436,14 +458,14 @@ export function buildDeterministicPlan(
     const rawEnd = isLast
       ? durationMs
       : Math.min(maxEnd, startMs + Math.max(900, Math.round((weight / totalWeight) * durationMs)));
-    const endMs = isLast ? durationMs : snapToWordBoundary(rawEnd, minEnd, maxEnd);
+    const endMs = isLast ? durationMs : (groups[i+1]?.start ?? snapToWordBoundary(rawEnd, minEnd, maxEnd));
 
     const numMatch = clause.match(/(\d+(?:\.\d+)?)/);
     const numVal = numMatch ? Number(numMatch[1]) : undefined;
     const visual = pickVisualForText(clause);
 
-    let kind: SceneItem['kind'] = i === 0 ? 'orbit_3d' : i % 3 === 1 ? 'kinetic' : 'icon_reveal';
-    let object3d: SceneItem['object3d'] = objectsCycle[(seed + i) % objectsCycle.length];
+    let kind: SceneItem['kind'] = 'kinetic';
+    let object3d: SceneItem['object3d'] = 'none';
     let cameraMove: SceneItem['cameraMove'] = cameraCycle[(seed + i) % cameraCycle.length];
     let transition: SceneItem['transition'] = i === 0 ? 'fade' : transitionsCycle[(seed + i) % transitionsCycle.length];
     let sfx: SceneItem['sfx'] = i === 0 ? 'rise' : i % 2 === 0 ? 'whoosh' : 'click';
@@ -452,7 +474,7 @@ export function buildDeterministicPlan(
 
     if (isLast && clauses.length >= 2) {
       kind = 'closing';
-      object3d = 'pulse_core';
+      object3d = 'none';
       sfx = 'chime';
       particles = 'sparks';
     } else if (numVal !== undefined && /minute|min|घंट|मिनट|sec|hour/.test(clause.toLowerCase())) {
@@ -482,12 +504,9 @@ export function buildDeterministicPlan(
       sfx = 'pop';
     }
 
-    // Guarantee consecutive scenes never repeat identical 3D hero, camera move, or transition
+    // Vary camera and transition without changing the subject.
     const prev = scenes[i - 1];
     if (prev) {
-      if (object3d !== 'none' && object3d === prev.object3d) {
-        object3d = objectsCycle[(objectsCycle.indexOf(object3d) + 1) % objectsCycle.length];
-      }
       if (cameraMove === prev.cameraMove) {
         cameraMove = cameraCycle[(cameraCycle.indexOf(cameraMove) + 1) % cameraCycle.length];
       }
@@ -496,6 +515,10 @@ export function buildDeterministicPlan(
       }
     }
 
+    if (kind === 'connected_points' && points?.length === 2 && !clause.includes(',')) {
+      kind = 'kinetic';
+      points = undefined;
+    }
     scenes.push({
       startMs,
       endMs: Math.max(startMs + 250, endMs),

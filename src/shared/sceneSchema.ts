@@ -203,7 +203,7 @@ export const ScenePlanSchema = z.object({
   typography: TypographyStyleSchema.default('bold_sans'),
   timingSource: TimingSourceSchema.default('estimated'),
   plannerSource: z.enum(['openai', 'deterministic']).default('deterministic'),
-  scenes: z.array(SceneItemSchema).min(1).max(10),
+  scenes: z.array(SceneItemSchema).min(1).max(20),
   captions: z.array(CaptionCueSchema).max(40),
   words: z.array(WordTimestampSchema).max(200).optional(),
 });

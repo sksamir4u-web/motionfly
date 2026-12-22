@@ -1,3 +1,4 @@
+import { motionCues } from '../shared/motionCues.ts';
 import type { ScenePlan, SfxKind } from '../shared/sceneSchema.ts';
 
 export interface DecodedAudioInfo {
@@ -164,6 +165,7 @@ export async function encodeAudioBufferToCompactWavBlob(
 }
 
 interface AudioGraphHandle {
+  startedAt: number;
   stop: () => void;
   setMuted: (muted: boolean) => void;
 }
@@ -432,14 +434,15 @@ export function startProceduralAudioMix(params: {
   const sfxBus = ctx.createGain();
   sfxBus.gain.value = hasVoice ? 0.55 : 0.78;
   sfxBus.connect(master);
-  for (const scene of plan.scenes) {
-    const tSec = scene.startMs / 1000;
+  for (const cue of motionCues(plan)) {
+    const tSec = cue.ms / 1000;
     if (tSec >= startOffsetSec && tSec < totalSec - 0.12) {
-      scheduleSfx(ctx, sfxBus, scene.sfx, now + (tSec - startOffsetSec));
+      scheduleSfx(ctx, sfxBus, cue.sound, now + (tSec - startOffsetSec));
     }
   }
 
   return {
+    startedAt: now,
     stop() {
       for (const s of activeSources) {
         try {

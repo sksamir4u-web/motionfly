@@ -1,3 +1,4 @@
+import { sceneIndex } from '../shared/motionCues.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pause, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import type { ScenePlan } from '../shared/sceneSchema.ts';
@@ -35,7 +36,7 @@ export function VideoPreview({
   const productImgRef = useRef<HTMLImageElement | null>(null);
   const rafRef = useRef<number>(0);
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const audioHandleRef = useRef<{ stop: () => void; setMuted: (m: boolean) => void } | null>(null);
+  const audioHandleRef = useRef<{ startedAt: number; stop: () => void; setMuted: (m: boolean) => void } | null>(null);
   const playStartWallRef = useRef<number>(0);
   const playStartOffsetRef = useRef<number>(0);
 
@@ -55,7 +56,7 @@ export function VideoPreview({
     if (!ctx) return;
 
     const palette = plan.palette || DEFAULT_PALETTES[plan.style];
-    const activeIdx = Math.max(0, plan.scenes.findIndex((s) => timeMs >= s.startMs && timeMs <= s.endMs));
+    const activeIdx = sceneIndex(plan, timeMs);
     const scene = plan.scenes[activeIdx] || plan.scenes[plan.scenes.length - 1];
     const localT = Math.max(0, Math.min(1, (timeMs - scene.startMs) / Math.max(100, scene.endMs - scene.startMs)));
 
@@ -124,7 +125,11 @@ export function VideoPreview({
     }
 
     const loop = () => {
-      const elapsed = performance.now() - playStartWallRef.current;
+      const clock = audioCtxRef.current;
+      const handle = audioHandleRef.current;
+      const elapsed = handle && clock?.state === 'running'
+        ? Math.max(0, (clock.currentTime - handle.startedAt) * 1000)
+        : performance.now() - playStartWallRef.current;
       const nextMs = Math.min(plan.durationMs, playStartOffsetRef.current + elapsed);
       setCurrentMs(nextMs);
       paint(nextMs);
