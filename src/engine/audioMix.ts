@@ -41,6 +41,37 @@ export function base64WavToBlob(base64: string): Blob {
 }
 
 /**
+ * Smoothly time-scales an AudioBuffer via playbackRate when a narration slightly exceeds maxDurationMs
+ * (e.g. 40.1s–45s edge cases) so the final Reel strictly stays <= 40s and matches the vocal length.
+ */
+export async function fitAudioBufferToMaxDuration(
+  source: AudioBuffer,
+  maxDurationMs: number,
+  targetMs = maxDurationMs - 300
+): Promise<{ buffer: AudioBuffer; durationMs: number; appliedFactor: number }> {
+  const origMs = Math.round(source.duration * 1000);
+  if (origMs <= maxDurationMs) {
+    return { buffer: source, durationMs: origMs, appliedFactor: 1.0 };
+  }
+  const safeTargetMs = Math.max(1000, Math.min(maxDurationMs, targetMs));
+  const rate = Math.min(1.45, Math.max(1.01, origMs / safeTargetMs));
+  const targetSec = source.duration / rate;
+  const frameCount = Math.max(1, Math.ceil(targetSec * source.sampleRate));
+  const offline = new OfflineAudioContext(source.numberOfChannels, frameCount, source.sampleRate);
+  const src = offline.createBufferSource();
+  src.buffer = source;
+  src.playbackRate.value = rate;
+  src.connect(offline.destination);
+  src.start(0);
+  const rendered = await offline.startRendering();
+  return {
+    buffer: rendered,
+    durationMs: Math.round(rendered.duration * 1000),
+    appliedFactor: Number(rate.toFixed(2)),
+  };
+}
+
+/**
  * Downsamples an already-decoded AudioBuffer into a compact 16 kHz mono 16-bit PCM WAV
  * (~960 KB for 30s) strictly for speech recognition upload under Vercel's 4.5 MB payload limit.
  * The original AudioBuffer remains untouched locally for final video export.

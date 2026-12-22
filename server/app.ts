@@ -14,6 +14,7 @@ import {
 } from '../src/shared/deterministicPlanner.ts';
 import { validateAudioUpload } from './audioValidator.ts';
 import {
+  computeAutoTtsSpeed,
   generateScenePlanWithOpenAI,
   synthesizeSpeechWithOpenAI,
   transcribeAudioWithOpenAI,
@@ -417,12 +418,14 @@ export function createApiApp(): express.Express {
     });
   });
 
-  // OpenAI TTS narration (Hindi, Hinglish, English auto-detected)
+  // OpenAI TTS narration (Hindi, Hinglish, English auto-detected; auto-speeds 30s–45s+ scripts to fit <= 40s)
   app.post('/api/tts', async (req, res) => {
     const parsed = z
       .object({
         script: z.string().trim().min(1).max(APP_CONFIG.maxScriptChars),
         voice: VoiceIdSchema.default('coral'),
+        estimatedDurationMs: z.number().finite().positive().max(120_000).optional(),
+        speed: z.number().finite().min(0.85).max(1.5).optional(),
       })
       .safeParse(req.body);
 
@@ -432,7 +435,16 @@ export function createApiApp(): express.Express {
     }
 
     const language = detectLanguage(parsed.data.script);
-    const tts = await synthesizeSpeechWithOpenAI(parsed.data.script, parsed.data.voice, language);
+    const serverEstimateMs = estimateSpeakingDurationMs(parsed.data.script);
+    const effectiveEstimateMs = Math.max(serverEstimateMs, parsed.data.estimatedDurationMs || 0);
+    const initialSpeed = parsed.data.speed ?? computeAutoTtsSpeed(effectiveEstimateMs, 38_500);
+
+    let tts = await synthesizeSpeechWithOpenAI(
+      parsed.data.script,
+      parsed.data.voice,
+      language,
+      initialSpeed
+    );
 
     if (!tts.ok) {
       const status = tts.httpStatus || (tts.disconnected ? 503 : 502);
@@ -447,12 +459,33 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    if (tts.durationMs && tts.durationMs > APP_CONFIG.maxDurationMs + 500) {
+    // If narration still ran slightly past 40s (e.g. 41s–55s), automatically re-synthesize once faster so it fits cleanly inside 40s
+    if (tts.durationMs && tts.durationMs > APP_CONFIG.maxDurationMs + 200 && tts.durationMs <= 58_000) {
+      const usedSpeed = tts.appliedSpeed || initialSpeed || 1.0;
+      const retrySpeed = Math.min(
+        1.5,
+        Math.max(Number((usedSpeed + 0.08).toFixed(2)), Number(((usedSpeed * tts.durationMs) / 38_000).toFixed(2)))
+      );
+      if (retrySpeed > usedSpeed + 0.02) {
+        const retried = await synthesizeSpeechWithOpenAI(
+          parsed.data.script,
+          parsed.data.voice,
+          language,
+          retrySpeed
+        );
+        if (retried.ok) {
+          tts = retried;
+        }
+      }
+    }
+
+    // Only reject if genuinely too long even after auto-speed retry (client smoothly fits 40.0–44.0s edge cases)
+    if (tts.durationMs && tts.durationMs > APP_CONFIG.maxDurationMs + 4_500) {
       res.status(422).json({
         ok: false,
         code: 'NARRATION_TOO_LONG',
         durationMs: tts.durationMs,
-        message: `Generated narration is ${(tts.durationMs / 1000).toFixed(1)} seconds (max 40 seconds).`,
+        message: `Generated narration is ${(tts.durationMs / 1000).toFixed(1)} seconds even after auto-pacing (max 40 seconds).`,
         suggestedDraft: buildShorterDraft(parsed.data.script),
       });
       return;

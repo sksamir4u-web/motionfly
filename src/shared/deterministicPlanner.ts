@@ -368,28 +368,50 @@ export function buildDeterministicPlan(
   if (!clauses.length) clauses = [cleaned || 'MotionFly AI'];
 
   const totalWeight = clauses.reduce((acc, c) => acc + Math.max(6, c.length), 0);
-  const objectsCycle: SceneItem['object3d'][] = ['crystal_prism', 'orbit_rings', 'pulse_core', 'globe_nodes', 'bars_3d'];
-  const transitionsCycle: SceneItem['transition'][] = ['fade', 'slide', 'zoom', 'wipe'];
+  const seed = Math.floor(Math.random() * 1000);
+  const objectsCycle: SceneItem['object3d'][] = ['crystal_prism', 'orbit_rings', 'pulse_core', 'globe_nodes', 'bars_3d', 'coin_stack'];
+  const transitionsCycle: SceneItem['transition'][] = ['fade', 'slide', 'zoom', 'wipe', 'cut'];
   const cameraCycle: SceneItem['cameraMove'][] = ['push_in', 'orbit', 'drift', 'punch'];
   const scenes: SceneItem[] = [];
   let cursor = 0;
+
+  const snapToWordBoundary = (targetMs: number, minMs: number, maxMs: number): number => {
+    if (!wordTimestamps || wordTimestamps.length < 2) return targetMs;
+    let best = targetMs;
+    let bestDist = 650;
+    for (let wIdx = 0; wIdx < wordTimestamps.length - 1; wIdx++) {
+      const boundary = wordTimestamps[wIdx].endMs;
+      if (boundary < minMs || boundary > maxMs) continue;
+      const dist = Math.abs(boundary - targetMs);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = boundary;
+      }
+    }
+    return best;
+  };
 
   for (let i = 0; i < clauses.length; i++) {
     const clause = clauses[i];
     const isLast = i === clauses.length - 1;
     const weight = Math.max(6, clause.length);
     const startMs = cursor;
-    const endMs = isLast
+    const minEnd = startMs + 900;
+    const maxEnd = durationMs - (clauses.length - 1 - i) * 600;
+    const rawEnd = isLast
       ? durationMs
-      : Math.min(durationMs - (clauses.length - 1 - i) * 600, startMs + Math.max(900, Math.round((weight / totalWeight) * durationMs)));
+      : Math.min(maxEnd, startMs + Math.max(900, Math.round((weight / totalWeight) * durationMs)));
+    const endMs = isLast ? durationMs : snapToWordBoundary(rawEnd, minEnd, maxEnd);
 
     const numMatch = clause.match(/(\d+(?:\.\d+)?)/);
     const numVal = numMatch ? Number(numMatch[1]) : undefined;
     const visual = pickVisualForText(clause);
 
-    let kind: SceneItem['kind'] = i === 0 ? 'orbit_3d' : 'kinetic';
-    let object3d: SceneItem['object3d'] = objectsCycle[i % objectsCycle.length];
-    let sfx: SceneItem['sfx'] = i === 0 ? 'rise' : 'click';
+    let kind: SceneItem['kind'] = i === 0 ? 'orbit_3d' : i % 3 === 1 ? 'kinetic' : 'icon_reveal';
+    let object3d: SceneItem['object3d'] = objectsCycle[(seed + i) % objectsCycle.length];
+    let cameraMove: SceneItem['cameraMove'] = cameraCycle[(seed + i) % cameraCycle.length];
+    let transition: SceneItem['transition'] = i === 0 ? 'fade' : transitionsCycle[(seed + i) % transitionsCycle.length];
+    let sfx: SceneItem['sfx'] = i === 0 ? 'rise' : i % 2 === 0 ? 'whoosh' : 'click';
     let particles: SceneItem['particles'] = i === 0 ? 'sparks' : 'dust';
     let points: string[] | undefined;
 
@@ -425,6 +447,20 @@ export function buildDeterministicPlan(
       sfx = 'pop';
     }
 
+    // Guarantee consecutive scenes never repeat identical 3D hero, camera move, or transition
+    const prev = scenes[i - 1];
+    if (prev) {
+      if (object3d !== 'none' && object3d === prev.object3d) {
+        object3d = objectsCycle[(objectsCycle.indexOf(object3d) + 1) % objectsCycle.length];
+      }
+      if (cameraMove === prev.cameraMove) {
+        cameraMove = cameraCycle[(cameraCycle.indexOf(cameraMove) + 1) % cameraCycle.length];
+      }
+      if (transition === prev.transition) {
+        transition = transitionsCycle[(transitionsCycle.indexOf(transition) + 1) % transitionsCycle.length];
+      }
+    }
+
     scenes.push({
       startMs,
       endMs: Math.max(startMs + 250, endMs),
@@ -434,11 +470,11 @@ export function buildDeterministicPlan(
       visual,
       object3d,
       particles,
-      cameraMove: cameraCycle[i % cameraCycle.length],
+      cameraMove,
       value: numVal,
       unit: /minute|min|मिनट/.test(clause.toLowerCase()) ? 'min' : /%/.test(clause) ? '%' : /₹|rupee|rs/i.test(clause) ? '₹' : undefined,
       points,
-      transition: i === 0 ? 'fade' : transitionsCycle[i % transitionsCycle.length],
+      transition,
       sfx,
     });
     cursor = Math.max(startMs + 250, endMs);

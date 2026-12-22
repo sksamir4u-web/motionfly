@@ -37,6 +37,7 @@ import {
   base64WavToBlob,
   decodeAndMeasureAudio,
   encodeAudioBufferToCompactWavBlob,
+  fitAudioBufferToMaxDuration,
 } from '../engine/audioMix.ts';
 import { detectExportCodec, exportVideoInBrowser } from '../engine/browserExporter.ts';
 import {
@@ -181,9 +182,11 @@ export function StudioComposer({
   const postDownloadUpgradeTimerRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
+  const SOFT_MAX_SCRIPT_EST_MS = 52_000;
   const codecInfo = useMemo(() => detectExportCodec(), []);
   const estScriptMs = useMemo(() => estimateSpeakingDurationMs(script), [script]);
-  const scriptTooLong = estScriptMs > APP_CONFIG.maxDurationMs;
+  const scriptTooLong = estScriptMs > SOFT_MAX_SCRIPT_EST_MS;
+  const scriptAutoPaced = !scriptTooLong && estScriptMs > 39_500;
 
   // Keep viewport strictly locked on the processing screen on both mobile and desktop
   useEffect(() => {
@@ -804,7 +807,7 @@ export function StudioComposer({
       }
       if (scriptTooLong) {
         setGenError({
-          message: `This script is about ${(estScriptMs / 1000).toFixed(1)} seconds long (max 40 seconds).`,
+          message: `This script is about ${(estScriptMs / 1000).toFixed(1)} seconds long (~52s max auto-fit). Please trim it slightly.`,
           suggestedDraft: buildShorterDraft(script),
         });
         return;
@@ -909,14 +912,18 @@ export function StudioComposer({
       }
 
       let voiceBuf: AudioBuffer | null = activeTab === 'audio' ? audioBuffer : null;
-      let durationMs = activeTab === 'audio' ? audioDurationMs : estScriptMs;
+      let durationMs = activeTab === 'audio' ? audioDurationMs : Math.min(APP_CONFIG.maxDurationMs, estScriptMs);
       const activeText = activeTab === 'audio' ? audioTranscript : script.trim();
 
       if (activeTab === 'script') {
         const ttsRes = await fetch('/api/tts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ script: activeText, voice: voiceId }),
+          body: JSON.stringify({
+            script: activeText,
+            voice: voiceId,
+            estimatedDurationMs: estScriptMs,
+          }),
         });
         const ttsParsed = await safeParseJson<{
           ok?: boolean;
@@ -926,6 +933,7 @@ export function StudioComposer({
           fix?: string;
           suggestedDraft?: string;
           wavBase64?: string;
+          appliedSpeed?: number;
         }>(ttsRes);
 
         if (!ttsParsed.isJson || !ttsParsed.data) {
@@ -939,7 +947,7 @@ export function StudioComposer({
         if (ttsRes.status === 422) {
           setView('create');
           setGenError({
-            message: ttsData.message || 'Narration exceeded 40 seconds.',
+            message: ttsData.message || 'Narration exceeded 40 seconds even after auto-pacing.',
             suggestedDraft: ttsData.suggestedDraft || buildShorterDraft(script),
           });
           return;
@@ -961,8 +969,19 @@ export function StudioComposer({
           }
         } else if (ttsData.wavBase64) {
           const decoded = await decodeAndMeasureAudio(base64WavToBlob(ttsData.wavBase64));
-          voiceBuf = decoded.buffer;
-          durationMs = decoded.durationMs;
+          // Match video duration strictly to the real vocal track; softly time-fit rare 40.1–44.5s edge cases into <= 40s
+          if (decoded.durationMs > APP_CONFIG.maxDurationMs) {
+            const fitted = await fitAudioBufferToMaxDuration(
+              decoded.buffer,
+              APP_CONFIG.maxDurationMs,
+              APP_CONFIG.maxDurationMs - 400
+            );
+            voiceBuf = fitted.buffer;
+            durationMs = fitted.durationMs;
+          } else {
+            voiceBuf = decoded.buffer;
+            durationMs = decoded.durationMs;
+          }
         }
       }
 
@@ -1515,8 +1534,22 @@ export function StudioComposer({
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className={`tabular-nums ${scriptTooLong ? 'text-[#B91C1C] font-semibold' : 'text-[#4E5369]'}`}>
-                    {script.trim() ? `Est. ${(estScriptMs / 1000).toFixed(1)}s / 40s` : 'Est. 0.0s / 40s'}
+                  <span
+                    className={`tabular-nums ${
+                      scriptTooLong
+                        ? 'text-[#B91C1C] font-semibold'
+                        : scriptAutoPaced
+                        ? 'text-[#0D9488] font-semibold'
+                        : 'text-[#4E5369]'
+                    }`}
+                  >
+                    {!script.trim()
+                      ? 'Est. 0.0s / 40s'
+                      : scriptTooLong
+                      ? `Est. ${(estScriptMs / 1000).toFixed(1)}s / ~52s max (please trim slightly)`
+                      : scriptAutoPaced
+                      ? `Est. ${(estScriptMs / 1000).toFixed(1)}s → Auto-paced to fit 40s`
+                      : `Est. ${(estScriptMs / 1000).toFixed(1)}s / 40s`}
                   </span>
 
                   <div className="flex items-center gap-3">
