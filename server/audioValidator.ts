@@ -32,7 +32,7 @@ export function detectAudioFormat(buf: Buffer): { mimeType: SupportedAudioMime; 
   // M4A / MP4: offset 4..8 is "ftyp"
   if (buf.toString('ascii', 4, 8) === 'ftyp') {
     const brand = buf.toString('ascii', 8, 12);
-    const allowedBrands = ['M4A ', 'M4B ', 'mp41', 'mp42', 'isom', 'iso2', 'avc1', 'dash', 'qt  '];
+    const allowedBrands = ['M4A ', 'M4B ', 'M4V ', 'F4A ', 'mp41', 'mp42', 'isom', 'iso2', 'avc1', 'dash', 'qt  ', '3gp4', '3gp5', '3gp6'];
     if (allowedBrands.includes(brand)) {
       return { mimeType: 'audio/mp4', extension: 'm4a' };
     }

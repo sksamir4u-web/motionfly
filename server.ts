@@ -91,12 +91,14 @@ app.post(
     );
 
     if (!transcription.ok) {
-      res.status(transcription.disconnected ? 503 : 502).json({
+      const status = transcription.httpStatus || (transcription.disconnected ? 503 : 502);
+      res.status(status).json({
         ok: false,
         durationMs: validation.durationMs,
         mimeType: validation.mimeType,
-        code: transcription.disconnected ? 'OPENAI_DISCONNECTED' : 'TRANSCRIPTION_FAILED',
+        code: transcription.errorCode || (transcription.disconnected ? 'OPENAI_DISCONNECTED' : 'TRANSCRIPTION_FAILED'),
         message: transcription.error || 'Could not transcribe audio automatically.',
+        fix: transcription.fix,
       });
       return;
     }
@@ -195,10 +197,14 @@ app.post('/api/tts', async (req, res) => {
   const tts = await synthesizeSpeechWithOpenAI(parsed.data.script, parsed.data.voice, language);
 
   if (!tts.ok) {
-    res.status(tts.disconnected ? 503 : 502).json({
+    const status = tts.httpStatus || (tts.disconnected ? 503 : 502);
+    res.status(status).json({
       ok: false,
       disconnected: tts.disconnected,
+      code: tts.errorCode || (tts.disconnected ? 'OPENAI_DISCONNECTED' : 'TTS_FAILED'),
+      message: tts.error,
       error: tts.error,
+      fix: tts.fix,
     });
     return;
   }
@@ -225,6 +231,16 @@ app.post('/api/jobs/:jobId/complete', (req, res) => {
     return;
   }
   res.json({ ok: true, job: updated });
+});
+
+// Return JSON 404 for unknown API paths instead of falling through to SPA HTML
+app.use('/api', (_req, res) => {
+  res.status(404).json({
+    ok: false,
+    code: 'API_NOT_FOUND',
+    message: 'API endpoint not found on this server.',
+    fix: 'Verify the backend server is running the latest version of MotionFly AI.',
+  });
 });
 
 async function startServer() {

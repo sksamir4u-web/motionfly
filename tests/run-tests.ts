@@ -13,6 +13,7 @@ import { APP_CONFIG, validateScenePlan } from '../src/shared/sceneSchema.ts';
 import { validateAudioUpload } from '../server/audioValidator.ts';
 import { MotionFlyLocalStore, signMediaToken, verifyMediaToken } from '../server/store.ts';
 import {
+  classifyOpenAIError,
   generateScenePlanWithOpenAI,
   isOpenAIConfigured,
   synthesizeSpeechWithOpenAI,
@@ -160,6 +161,73 @@ async function runTests() {
     const tooLong = validateAudioUpload(makeWav(31, 0.2));
     assert.equal(tooLong.ok, false);
     assert.equal(tooLong.code, 'TOO_LONG');
+
+    // Exact 24.4s 24kHz mono 16-bit PCM WAV (~1.12 MB) matching user report
+    const wav24 = makeWav(24.4, 0.22, 24000);
+    assert.ok(wav24.length > 1_100_000 && wav24.length < 1_250_000);
+    const valid24 = validateAudioUpload(wav24, 24400, 0.15);
+    assert.equal(valid24.ok, true);
+    assert.equal(valid24.extension, 'wav');
+    assert.ok(Math.abs((valid24.durationMs || 0) - 24400) < 50);
+
+    // Valid MP3 (ID3v2) and M4A (ftypM4A ) headers
+    const fakeValidMp3 = Buffer.concat([Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x10'), Buffer.alloc(64)]);
+    const mp3Check = validateAudioUpload(fakeValidMp3, 5000, 0.15);
+    assert.equal(mp3Check.ok, true);
+    assert.equal(mp3Check.extension, 'mp3');
+
+    const fakeValidM4a = Buffer.concat([Buffer.from('\x00\x00\x00\x18ftypM4A '), Buffer.alloc(64)]);
+    const m4aCheck = validateAudioUpload(fakeValidM4a, 5000, 0.15);
+    assert.equal(m4aCheck.ok, true);
+    assert.equal(m4aCheck.extension, 'm4a');
+  });
+
+  await test('classifyOpenAIError maps auth, quota, rate-limit, and model errors with secret redaction', async () => {
+    const authErr = await classifyOpenAIError(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'invalid_api_key',
+            type: 'invalid_request_error',
+            message: 'Incorrect API key provided: sk-proj-1234567890abcdef',
+          },
+        }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } }
+      ),
+      'speech transcription'
+    );
+    assert.equal(authErr.code, 'OPENAI_AUTH_ERROR');
+    assert.equal(authErr.httpStatus, 401);
+    assert.ok(!authErr.message.includes('sk-proj-1234567890abcdef'));
+
+    const quotaErr = await classifyOpenAIError(
+      new Response(
+        JSON.stringify({ error: { code: 'insufficient_quota', type: 'insufficient_quota', message: 'Quota exceeded' } }),
+        { status: 429, headers: { 'Content-Type': 'application/json' } }
+      ),
+      'speech transcription'
+    );
+    assert.equal(quotaErr.code, 'OPENAI_QUOTA_EXCEEDED');
+    assert.equal(quotaErr.httpStatus, 429);
+
+    const rateErr = await classifyOpenAIError(
+      new Response(
+        JSON.stringify({ error: { code: 'rate_limit_exceeded', message: 'Too many requests' } }),
+        { status: 429, headers: { 'Content-Type': 'application/json' } }
+      ),
+      'voice narration'
+    );
+    assert.equal(rateErr.code, 'OPENAI_RATE_LIMIT');
+    assert.equal(rateErr.httpStatus, 429);
+
+    const modelErr = await classifyOpenAIError(
+      new Response(
+        JSON.stringify({ error: { code: 'model_not_found', message: 'Model unavailable' } }),
+        { status: 404, headers: { 'Content-Type': 'application/json' } }
+      ),
+      'speech transcription'
+    );
+    assert.equal(modelErr.code, 'OPENAI_MODEL_ERROR');
   });
 
   await test('MotionFlyLocalStore handles idempotent create, status transitions, delete, and signed tokens', () => {

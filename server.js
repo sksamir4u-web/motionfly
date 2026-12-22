@@ -638,7 +638,7 @@ function detectAudioFormat(buf) {
   }
   if (buf.toString("ascii", 4, 8) === "ftyp") {
     const brand = buf.toString("ascii", 8, 12);
-    const allowedBrands = ["M4A ", "M4B ", "mp41", "mp42", "isom", "iso2", "avc1", "dash", "qt  "];
+    const allowedBrands = ["M4A ", "M4B ", "M4V ", "F4A ", "mp41", "mp42", "isom", "iso2", "avc1", "dash", "qt  ", "3gp4", "3gp5", "3gp6"];
     if (allowedBrands.includes(brand)) {
       return { mimeType: "audio/mp4", extension: "m4a" };
     }
@@ -801,9 +801,86 @@ function validateAudioUpload(buf, clientDurationMs, clientRms) {
 // server/adapters/openai.ts
 var OPENAI_BASE_URL = "https://api.openai.com/v1";
 var PLANNER_MODEL = "gpt-4o";
-var TRANSCRIBE_MODEL = "gpt-transcribe";
-var TRANSCRIBE_FALLBACK_MODEL = "whisper-1";
+var TRANSCRIBE_WORD_TIMING_MODEL = "whisper-1";
+var TRANSCRIBE_JSON_FALLBACK_MODEL = "gpt-transcribe";
 var TTS_MODEL = "gpt-4o-mini-tts";
+function redactSecretLikeText(text) {
+  return text.replace(/sk-[a-zA-Z0-9_-]{8,}/g, "[redacted-key]");
+}
+async function classifyOpenAIError(res, context) {
+  let errCode = "";
+  let errType = "";
+  let errMsg = "";
+  try {
+    const text = await res.text();
+    const parsed = JSON.parse(text);
+    errCode = String(parsed.error?.code || "").toLowerCase();
+    errType = String(parsed.error?.type || "").toLowerCase();
+    errMsg = redactSecretLikeText(String(parsed.error?.message || "").trim()).slice(0, 220);
+  } catch {
+  }
+  if (errCode === "insufficient_quota" || errCode === "billing_hard_limit_reached" || errType === "insufficient_quota" || res.status === 402) {
+    return {
+      code: "OPENAI_QUOTA_EXCEEDED",
+      httpStatus: 429,
+      openaiErrorCode: errCode || "insufficient_quota",
+      message: `OpenAI account quota or billing limit reached during ${context}.`,
+      fix: "Add billing credits or raise the usage limit on your OpenAI account, then try again."
+    };
+  }
+  if (res.status === 401 || errCode === "invalid_api_key") {
+    return {
+      code: "OPENAI_AUTH_ERROR",
+      httpStatus: 401,
+      openaiErrorCode: errCode || "invalid_api_key",
+      message: `OpenAI rejected the server's OPENAI_API_KEY (HTTP 401) during ${context}.`,
+      fix: "Verify that OPENAI_API_KEY is active, complete, and has no extra quotes or spaces in server secrets."
+    };
+  }
+  if (res.status === 403) {
+    return {
+      code: "OPENAI_PERMISSION_ERROR",
+      httpStatus: 403,
+      openaiErrorCode: errCode || void 0,
+      message: errMsg ? `OpenAI denied access during ${context}: ${errMsg}` : `OpenAI denied access (HTTP 403) during ${context}.`,
+      fix: "Check that your OpenAI API key and project have permission to use this model."
+    };
+  }
+  if (res.status === 429 || errCode === "rate_limit_exceeded") {
+    return {
+      code: "OPENAI_RATE_LIMIT",
+      httpStatus: 429,
+      openaiErrorCode: errCode || "rate_limit_exceeded",
+      message: `OpenAI rate limit reached during ${context} (HTTP 429).`,
+      fix: "Wait a few seconds and try again."
+    };
+  }
+  if (res.status === 404 || errCode === "model_not_found") {
+    return {
+      code: "OPENAI_MODEL_ERROR",
+      httpStatus: 502,
+      openaiErrorCode: errCode || "model_not_found",
+      message: errMsg ? `OpenAI model unavailable during ${context}: ${errMsg}` : `OpenAI model was not found (HTTP 404) during ${context}.`,
+      fix: "Verify your OpenAI account has access to the requested audio or chat model."
+    };
+  }
+  if (res.status === 400) {
+    return {
+      code: "OPENAI_BAD_REQUEST",
+      httpStatus: 400,
+      openaiErrorCode: errCode || void 0,
+      message: errMsg ? `OpenAI rejected the request during ${context}: ${errMsg}` : `OpenAI rejected the request (HTTP 400) during ${context}.`,
+      fix: "Try re-exporting your audio as standard PCM WAV, MP3, or M4A and retry."
+    };
+  }
+  return {
+    code: "OPENAI_SERVER_ERROR",
+    httpStatus: 502,
+    openaiErrorCode: errCode || void 0,
+    message: errMsg ? `OpenAI service error (HTTP ${res.status}) during ${context}: ${errMsg}` : `OpenAI service error (HTTP ${res.status}) during ${context}.`,
+    fix: "Please try again in a moment."
+  };
+}
 function isOpenAIConfigured() {
   const key = process.env.OPENAI_API_KEY?.trim();
   return Boolean(key && key.length > 10 && !key.includes("MY_OPENAI_API_KEY"));
@@ -998,7 +1075,8 @@ async function generateScenePlanWithOpenAI(transcript, audioDurationMs, stylePre
       })
     });
     if (!res.ok) {
-      return { plan: fallback, usedFallback: true, reason: `openai_http_${res.status}` };
+      const classified = await classifyOpenAIError(res, "scene planning");
+      return { plan: fallback, usedFallback: true, reason: classified.code };
     }
     const json = await res.json();
     const rawContent = json.choices?.[0]?.message?.content?.trim();
@@ -1043,14 +1121,18 @@ async function generateScenePlanWithOpenAI(transcript, audioDurationMs, stylePre
     return { plan: fallback, usedFallback: true, reason: "openai_unreachable" };
   }
 }
-async function callTranscriptionModel(apiKey, buffer, filename, mimeType, model) {
+async function callTranscriptionModel(apiKey, buffer, filename, mimeType, model, withWordTimestamps) {
   const form = new FormData();
   const blob = new Blob([new Uint8Array(buffer)], { type: mimeType });
   form.append("file", blob, filename);
   form.append("model", model);
-  form.append("response_format", "verbose_json");
-  form.append("timestamp_granularities[]", "word");
-  form.append("timestamp_granularities[]", "segment");
+  if (withWordTimestamps) {
+    form.append("response_format", "verbose_json");
+    form.append("timestamp_granularities[]", "word");
+    form.append("timestamp_granularities[]", "segment");
+  } else {
+    form.append("response_format", "json");
+  }
   return fetch(`${OPENAI_BASE_URL}/audio/transcriptions`, {
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}` },
@@ -1063,25 +1145,37 @@ async function transcribeAudioWithOpenAI(buffer, mimeType, extension = "mp3") {
     return {
       ok: false,
       disconnected: true,
-      error: "Automatic transcription requires OPENAI_API_KEY on the server."
+      errorCode: "OPENAI_DISCONNECTED",
+      httpStatus: 503,
+      error: "OPENAI_API_KEY is not configured on the server.",
+      fix: "Add a valid OPENAI_API_KEY in server secrets to enable automatic speech transcription."
     };
   }
   try {
     const filename = `recording.${extension}`;
-    let res = await callTranscriptionModel(apiKey, buffer, filename, mimeType, TRANSCRIBE_MODEL);
-    if (res.status === 404 || res.status === 400) {
-      res = await callTranscriptionModel(apiKey, buffer, filename, mimeType, TRANSCRIBE_FALLBACK_MODEL);
+    let res = await callTranscriptionModel(apiKey, buffer, filename, mimeType, TRANSCRIBE_WORD_TIMING_MODEL, true);
+    if (res.status === 404) {
+      res = await callTranscriptionModel(apiKey, buffer, filename, mimeType, TRANSCRIBE_JSON_FALLBACK_MODEL, false);
     }
     if (!res.ok) {
+      const classified = await classifyOpenAIError(res, "speech transcription");
       return {
         ok: false,
-        error: res.status === 401 ? "The configured OpenAI key was rejected. Check OPENAI_API_KEY on the server." : "Could not transcribe this recording right now. Please try again."
+        errorCode: classified.code,
+        httpStatus: classified.httpStatus,
+        error: classified.message,
+        fix: classified.fix
       };
     }
     const data = await res.json();
     const transcript = data.text?.trim() || "";
     if (!transcript) {
-      return { ok: false, error: "No clear speech was detected in this recording." };
+      return {
+        ok: false,
+        httpStatus: 422,
+        error: "No clear speech was detected in this recording.",
+        fix: "Record closer to the microphone with less background noise and upload again."
+      };
     }
     const words = [];
     if (Array.isArray(data.words) && data.words.length > 0) {
@@ -1107,7 +1201,10 @@ async function transcribeAudioWithOpenAI(buffer, mimeType, extension = "mp3") {
   } catch {
     return {
       ok: false,
-      error: "Could not reach OpenAI transcription service. Please retry."
+      errorCode: "OPENAI_UNREACHABLE",
+      httpStatus: 502,
+      error: "Could not reach OpenAI transcription service from the server.",
+      fix: "Check server network access to api.openai.com and try again."
     };
   }
 }
@@ -1117,7 +1214,10 @@ async function synthesizeSpeechWithOpenAI(script, voice = "coral", languageHint 
     return {
       ok: false,
       disconnected: true,
-      error: "Voice narration requires OPENAI_API_KEY on the server."
+      errorCode: "OPENAI_DISCONNECTED",
+      httpStatus: 503,
+      error: "OPENAI_API_KEY is not configured on the server.",
+      fix: "Add a valid OPENAI_API_KEY in server secrets to generate voice narration."
     };
   }
   try {
@@ -1137,9 +1237,13 @@ async function synthesizeSpeechWithOpenAI(script, voice = "coral", languageHint 
       })
     });
     if (!res.ok) {
+      const classified = await classifyOpenAIError(res, "voice narration");
       return {
         ok: false,
-        error: res.status === 401 ? "The configured OpenAI key was rejected. Check OPENAI_API_KEY on the server." : "Could not generate narration audio right now. Please try again."
+        errorCode: classified.code,
+        httpStatus: classified.httpStatus,
+        error: classified.message,
+        fix: classified.fix
       };
     }
     const arrayBuf = await res.arrayBuffer();
@@ -1160,7 +1264,10 @@ async function synthesizeSpeechWithOpenAI(script, voice = "coral", languageHint 
   } catch {
     return {
       ok: false,
-      error: "Could not reach OpenAI voice synthesis service. Please retry."
+      errorCode: "OPENAI_UNREACHABLE",
+      httpStatus: 502,
+      error: "Could not reach OpenAI voice synthesis service from the server.",
+      fix: "Check server network access to api.openai.com and try again."
     };
   }
 }
@@ -1286,12 +1393,14 @@ app.post(
       validation.extension
     );
     if (!transcription.ok) {
-      res.status(transcription.disconnected ? 503 : 502).json({
+      const status = transcription.httpStatus || (transcription.disconnected ? 503 : 502);
+      res.status(status).json({
         ok: false,
         durationMs: validation.durationMs,
         mimeType: validation.mimeType,
-        code: transcription.disconnected ? "OPENAI_DISCONNECTED" : "TRANSCRIPTION_FAILED",
-        message: transcription.error || "Could not transcribe audio automatically."
+        code: transcription.errorCode || (transcription.disconnected ? "OPENAI_DISCONNECTED" : "TRANSCRIPTION_FAILED"),
+        message: transcription.error || "Could not transcribe audio automatically.",
+        fix: transcription.fix
       });
       return;
     }
@@ -1369,10 +1478,14 @@ app.post("/api/tts", async (req, res) => {
   const language = detectLanguage(parsed.data.script);
   const tts = await synthesizeSpeechWithOpenAI(parsed.data.script, parsed.data.voice, language);
   if (!tts.ok) {
-    res.status(tts.disconnected ? 503 : 502).json({
+    const status = tts.httpStatus || (tts.disconnected ? 503 : 502);
+    res.status(status).json({
       ok: false,
       disconnected: tts.disconnected,
-      error: tts.error
+      code: tts.errorCode || (tts.disconnected ? "OPENAI_DISCONNECTED" : "TTS_FAILED"),
+      message: tts.error,
+      error: tts.error,
+      fix: tts.fix
     });
     return;
   }
@@ -1396,6 +1509,14 @@ app.post("/api/jobs/:jobId/complete", (req, res) => {
     return;
   }
   res.json({ ok: true, job: updated });
+});
+app.use("/api", (_req, res) => {
+  res.status(404).json({
+    ok: false,
+    code: "API_NOT_FOUND",
+    message: "API endpoint not found on this server.",
+    fix: "Verify the backend server is running the latest version of MotionFly AI."
+  });
 });
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {

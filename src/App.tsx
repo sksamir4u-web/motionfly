@@ -41,6 +41,46 @@ const STAGES: Array<{ key: StageKey; label: string }> = [
   { key: 'checking_video', label: 'Checking video' },
 ];
 
+interface ParsedApiResponse<T = Record<string, unknown>> {
+  isJson: boolean;
+  data: T | null;
+}
+
+async function safeParseJson<T = Record<string, unknown>>(res: Response): Promise<ParsedApiResponse<T>> {
+  const raw = await res.text();
+  if (!raw.trim()) return { isJson: false, data: null };
+  try {
+    return { isJson: true, data: JSON.parse(raw) as T };
+  } catch {
+    return { isJson: false, data: null };
+  }
+}
+
+function describeNonJsonError(res: Response, endpoint: string): { message: string; fix: string } {
+  if (res.status === 404 || res.status === 405) {
+    return {
+      message: `Backend endpoint ${endpoint} is unavailable on this deployment (HTTP ${res.status}).`,
+      fix: 'Run the app with its Node/Express backend server (server.ts). Static-only hosts cannot process audio uploads.',
+    };
+  }
+  if (res.status === 413) {
+    return {
+      message: 'Audio file exceeded the server upload size limit (max 20 MB).',
+      fix: 'Trim the clip to 30 seconds or export as a smaller MP3 or M4A file.',
+    };
+  }
+  if (res.status === 502 || res.status === 503 || res.status === 504) {
+    return {
+      message: `The server returned HTTP ${res.status} while contacting ${endpoint}.`,
+      fix: 'The backend may be restarting or unreachable. Wait a moment and try again.',
+    };
+  }
+  return {
+    message: `Unexpected non-JSON response (HTTP ${res.status}) from ${endpoint}.`,
+    fix: 'Check that the backend API server is running and try again.',
+  };
+}
+
 export default function App() {
   const [view, setView] = useState<ViewMode>('create');
   const [activeTab, setActiveTab] = useState<InputTab>('script');
@@ -111,6 +151,14 @@ export default function App() {
     setAudioTranscript('');
     setAudioWords(undefined);
 
+    if (file.size === 0) {
+      setAudioError({
+        message: 'This audio file is empty (0 bytes).',
+        fix: 'Try exporting or recording the audio again as MP3, WAV, or M4A.',
+      });
+      return;
+    }
+
     if (file.size > APP_CONFIG.maxAudioBytes) {
       setAudioError({
         message: 'Audio file is larger than 20 MB.',
@@ -120,10 +168,23 @@ export default function App() {
     }
 
     const extOk = /\.(mp3|wav|m4a)$/i.test(file.name);
-    const mimeOk = ['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/mp4', 'audio/x-m4a'].includes(file.type);
+    const mimeOk = [
+      'audio/mpeg',
+      'audio/mp3',
+      'audio/x-mpeg',
+      'audio/wav',
+      'audio/x-wav',
+      'audio/wave',
+      'audio/vnd.wave',
+      'audio/mp4',
+      'audio/x-m4a',
+      'audio/m4a',
+      'audio/aac',
+      'audio/x-aac',
+    ].includes(file.type.toLowerCase());
     if (!extOk && !mimeOk) {
       setAudioError({
-        message: 'Unsupported file format.',
+        message: `Unsupported file format (${file.type || file.name.split('.').pop() || 'unknown'}).`,
         fix: 'Upload an MP3, WAV, or M4A recording.',
       });
       return;
@@ -136,8 +197,8 @@ export default function App() {
         decoded = await decodeAndMeasureAudio(file);
       } catch {
         setAudioError({
-          message: 'This audio file appears corrupt or unreadable.',
-          fix: 'Try exporting it again as MP3, WAV, or M4A.',
+          message: 'This audio file appears corrupt or uses an unsupported codec.',
+          fix: 'Re-export it as standard 16-bit PCM WAV, MP3, or AAC M4A and try again.',
         });
         return;
       }
@@ -179,28 +240,41 @@ export default function App() {
       fd.append('clientRms', String(decoded.rms));
 
       const res = await fetch('/api/audio/process', { method: 'POST', body: fd });
-      const data = await res.json();
+      const parsed = await safeParseJson<{
+        ok?: boolean;
+        code?: string;
+        message?: string;
+        fix?: string;
+        transcript?: string;
+        words?: WordTimestamp[];
+        timingSource?: 'word' | 'phrase' | 'estimated';
+        durationMs?: number;
+      }>(res);
 
+      if (!parsed.isJson || !parsed.data) {
+        setAudioError(describeNonJsonError(res, '/api/audio/process'));
+        return;
+      }
+
+      const data = parsed.data;
       if (res.ok && data.ok) {
         setAudioTranscript(data.transcript || '');
         setAudioWords(data.words);
         setAudioTimingSource(data.timingSource || 'estimated');
         if (data.durationMs) setAudioDurationMs(data.durationMs);
-      } else if (data.code === 'OPENAI_DISCONNECTED') {
-        setAudioError({
-          message: 'Automatic speech transcription is currently unavailable.',
-          fix: 'Use Type Script to create a video right now, or enable speech transcription on the server.',
-        });
       } else {
         setAudioError({
-          message: data.message || 'Could not process this recording.',
-          fix: data.fix,
+          message: data.message || `Server rejected audio (HTTP ${res.status}).`,
+          fix: data.fix || 'Check the server configuration and try uploading again.',
         });
       }
-    } catch {
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : '';
       setAudioError({
-        message: 'Could not validate this recording right now.',
-        fix: 'Check your connection and try again.',
+        message: 'Could not reach the server endpoint (/api/audio/process).',
+        fix: detail
+          ? `Network error: ${detail}. Verify the backend server is running and online.`
+          : 'Check your internet connection and verify the backend server is running.',
       });
     } finally {
       setAudioValidating(false);
@@ -231,9 +305,10 @@ export default function App() {
         return;
       }
       if (!audioTranscript) {
-        setGenError({
-          message: audioError?.message || 'Speech transcription is required to sync captions and visuals.',
-        });
+        const msg = audioError
+          ? `${audioError.message}${audioError.fix ? ` ${audioError.fix}` : ''}`
+          : 'Speech transcription is required to sync captions and visuals. Wait for transcription to finish or re-upload your recording.';
+        setGenError({ message: msg });
         return;
       }
     } else {
@@ -273,22 +348,51 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ script: activeText, voice: voiceId }),
         });
+        const ttsParsed = await safeParseJson<{
+          ok?: boolean;
+          code?: string;
+          message?: string;
+          error?: string;
+          fix?: string;
+          suggestedDraft?: string;
+          wavBase64?: string;
+        }>(ttsRes);
+
+        if (!ttsParsed.isJson || !ttsParsed.data) {
+          const info = describeNonJsonError(ttsRes, '/api/tts');
+          setView('create');
+          setGenError({ message: `${info.message} ${info.fix}` });
+          return;
+        }
+
+        const ttsData = ttsParsed.data;
         if (ttsRes.status === 422) {
-          const data = await ttsRes.json();
           setView('create');
           setGenError({
-            message: data.message || 'Narration exceeded 30 seconds.',
-            suggestedDraft: data.suggestedDraft || buildShorterDraft(script),
+            message: ttsData.message || 'Narration exceeded 30 seconds.',
+            suggestedDraft: ttsData.suggestedDraft || buildShorterDraft(script),
           });
           return;
         }
-        if (ttsRes.ok) {
-          const ttsData = await ttsRes.json();
-          if (ttsData.wavBase64) {
-            const decoded = await decodeAndMeasureAudio(base64WavToBlob(ttsData.wavBase64));
-            voiceBuf = decoded.buffer;
-            durationMs = decoded.durationMs;
+
+        if (!ttsRes.ok) {
+          const isAuthOrQuota =
+            ttsRes.status === 401 ||
+            ttsRes.status === 403 ||
+            ttsRes.status === 429 ||
+            ttsData.code === 'OPENAI_AUTH_ERROR' ||
+            ttsData.code === 'OPENAI_QUOTA_EXCEEDED';
+          if (isAuthOrQuota) {
+            setView('create');
+            setGenError({
+              message: `${ttsData.message || ttsData.error || 'OpenAI voice narration failed.'}${ttsData.fix ? ` ${ttsData.fix}` : ''}`,
+            });
+            return;
           }
+        } else if (ttsData.wavBase64) {
+          const decoded = await decodeAndMeasureAudio(base64WavToBlob(ttsData.wavBase64));
+          voiceBuf = decoded.buffer;
+          durationMs = decoded.durationMs;
         }
       }
 
@@ -308,21 +412,25 @@ export default function App() {
           words: activeTab === 'audio' ? audioWords : undefined,
         }),
       });
+      const planParsed = await safeParseJson<{
+        plan?: ScenePlan;
+        jobId?: string;
+        message?: string;
+        suggestedDraft?: string;
+      }>(planRes);
 
-      if (planRes.status === 422) {
-        const data = await planRes.json();
+      if (planRes.status === 422 && planParsed.data) {
         setView('create');
         setGenError({
-          message: data.message || 'Script exceeds 30 seconds.',
-          suggestedDraft: data.suggestedDraft,
+          message: planParsed.data.message || 'Script exceeds 30 seconds.',
+          suggestedDraft: planParsed.data.suggestedDraft,
         });
         return;
       }
 
-      if (planRes.ok) {
-        const data = await planRes.json();
-        plan = data.plan;
-        jobId = data.jobId || null;
+      if (planRes.ok && planParsed.isJson && planParsed.data?.plan) {
+        plan = planParsed.data.plan;
+        jobId = planParsed.data.jobId || null;
       } else {
         plan = buildDeterministicPlan(
           activeText,
@@ -459,7 +567,7 @@ export default function App() {
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept=".mp3,.wav,.m4a,audio/mpeg,audio/wav,audio/mp4"
+                    accept=".mp3,.wav,.m4a,audio/mpeg,audio/mp3,audio/wav,audio/x-wav,audio/wave,audio/mp4,audio/x-m4a,audio/m4a,audio/aac"
                     className="sr-only"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
