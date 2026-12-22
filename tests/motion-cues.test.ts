@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildDeterministicPlan } from '../src/shared/deterministicPlanner.ts';
-import { motionCues, cueAt, sceneIndex } from '../src/shared/motionCues.ts';
+import { followSpeech, motifNames, motionCues, cueAt, sceneIndex } from '../src/shared/motionCues.ts';
 import { ScenePlanSchema } from '../src/shared/sceneSchema.ts';
 
 test('events start on the spoken word and respect silence between accents', () => {
@@ -44,4 +44,40 @@ test('script estimates, short clips and the existing clock demo still validate',
       assert.ok(motionCues(p).every(c=>c.ms>=0 && c.ms<ms));
     }
   }
+});
+
+test('unrelated numbers do not trigger the education example', () => {
+  const p=buildDeterministicPlan('This week our store grew from 10 to 70 orders.',6500);
+  assert.ok(!JSON.stringify(p).includes('Aaj se shuru'));
+});
+test('recognizes varied Hindi, English and Hinglish topics on unstaged scripts', () => {
+  for (const [word,name] of Object.entries({घर:'house',खाना:'food',budget:'money',travel:'travel',जिम:'fitness',shopping:'shop',लक्ष्य:'goal',दुनिया:'planet',AI:'tech',idea:'idea'})) {
+    const p=buildDeterministicPlan(word+' aur nayi kahani.',4200);
+    assert.ok(motionCues(p).some(c=>c.motif===name),word);
+  }
+});
+test('model-selected illustration is retained for synonyms and unknown options are rejected',()=>{
+  const p=buildDeterministicPlan('Think about tomorrow',3100);
+  for (const illustration of motifNames) {
+    const plan=ScenePlanSchema.parse({...p,scenes:[{...p.scenes[0],illustration}]});
+    assert.equal(motionCues(plan)[0].motif,illustration);
+  }
+  assert.throws(()=>ScenePlanSchema.parse({...p,scenes:[{...p.scenes[0],illustration:'unknown'}]}));
+});
+test('estimated timing avoids silent sections without moving measured timestamps',()=>{
+  const p=buildDeterministicPlan('Go now. Come back.',4000);
+  const env=new Float32Array(120).fill(1).fill(0,0,12).fill(0,45,66);
+  const q=followSpeech(p,env,30);
+  assert.equal(q.words![0].startMs,400);
+  assert.ok(q.words!.every(w=>w.startMs<1500||w.startMs>=2200));
+  assert.equal(q.scenes.at(-1)!.endMs,4000);
+  const recorded={...p,timingSource:'word' as const};
+  assert.equal(followSpeech(recorded,env,30),recorded);
+  assert.equal(followSpeech(p,new Float32Array(120),30),p);
+});
+
+test('fast actions survive generic nouns and receive their own visual',()=>{
+  const p=buildDeterministicPlan('Video editor test. Full HD download karo.',4000);
+  const motifs=motionCues(p).map(c=>c.motif);
+  assert.ok(motifs.includes('edit') && motifs.includes('download'));
 });

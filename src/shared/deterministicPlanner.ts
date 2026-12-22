@@ -191,7 +191,7 @@ export function buildCaptionsFromTranscript(transcript: string, durationMs: numb
   for (let i = 0; i < chunks.length; i++) {
     const span = Math.round((Math.max(2, chunks[i].length) / totalWeight) * durationMs);
     const startMs = cursor;
-    const endMs = i === chunks.length - 1 ? durationMs : Math.min(durationMs, startMs + Math.max(450, span));
+    const endMs = i === chunks.length - 1 ? durationMs : Math.min(durationMs, startMs + Math.max(1, span));
     if (endMs > startMs) {
       cues.push({ startMs, endMs, text: chunks[i] });
       cursor = endMs;
@@ -212,7 +212,9 @@ function estimateWordsFromCaptions(captions: CaptionCue[]): WordTimestamp[] {
     const span = cue.endMs - cue.startMs;
     let cursor = cue.startMs;
     tokens.forEach((t, idx) => {
-      const wSpan = idx === tokens.length - 1 ? cue.endMs - cursor : Math.max(80, Math.round((Math.max(1, t.length) / totalChars) * span));
+      const remaining = tokens.length - idx - 1;
+      const wSpan = remaining === 0 ? cue.endMs - cursor :
+        Math.min(cue.endMs - cursor - remaining, Math.max(1, Math.round((Math.max(1,t.length) / totalChars)*span)));
       words.push({ word: t, startMs: cursor, endMs: Math.min(cue.endMs, cursor + wSpan) });
       cursor += wSpan;
     });
@@ -278,12 +280,8 @@ export function buildDeterministicPlan(
       ),
     }));
 
-  const lower = cleaned.toLowerCase();
-  const has10 = /\b10\b/.test(cleaned);
-  const has70 = /\b70\b/.test(cleaned);
-  const hasWeek = /haft|week|हफ्त/.test(lower);
-
-  if (has10 && has70 && hasWeek) {
+  // Reserve the crafted demo for the two exact starter scripts.
+  if (!wordTimestamps?.length && (cleaned === EXAMPLE_SCRIPT || cleaned === HINDI_EXAMPLE_SCRIPT)) {
     const isDeva = DEVANAGARI_RE.test(cleaned);
     const s1 = Math.round(durationMs * 0.27);
     const s2 = Math.round(durationMs * 0.56);
@@ -472,7 +470,7 @@ export function buildDeterministicPlan(
     let particles: SceneItem['particles'] = i === 0 ? 'sparks' : 'dust';
     let points: string[] | undefined;
 
-    if (isLast && clauses.length >= 2) {
+    if (isLast && clauses.length >= 2 && (sourceHints?.hasBrandLogo || sourceHints?.brandName || /(?:subscribe|follow|visit|download|join|start|शुरू|जुड़ें|डाउनलोड|करें|karo|judo)/i.test(clause))) {
       kind = 'closing';
       object3d = 'none';
       sfx = 'chime';

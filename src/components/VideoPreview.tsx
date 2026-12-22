@@ -1,4 +1,4 @@
-import { sceneIndex } from '../shared/motionCues.ts';
+import { followSpeech, sceneIndex } from '../shared/motionCues.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pause, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import type { ScenePlan } from '../shared/sceneSchema.ts';
@@ -23,7 +23,7 @@ function formatTime(ms: number): string {
 }
 
 export function VideoPreview({
-  plan,
+  plan: originalPlan,
   voiceBuffer,
   musicEnabled,
   logoUrl,
@@ -46,6 +46,7 @@ export function VideoPreview({
 
   const voiceEnvelope = useMemo(() => computeVoiceEnvelope(voiceBuffer, 30), [voiceBuffer]);
 
+  const plan = useMemo(() => followSpeech(originalPlan, voiceEnvelope, 30), [originalPlan, voiceEnvelope]);
   const width = 540;
   const height = 960;
 

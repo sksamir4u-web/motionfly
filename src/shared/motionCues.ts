@@ -1,11 +1,21 @@
 import type { ScenePlan, SfxKind } from './sceneSchema.ts';
 
 const motifs = {
+  travel: /^(travel|trip|safar|mountains?|hills?|pahad|यात्रा|सफर|सफ़र|पहाड़|पहाड़ों|घूमने|ट्रिप)$/iu,
+  money: /^(fees?|cost|price|कीमत|फीस|फ़ीस|savings?|money|budget|rupees?|paise|paisa|bachat|रुपये|रुपए|पैसे|पैसा|बचत|बजट|निवेश)$/iu,
+  shop: /^(shopping|store|shop|order|products?|sale|dukaan|दुकान|खरीदारी|ऑर्डर|सेल|शॉपिंग|प्रोडक्ट)$/iu,
+  fitness: /^(fitness|gym|exercise|workouts?|strength|व्यायाम|कसरत|जिम|फिटनेस|वर्कआउट)$/iu,
+  food: /^(cooking|food|recipes?|khana|भोजन|रेसिपी|खाना|रसोई|डिनर|नाश्ता)$/iu,
+  planet: /^(earth|world|globe|duniya|पृथ्वी|दुनिया|धरती|विश्व)$/iu,
+  tech: /^(ai|automation|robot|technology|tech|computer|कंप्यूटर|रोबोट|एआई|तकनीक|टेक्नोलॉजी)$/iu,
+  idea: /^(ideas?|creativity|tips?|सोच|आइडिया|विचार|टिप्स)$/iu,
+  goal: /^(goals?|targets?|success|lakshya|लक्ष्य|सफलता|कामयाबी|मंजिल)$/iu,
+  house: /^(home|house|houses|ghar|घर|मकान|अपार्टमेंट)$/iu,
   speed: /^(10x|fast|turant|तुरंत|तेज|तेज़)$/iu,
   resolution: /^(hd|1080p|4k|एचडी)$/iu,
   camera: /^(camera|कैमरा|कैमरे|फोटो|photo|photography)$/iu,
-  edit: /^(editing|edit|editor|timeline|cuts?|एडिटिंग|एडिटर|कट्स|एडिट|टाइमलाइन)$/iu,
-  voice: /^(voice|voiceover|record|recording|mic|audio|bolo|आवाज़|आवाज|बोलो|रिकॉर्ड|रिकॉर्डिंग|ऑडियो|वॉइस|वॉइसओवर)$/iu,
+  edit: /^(captions?|कैप्शन|editing|edit|editor|timeline|cuts?|एडिटिंग|एडिटर|कट्स|एडिट|टाइमलाइन)$/iu,
+  voice: /^(sound|साउंड|voice|voiceover|record|recording|mic|audio|bolo|आवाज़|आवाज|बोलो|रिकॉर्ड|रिकॉर्डिंग|ऑडियो|वॉइस|वॉइसओवर)$/iu,
   script: /^(script|likho|write|text|लिखो|टेक्स्ट|स्क्रिप्ट)$/iu,
   upload: /^(upload|अपलोड)$/iu,
   download: /^(download|डाउनलोड)$/iu,
@@ -17,13 +27,14 @@ const motifs = {
   book: /^(book|study|learn|किताब|पढ़ाई|सीखो)$/iu,
   heart: /^(heart|love|दिल|प्यार)$/iu,
 };
+export const motifNames = Object.keys(motifs) as [keyof typeof motifs, ...(keyof typeof motifs)[]];
 export type Motif = keyof typeof motifs;
 export interface Cue { ms: number; motif?: Motif; variation?: number; word: string; sound: SfxKind }
 const cache = new WeakMap<ScenePlan, Cue[]>();
 
 function match(word: string) {
   const key = word.normalize().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
-  return (Object.keys(motifs) as Motif[]).find(name => motifs[name].test(key));
+  return motifNames.find(name => motifs[name].test(key));
 }
 
 // A plan is immutable during playback. Derive the same score for export, seek and preview.
@@ -39,13 +50,26 @@ export function motionCues(plan: ScenePlan): Cue[] {
       startMs: c.startMs, word: c.text.split(/\s+/).find(match) || c.text
     }));
     const first = events[0]?.startMs ?? scene.startMs;
-    const entry: Cue = { ms: first, word: '', sound: scene.sfx };
+    const entry: Cue = { ms: first, motif: scene.illustration, word: '', sound: scene.sfx };
+    if (entry.motif && events.some(e => match(e.word) === entry.motif && scene.endMs - e.startMs >= 330)) {
+      entry.motif = undefined;
+    }
     cues.push(entry);
     for (const [i, event] of events.entries()) {
       const motif = match(event.word);
-      if (!motif) continue;
+      // “Learn cooking” and “learn editing” should stay on the demonstrated subject.
+      if (motif === 'book' && /^(learn|सीखो)/iu.test(event.word) && events.some(e => match(e.word) && match(e.word) !== 'book')) continue;
+      if (!motif || (scene.illustration && motif !== scene.illustration)) continue;
       const prev = cues[cues.length - 1];
-      if (prev.motif === motif || (prev.motif && event.startMs - prev.ms < 480)) continue;
+      // Prefer concrete actions in quick pairs like "video editor" and "HD download".
+      if (prev.motif === motif) continue;
+      if (prev.motif && event.startMs - prev.ms < 480) {
+        if (!['edit','download','upload','offer'].includes(motif) || scene.endMs - event.startMs < 420) continue;
+        if (event.startMs - prev.ms < 300) {
+          prev.motif = undefined;
+          prev.word = '';
+        }
+      }
       const previous = events[i-1]?.word;
       const word = previous && /^(bina|no|without|बिना)$/i.test(previous)
         ? previous + ' ' + event.word : event.word;
@@ -54,6 +78,15 @@ export function motionCues(plan: ScenePlan): Cue[] {
         cues.push({ ms: event.startMs, motif, word,
           sound: scene.sfx === 'none' ? 'none' : motif === 'offer' ? 'chime' : 'click' });
       }
+    }
+  }
+  // Give the first illustrated beat the accent instead of playing it over an idle intro.
+  for (let i=0;i<cues.length-1;i++) {
+    const entry=cues[i], next=cues[i+1];
+    if (!entry.motif && next.motif && entry.sound !== 'none' && next.ms-entry.ms < 900 &&
+        plan.scenes.some(s=>s.startMs<=entry.ms && next.ms<s.endMs)) {
+      next.sound=entry.sound;
+      entry.sound='none';
     }
   }
   let reelIndex = 0;
@@ -77,4 +110,33 @@ export function cueAt(plan: ScenePlan, start: number, ms: number) {
 export function sceneIndex(plan: ScenePlan, ms: number) {
   const index = plan.scenes.findIndex(s => ms < s.endMs);
   return index < 0 ? plan.scenes.length - 1 : index;
+}
+
+// Map estimated boundaries onto voiced portions only. Never replace measured word timestamps.
+export function followSpeech(plan: ScenePlan, envelope: ArrayLike<number>, fps: number): ScenePlan {
+  if (plan.timingSource !== 'estimated' || !envelope.length || fps <= 0) return plan;
+  const frame = 1000 / fps;
+  let peak = 0;
+  for (let i=0;i<envelope.length;i++) peak = Math.max(peak,envelope[i]);
+  if (peak < .001) return plan;
+  const active: number[] = [];
+  for (let i=0;i<envelope.length && i*frame<plan.durationMs;i++) {
+    if (envelope[i] > peak*.08) active.push(i);
+  }
+  if (active.length < envelope.length*.45 || active.length > envelope.length*.97) return plan;
+  const map = (ms: number, end=false) => {
+    const at = Math.min(active.length-.0001, Math.max(0, ms/plan.durationMs*active.length));
+    const i = Math.max(0, end ? Math.ceil(at)-1 : Math.floor(at));
+    return Math.min(plan.durationMs, Math.round((active[i]+at-i)*frame));
+  };
+  const retime = <T extends {startMs:number; endMs:number}>(item:T):T => {
+    const startMs = Math.min(plan.durationMs-1,map(item.startMs));
+    return {...item, startMs, endMs: Math.max(startMs+1,map(item.endMs,true))};
+  };
+  const scenes = plan.scenes.map((s,i) => ({
+    ...s, startMs: i ? map(s.startMs) : 0,
+    endMs: i+1 === plan.scenes.length ? plan.durationMs : map(plan.scenes[i+1].startMs)
+  }));
+  if (scenes.some(s=>s.endMs-s.startMs<300)) return plan;
+  return {...plan, scenes, words:plan.words?.map(retime), captions:plan.captions.map(retime)};
 }

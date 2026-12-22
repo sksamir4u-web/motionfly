@@ -1,3 +1,4 @@
+import { motifNames } from '../../src/shared/motionCues.ts';
 import {
   APP_CONFIG,
   type ScenePlan,
@@ -321,6 +322,7 @@ const SCENE_PLAN_STRICT_SCHEMA = {
               'closing',
             ],
           },
+          illustration: { type: 'string', enum: ['none', ...motifNames] },
           headline: { type: 'string' },
           sublabel: { type: ['string', 'null'] },
           emphasisWord: { type: ['string', 'null'] },
@@ -385,6 +387,7 @@ const SCENE_PLAN_STRICT_SCHEMA = {
           'startMs',
           'endMs',
           'kind',
+          'illustration',
           'headline',
           'sublabel',
           'emphasisWord',
@@ -634,7 +637,7 @@ export async function generateScenePlanWithOpenAI(
               'STRICT ZERO TEXT OVERFLOW GUARANTEE (MANDATORY): EVERY text element MUST stay comfortably inside mobile safe margins — NEVER overflow or clip! Keep every headline ULTRA PUNCHY: max 4–5 words (<= 34 characters). Keep sublabel <= 40 characters. Keep emphasisWord to 1 single high-impact word copied verbatim from that scene’s headline (for kinetic color/spring highlight). Keep connected_points/timeline points <= 24 characters each, and chart bar labels <= 8 characters. ' +
               'CODEX / AGENCY-GRADE MOTION DIRECTION: Never make flat slides or repetitive templates! Invent a bold, high-contrast WCAG AA palette tailored to the brand/product (deep obsidian/midnight or crisp editorial porcelain with electric indigo, cyan, emerald, amber, or brand hex accents). Mix diverse scene kinds purposefully (kinetic, counter, clock, timeline, comparison, icon_reveal, connected_points, chart_bar, orbit_3d, closing). NEVER repeat the same kind, object3d, cameraMove, or transition in two consecutive scenes. Pick expressive 3D hero objects, particles (sparks, dust, burst), camera moves (push_in, orbit, drift, punch), sharp transitions (fade, slide, zoom, wipe, cut), and crisp SFX hits (whoosh, pop, click, bass_impact, rise, chime, tick). ' +
               'STRICT VOCAL-TO-MOTION SYNCHRONIZATION: Every scene cut (startMs/endMs), transition, kinetic word reveal, product showcase entrance, and SFX hit MUST land precisely on the spoken vocal rhythm — zero drift ahead or behind the voice. When wordTimestamps are provided, snap every scene startMs/endMs directly onto spoken word boundaries. Otherwise calculate exact proportional durations across durationMs matching the syllable weight of each phrase. Ensure scenes tile [0, durationMs] continuously with zero gaps or overlaps. ' +
-              'For literal subjects like cameras, editing timelines, books, charts, voice, recordings, uploads, devices or reels use kinetic or icon_reveal with object3d none. Use a concise headline that adds context to the captions. Keep the scene focused on one idea. HIGH-RETENTION PACING: Hook viewer within the first 1.5–2.2 seconds. Aim for 2.5–4.5s per scene (7–10 varied scenes for 28–40s, 4–6 scenes for 12–27s, 3–4 scenes for short clips). Populate captions covering the full [0, durationMs] with short punchy chunks (3–5 words per caption cue, <= 34 chars).',
+              'Choose illustration by the MEANING of each phrase, including synonyms and Hindi. For a relevant illustration use kinetic or icon_reveal and object3d none. For data, closing, product or unsupported subjects set illustration to none. Use a concise headline that adds context to the captions. Keep the scene focused on one idea. HIGH-RETENTION PACING: Hook viewer within the first 1.5–2.2 seconds. Aim for 2.5–4.5s per scene (7–10 varied scenes for 28–40s, 4–6 scenes for 12–27s, 3–4 scenes for short clips). Populate captions covering the full [0, durationMs] with short punchy chunks (3–5 words per caption cue, <= 34 chars).',
           },
           {
             role: 'user',
@@ -671,6 +674,7 @@ export async function generateScenePlanWithOpenAI(
           const item = s as Record<string, unknown>;
           return {
             ...item,
+          illustration: item.illustration === "none" ? undefined : item.illustration,
             sublabel: item.sublabel ?? undefined,
             emphasisWord: item.emphasisWord ?? undefined,
             showProduct: hasProduct ? Boolean(item.showProduct) : false,
@@ -735,7 +739,7 @@ export async function generateScenePlanWithOpenAI(
       validated.plan.captions = buildCaptionsFromTranscript(transcript, safeDuration);
     }
 
-    // Enforce zero consecutive duplicate 3D hero / camera / transition choices for dynamic editing variety
+    // Keep the intended subject while varying adjacent camera moves and transitions
     ensureSceneDiversity(validated.plan.scenes);
 
     return { plan: validated.plan, usedFallback: false };

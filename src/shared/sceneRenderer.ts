@@ -1582,7 +1582,49 @@ export function renderFrame(
   const cue = cueAt(plan, scene.startMs, timeMs);
   const useIllustration = !showingProductCard &&
     ['kinetic', 'orbit_3d', 'icon_reveal'].includes(scene.kind);
-  if (useIllustration && motionCues(plan).some(c => c.motif && c.ms >= scene.startMs && c.ms < scene.endMs)) {
+  const hasIllustration = useIllustration && motionCues(plan).some(c => c.motif && c.ms >= scene.startMs && c.ms < scene.endMs);
+  if (!hasIllustration && !showingProductCard && scene.kind === 'kinetic' && scene.object3d === 'none') {
+    // Type-led poster for abstract subjects. A single voice-responsive composition
+    // replaces unrelated stock symbols when there is no literal illustration.
+    ctx.save();
+    ctx.translate(w * .5, h * .385);
+    const elapsed = Math.max(0, timeMs - scene.startMs);
+    const arrival = easeOutCubic(clamp01(elapsed / 320));
+    const side = activeIdx % 2 ? -1 : 1;
+    ctx.rotate(side * .045 * (1-arrival));
+    const pulse = voiceEnergy * w * .018;
+    for (let i=0; i<6; i++) {
+      ctx.beginPath();
+      const angle = side * (.18 + Math.sin(elapsed / 1300 + i * .15) * .22);
+      ctx.ellipse(0, 0, w * (.344+i*.034) + pulse, h * (.121+i*.017) + pulse, angle, 0, Math.PI * 2);
+      ctx.strokeStyle = hexToRgba(i%2 ? palette.accent : palette.accentSecondary, .18 + .04*i);
+      ctx.lineWidth = w * .002;
+      ctx.stroke();
+    }
+    const title = fitTextToBox(ctx, scene.headline, w*.74, w*.115, w*.045, 850, font, 3);
+    ctx.textBaseline = 'middle';
+    title.lines.forEach((line, i) => {
+      const p = easeOutCubic(clamp01((elapsed-i*55)/225));
+      const y = (i-(title.lines.length-1)/2)*title.lineH;
+      ctx.fillStyle = palette.ink;
+      ctx.globalAlpha = .3+.7*p;
+      drawSafeSingleLine(ctx,line,(1-p)*side*w*.07,y,w*.74,title.fontSize,title.fontSize,850,font);
+    });
+    ctx.restore();
+    ctx.save();
+    for (let j=-16; j<=16; j++) {
+      const height = w*(.01+(.014+voiceEnergy*.085)*(.52+.48*Math.cos(elapsed/100+j*.71)));
+      ctx.fillStyle = Math.abs(j)<10 ? palette.accent : palette.accentSecondary;
+      roundRectPath(ctx,w*(.495+j*.016),h*.61-height/2,w*.009,height,w*.004);
+      ctx.fill();
+    }
+    if (scene.sublabel) {
+      ctx.fillStyle=palette.muted;
+      ctx.textBaseline='middle';
+      drawSafeSingleLine(ctx,scene.sublabel,w*.5,h*.15,w*.7,w*.042,w*.027,700,font);
+    }
+    ctx.restore();
+  } else if (hasIllustration) {
     const age = timeMs - (cue?.ms ?? scene.startMs);
     ctx.save();
     ctx.translate(w / 2, h * 0.448);

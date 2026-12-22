@@ -1,4 +1,4 @@
-import { sceneIndex } from '../shared/motionCues.ts';
+import { followSpeech, sceneIndex } from '../shared/motionCues.ts';
 import { APP_CONFIG, type ScenePlan } from '../shared/sceneSchema.ts';
 import { DEFAULT_PALETTES } from '../shared/deterministicPlanner.ts';
 import { renderFrame } from '../shared/sceneRenderer.ts';
@@ -78,6 +78,7 @@ export async function exportVideoInBrowser(params: {
   ]);
   const voiceEnvelope = computeVoiceEnvelope(params.voiceBuffer, APP_CONFIG.fps);
 
+  params = { ...params, plan: followSpeech(params.plan, voiceEnvelope, APP_CONFIG.fps) };
   const width = APP_CONFIG.defaultWidth;
   const height = APP_CONFIG.defaultHeight;
 

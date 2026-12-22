@@ -1,3 +1,4 @@
+import { motifNames } from './motionCues.ts';
 import { z } from 'zod';
 
 export const APP_CONFIG = {
@@ -157,6 +158,7 @@ export const SceneItemSchema = z.object({
   emphasisWord: z.string().trim().max(32).optional(),
   showProduct: z.boolean().optional(),
   showLogoHero: z.boolean().optional(),
+  illustration: z.enum(motifNames).optional(),
   visual: VisualIdSchema.default('none'),
   object3d: Object3DIdSchema.default('none'),
   particles: ParticleStyleSchema.default('dust'),

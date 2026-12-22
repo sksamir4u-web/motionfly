@@ -50,6 +50,91 @@ export function illustrate(c: CanvasRenderingContext2D, motif: Motif, elapsed: n
     dot(x,y,2+i%3,accent);
   }
   switch(motif) {
+    case 'travel':
+      c.rotate(-.05*cos(t)); landscape(304,201);
+      break;
+    case 'money':
+      for (let j=-1; j<=1; j++) {
+        const count = j===0 ? 8 : 4+j;
+        for(let i=0;i<count;i++){
+          const y=76-i*17-(1-enter)*(125+i*4);
+          box(j*95-42,y,84,22,10,'#f09823');
+          box(j*95-42,y,84,14,9,yellow);
+          line(j*95-31,y+6,j*95+5,y+6,paper,2);
+        }
+      }
+      dot(0,-57,54,yellow); dot(0,-57,43,'#ec7923');
+      c.fillStyle=paper; c.font='bold 57px Arial, sans-serif'; c.textAlign='center';
+      c.textBaseline='middle'; c.fillText('₹',0,-55);
+      break;
+    case 'shop':
+      c.rotate(.07*sin(4*t));
+      c.beginPath(); c.arc(0,-35,54,PI,2*PI); c.lineWidth=13; c.strokeStyle=paper; c.stroke();
+      box(-104,-46,208,144,14,violet);
+      for (const x of [-54,54]) dot(x,-27,7,ink);
+      c.translate(38*enter,0); c.rotate(.22);
+      box(-14,-46,87,95,10,yellow); dot(28,-32,6,ink);
+      line(10,22,46,-8,ink,6); dot(13,-7,5,ink); dot(44,21,5,ink);
+      break;
+    case 'fitness':
+      c.translate(0,28*cos(t*5)); c.rotate(.15*sin(t*5));
+      box(-151,-9,302,18,8,paper);
+      for(const sign of [-1,1]){
+        box(sign*91-19,-68,38,136,13,violet);
+        box(sign*124-11,-48,22,96,8,accent);
+      }
+      break;
+    case 'food':
+      for(let i=-1;i<2;i++){
+        c.beginPath(); c.moveTo(i*43,-21);
+        const sway=15*sin(4*t+i);
+        c.bezierCurveTo(i*43+sway,-46,i*43-sway,-69,i*43,-87-7*sin(t*3+i));
+        c.strokeStyle=paper; c.lineWidth=6; c.stroke();
+      }
+      box(-54,74,108,17,8,violet);
+      c.beginPath(); c.ellipse(0,0,123,85,0,0,PI); c.fillStyle=pink; c.fill();
+      box(-135,-6,270,18,9,yellow); line(-88,32,-65,54,paper,7);
+      break;
+    case 'planet':
+      dot(0,0,102,violet);
+      c.save(); c.beginPath(); c.arc(0,0,101,0,PI*2); c.clip();
+      for(let i=-3;i<4;i++){
+        const x=sin(t*.63+PI*i/7);
+        c.beginPath(); c.ellipse(0,0,Math.max(1,100*Math.abs(x)),101,0,x>0?-PI/2:PI/2,x>0?PI/2:1.5*PI);
+        c.lineWidth=2; c.strokeStyle='#aaacff'; c.stroke();
+        line(-104,i*29,104,i*29,'#aaacff',2);
+      }
+      c.restore(); c.rotate(-.32); c.beginPath(); c.ellipse(0,0,152,42,0,-.46,PI+.46);
+      c.strokeStyle=paper; c.lineWidth=5; c.stroke(); dot(152*cos(t*3),42*sin(t*3),11,yellow);
+      break;
+    case 'tech':
+      for(let j=-2;j<=2;j++) for (const side of [-1,1]){
+        line(j*29,side*76,j*29,side*108,accent,5);
+        line(side*76,j*29,side*125,j*29,accent,5);
+        dot(side*(81+44*((t+j+3)%1)),j*29,5,yellow);
+      }
+      box(-85,-85,170,170,24,violet); box(-72,-72,144,144,18,ink);
+      for(let i=0;i<9;i++) dot(i%3*42-42,Math.floor(i/3)*42-42,10+4*sin(5*t+i),i===4?yellow:paper);
+      break;
+    case 'idea':
+      for(let j=0;j<9;j++){
+        const a=PI*(.85+j*.16), r=104+sin(t*7+j)*6;
+        line(84*cos(a),84*sin(a)-13,r*cos(a),r*sin(a)-13,yellow,6);
+      }
+      dot(0,-13,68,yellow); box(-31,12,62,61,12,yellow);
+      line(-15,-15,0,36,ink); line(15,-15,0,36,ink);
+      for(let j=0;j<3;j++) box(-30+j*4,62+14*j,60-j*8,10,5,paper);
+      break;
+    case 'goal':
+      for(let j=0;j<5;j++) dot(-20,6,105-22*j,j%2?paper:pink);
+      c.translate(95*(1-enter),-56*(1-enter));
+      line(-20,6,105,-83,ink,9); line(105,-83,132,-83,yellow,10); line(105,-83,110,-107,yellow,10);
+      break;
+    case 'house':
+      box(-95,-18,190,118,8,paper); box(-24,21,48,79,4,violet);
+      line(-124,0,0,-99,pink,20); line(0,-99,124,0,pink,20);
+      for(const x of [-64,64])box(x-17,20,34,38,3,enter>.8?yellow:ink);
+      break;
     case 'speed': {
       dot(0,0,109,ink);
       for(let i=0;i<=32;i++) {
