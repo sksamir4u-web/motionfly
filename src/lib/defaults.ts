@@ -10,6 +10,7 @@ export type NavPage =
   | 'plans'
   | 'samples'
   | 'profile'
+  | 'support'
   | 'admin'
   | 'about'
   | 'contact'
@@ -114,6 +115,175 @@ export const DEFAULT_PAYMENT_SETTINGS: Omit<PaymentSettingsPublic, 'updatedAt'> 
   payuMerchantKey: '',
   payuMode: 'test',
 };
+
+export type SignatureLayout = 'side-by-side' | 'stacked' | 'minimal';
+
+export interface EmailSettingsPublic {
+  fromName: string;
+  fromEmail: string;
+  replyTo: string;
+  inboundEnabled: boolean;
+  outboundEnabled: boolean;
+  signatureEnabled: boolean;
+  signatureLayout: SignatureLayout;
+  signatureColor: string;
+  signatureLogoUrl?: string;
+  signatureBusinessName: string;
+  signatureTagline: string;
+  signaturePhone: string;
+  signatureEmail: string;
+  signatureWebsite: string;
+  signatureAddress: string;
+  updatedAt?: Timestamp | null;
+}
+
+export const DEFAULT_EMAIL_SETTINGS: Omit<EmailSettingsPublic, 'updatedAt'> = {
+  fromName: 'MotionFly AI Support',
+  fromEmail: '',
+  replyTo: 'motionflyai@gmail.com',
+  inboundEnabled: false,
+  outboundEnabled: false,
+  signatureEnabled: true,
+  signatureLayout: 'side-by-side',
+  signatureColor: '#0D9488',
+  signatureLogoUrl: '',
+  signatureBusinessName: 'MotionFly AI',
+  signatureTagline: 'All-in-One AI Video Studio',
+  signaturePhone: '',
+  signatureEmail: 'motionflyai@gmail.com',
+  signatureWebsite: 'https://motionfly-ten.vercel.app',
+  signatureAddress: '',
+};
+
+export interface EmailRecord {
+  id: string;
+  direction: 'inbound' | 'outbound';
+  folder: 'inbox' | 'sent';
+  fromEmail: string;
+  fromName?: string;
+  toEmail: string;
+  subject: string;
+  bodyText: string;
+  resendId?: string;
+  ticketId?: string;
+  read: boolean;
+  status: 'received' | 'sent' | 'failed';
+  errorMessage?: string;
+  createdAt?: Timestamp | null;
+}
+
+export const SUPPORT_CATEGORIES = [
+  'Video Generation',
+  'Audio / Captions',
+  'AI Video Edit',
+  'Credits & Billing',
+  'Account / Login',
+  'Bug Report',
+  'Feature Request',
+  'Other',
+] as const;
+
+export interface SupportTicket {
+  id: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  category: string;
+  subject: string;
+  status: 'open' | 'replied' | 'closed';
+  lastMessagePreview: string;
+  lastSender: 'user' | 'admin';
+  unreadForAdmin: boolean;
+  unreadForUser: boolean;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface TicketMessage {
+  id: string;
+  ticketId: string;
+  senderRole: 'user' | 'admin';
+  senderEmail: string;
+  senderName: string;
+  body: string;
+  emailed: boolean;
+  createdAt?: Timestamp | null;
+}
+
+export interface FaqItem {
+  id: string;
+  category: string;
+  questionEn: string;
+  answerEn: string;
+  questionHinglish: string;
+  answerHinglish: string;
+  sortOrder: number;
+  active: boolean;
+  updatedAt?: Timestamp | null;
+}
+
+export const DEFAULT_FAQS: Array<Omit<FaqItem, 'updatedAt'>> = [
+  {
+    id: 'faq-free-video',
+    category: 'Credits & Plans',
+    questionEn: 'Do I really get 1 free video without a watermark?',
+    answerEn: 'Yes! Every verified Google account receives 1 free lifetime Full HD (1080×1920) video credit up to 40 seconds with zero watermark and free download.',
+    questionHinglish: 'Kya sach mein 1 free video bina watermark ke milta hai?',
+    answerHinglish: 'Haan! Har verified Google account par 1 free lifetime Full HD (1080×1920) video (40 seconds tak) bilkul bina watermark aur free download ke milta hai.',
+    sortOrder: 0,
+    active: true,
+  },
+  {
+    id: 'faq-three-modes',
+    category: 'Features',
+    questionEn: 'What can I create with MotionFly AI?',
+    answerEn: 'MotionFly AI is an all-in-one vertical video studio: Text to Video (with AI voiceover), Audio to Video (upload your voice clip for synced captions & scenes), and AI Video Edit (transform raw 40s clips into 9:16 Reels with hook banner, captions & music).',
+    questionHinglish: 'MotionFly AI se main kya-kya bana sakta hoon?',
+    answerHinglish: 'Ye all-in-one video studio hai: Text to Video (AI voiceover ke saath), Audio to Video (apni voice upload karke auto captions & scenes), aur AI Video Edit (raw 40s clip ko 9:16 Reel me edit karna hook banner, captions aur music ke saath).',
+    sortOrder: 1,
+    active: true,
+  },
+  {
+    id: 'faq-duration-limit',
+    category: 'Video Creation',
+    questionEn: 'Why is there a 40-second video limit?',
+    answerEn: '40 seconds is optimized for Instagram Reels, YouTube Shorts, and fast Full HD rendering directly inside your browser on both mobile and desktop.',
+    questionHinglish: 'Video ki limit 40 seconds kyun hai?',
+    answerHinglish: '40 seconds Instagram Reels, YouTube Shorts aur mobile/desktop browser me fast Full HD rendering ke liye best hai. Agar script lambi ho toh app chhota draft suggest karta hai.',
+    sortOrder: 2,
+    active: true,
+  },
+  {
+    id: 'faq-my-videos',
+    category: 'Account',
+    questionEn: 'Where can I see my created videos and credits left?',
+    answerEn: 'Open My Videos from the sidebar to see your generated video history, and check My Profile or the sidebar bottom bar for your active plan and remaining credits.',
+    questionHinglish: 'Mere banaye hue videos aur bache credits kahan dikhenge?',
+    answerHinglish: 'Sidebar se My Videos khol kar apni video history dekh sakte ho, aur My Profile ya sidebar ke niche apne active plan aur bache credits check kar sakte ho.',
+    sortOrder: 3,
+    active: true,
+  },
+  {
+    id: 'faq-payments',
+    category: 'Credits & Plans',
+    questionEn: 'How do I upgrade my plan for more videos?',
+    answerEn: 'Click Buy Credits or choose Starter (₹199 / 5 videos), Pro (₹499 / 25 videos), or Business (₹999 / 60 videos). All plans include Video Edit, Text to Video, and Voice to Video.',
+    questionHinglish: 'Zyada videos ke liye plan upgrade kaise karein?',
+    answerHinglish: 'Buy Credits click karein ya Starter (₹199 / 5 videos), Pro (₹499 / 25 videos), ya Business (₹999 / 60 videos) select karein. Sabhi plans me Video Edit, Text to Video aur Voice to Video shamil hain.',
+    sortOrder: 4,
+    active: true,
+  },
+  {
+    id: 'faq-support-time',
+    category: 'Support',
+    questionEn: 'How fast does the support team reply to a ticket?',
+    answerEn: 'Raise a ticket above with your issue category. Our team replies inside this ticket chat and also sends a confirmation email to your Google email address.',
+    questionHinglish: 'Support team ticket ka reply kitni der me deti hai?',
+    answerHinglish: 'Upar issue select karke ticket create karein. Humari team yahin live chat me reply karti hai aur aapke Google email par bhi reply mail bhejti hai.',
+    sortOrder: 5,
+    active: true,
+  },
+];
 
 export const HERO_STUDIO_IMAGE = heroStudioImg;
 export const SAMPLE_HINDI_IMAGE = sampleHindiImg;

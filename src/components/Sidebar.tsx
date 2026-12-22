@@ -2,6 +2,7 @@ import {
   CreditCard,
   Film,
   Home,
+  LifeBuoy,
   LogIn,
   LogOut,
   PlaySquare,
@@ -39,6 +40,7 @@ export function Sidebar({
     { id: 'samples', label: 'Sample Reels', icon: PlaySquare },
     { id: 'plans', label: 'Plans & Pricing', icon: CreditCard },
     { id: 'profile', label: 'My Profile', icon: UserCircle },
+    { id: 'support', label: 'Support & FAQs', icon: LifeBuoy },
     ...(isAdmin ? [{ id: 'admin' as NavPage, label: 'Admin Panel', icon: ShieldCheck, adminOnly: true }] : []),
   ];
 

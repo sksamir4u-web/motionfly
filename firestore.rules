@@ -196,6 +196,133 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidEmailSettingsPublic(data) {
+      return data.keys().hasAll([
+          'fromName', 'fromEmail', 'replyTo', 'inboundEnabled', 'outboundEnabled',
+          'signatureEnabled', 'signatureLayout', 'signatureColor', 'signatureBusinessName',
+          'signatureTagline', 'signaturePhone', 'signatureEmail', 'signatureWebsite',
+          'signatureAddress', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'fromName', 'fromEmail', 'replyTo', 'inboundEnabled', 'outboundEnabled',
+          'signatureEnabled', 'signatureLayout', 'signatureColor', 'signatureLogoUrl',
+          'signatureBusinessName', 'signatureTagline', 'signaturePhone', 'signatureEmail',
+          'signatureWebsite', 'signatureAddress', 'updatedAt'
+        ])
+        && data.fromName is string && data.fromName.size() <= 80
+        && data.fromEmail is string && data.fromEmail.size() <= 120
+        && data.replyTo is string && data.replyTo.size() <= 120
+        && data.inboundEnabled is bool
+        && data.outboundEnabled is bool
+        && data.signatureEnabled is bool
+        && data.signatureLayout in ['side-by-side', 'stacked', 'minimal']
+        && data.signatureColor is string && data.signatureColor.size() <= 16
+        && (!('signatureLogoUrl' in data) || (data.signatureLogoUrl is string && data.signatureLogoUrl.size() <= 220000))
+        && data.signatureBusinessName is string && data.signatureBusinessName.size() <= 100
+        && data.signatureTagline is string && data.signatureTagline.size() <= 120
+        && data.signaturePhone is string && data.signaturePhone.size() <= 40
+        && data.signatureEmail is string && data.signatureEmail.size() <= 120
+        && data.signatureWebsite is string && data.signatureWebsite.size() <= 120
+        && data.signatureAddress is string && data.signatureAddress.size() <= 260
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmailSecretsAdmin(data) {
+      return data.keys().hasAll(['resendApiKey', 'resendWebhookSecret', 'updatedAt'])
+        && data.keys().hasOnly(['resendApiKey', 'resendWebhookSecret', 'updatedAt'])
+        && data.resendApiKey is string && data.resendApiKey.size() <= 200
+        && data.resendWebhookSecret is string && data.resendWebhookSecret.size() <= 200
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmailRecord(data) {
+      return data.keys().hasAll([
+          'id', 'direction', 'folder', 'fromEmail', 'toEmail', 'subject',
+          'bodyText', 'read', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'direction', 'folder', 'fromEmail', 'fromName', 'toEmail', 'subject',
+          'bodyText', 'resendId', 'ticketId', 'read', 'status', 'errorMessage', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.direction in ['inbound', 'outbound']
+        && data.folder in ['inbox', 'sent']
+        && data.fromEmail is string && data.fromEmail.size() <= 160
+        && (!('fromName' in data) || (data.fromName is string && data.fromName.size() <= 120))
+        && data.toEmail is string && data.toEmail.size() <= 160
+        && data.subject is string && data.subject.size() <= 220
+        && data.bodyText is string && data.bodyText.size() <= 20000
+        && (!('resendId' in data) || (data.resendId is string && data.resendId.size() <= 120))
+        && (!('ticketId' in data) || (data.ticketId is string && data.ticketId.size() <= 128))
+        && (!('errorMessage' in data) || (data.errorMessage is string && data.errorMessage.size() <= 400))
+        && data.read is bool
+        && data.status in ['received', 'sent', 'failed']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSupportTicket(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userEmail', 'userName', 'category', 'subject',
+          'status', 'lastMessagePreview', 'lastSender', 'unreadForAdmin',
+          'unreadForUser', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userEmail', 'userName', 'category', 'subject',
+          'status', 'lastMessagePreview', 'lastSender', 'unreadForAdmin',
+          'unreadForUser', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userEmail is string && data.userEmail.size() <= 120
+        && data.userName is string && data.userName.size() <= 100
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 160
+        && data.status in ['open', 'replied', 'closed']
+        && data.lastMessagePreview is string && data.lastMessagePreview.size() <= 240
+        && data.lastSender in ['user', 'admin']
+        && data.unreadForAdmin is bool
+        && data.unreadForUser is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTicketMessage(data) {
+      return data.keys().hasAll([
+          'id', 'ticketId', 'senderRole', 'senderEmail', 'senderName', 'body', 'emailed', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ticketId', 'senderRole', 'senderEmail', 'senderName', 'body', 'emailed', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ticketId)
+        && data.senderRole in ['user', 'admin']
+        && data.senderEmail is string && data.senderEmail.size() <= 120
+        && data.senderName is string && data.senderName.size() <= 100
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 4000
+        && data.emailed is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFaq(data) {
+      return data.keys().hasAll([
+          'id', 'category', 'questionEn', 'answerEn',
+          'questionHinglish', 'answerHinglish', 'sortOrder', 'active', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'category', 'questionEn', 'answerEn',
+          'questionHinglish', 'answerHinglish', 'sortOrder', 'active', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 50
+        && data.questionEn is string && data.questionEn.size() >= 2 && data.questionEn.size() <= 240
+        && data.answerEn is string && data.answerEn.size() >= 2 && data.answerEn.size() <= 1600
+        && data.questionHinglish is string && data.questionHinglish.size() >= 2 && data.questionHinglish.size() <= 240
+        && data.answerHinglish is string && data.answerHinglish.size() >= 2 && data.answerHinglish.size() <= 1600
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 500
+        && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
     // ---- Startup Connectivity Probe ----
     match /test/connection {
       allow get: if true;
@@ -344,25 +471,104 @@ service cloud.firestore {
       allow update: if false;
     }
 
-    // ---- Public Payment Gateway Settings (non-secret keys & active toggle) ----
+    // ---- Public Payment Gateway Settings & Admin Email Config ----
     match /settings/{settingId} {
-      allow get: if settingId == 'paymentPublic';
+      allow get: if settingId == 'paymentPublic' || (settingId == 'emailPublic' && isAdmin());
       allow list: if false;
-      allow create, update: if settingId == 'paymentPublic'
-        && isAdmin()
-        && isValidPaymentSettingsPublic(incoming())
-        && incoming().updatedAt == request.time;
-      allow delete: if settingId == 'paymentPublic' && isAdmin();
+      allow create, update: if isAdmin() && incoming().updatedAt == request.time && (
+        (settingId == 'paymentPublic' && isValidPaymentSettingsPublic(incoming())) ||
+        (settingId == 'emailPublic' && isValidEmailSettingsPublic(incoming()))
+      );
+      allow delete: if (settingId == 'paymentPublic' || settingId == 'emailPublic') && isAdmin();
     }
 
-    // ---- Admin-Only Payment Secrets (strictly isolated from non-admins) ----
+    // ---- Admin-Only Payment & Email Secrets (strictly isolated from non-admins) ----
     match /adminSecrets/{secretId} {
       allow get, list: if isAdmin();
-      allow create, update: if secretId == 'payment'
-        && isAdmin()
-        && isValidPaymentSecretsAdmin(incoming())
+      allow create, update: if isAdmin() && incoming().updatedAt == request.time && (
+        (secretId == 'payment' && isValidPaymentSecretsAdmin(incoming())) ||
+        (secretId == 'email' && isValidEmailSecretsAdmin(incoming()))
+      );
+      allow delete: if (secretId == 'payment' || secretId == 'email') && isAdmin();
+    }
+
+    // ---- Admin-Only Mailbox (Resend Inbox & Sent) ----
+    match /emails/{emailId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(emailId) && isAdmin() && isValidEmailRecord(incoming()) && incoming().id == emailId;
+      allow update: if isValidId(emailId) && isAdmin() && isValidEmailRecord(incoming()) && incoming().id == emailId;
+      allow delete: if isValidId(emailId) && isAdmin();
+    }
+
+    // ---- Support Tickets & Live Chat Messages ----
+    match /supportTickets/{ticketId} {
+      allow get: if isValidId(ticketId) && (isOwner(existing().userId) || isAdmin());
+      allow list: if isSignedIn() && (isAdmin() || (isVerified() && resource.data.userId == request.auth.uid));
+      allow create: if isValidId(ticketId)
+        && isVerified()
+        && isValidSupportTicket(incoming())
+        && incoming().id == ticketId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().lastSender == 'user'
+        && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow delete: if secretId == 'payment' && isAdmin();
+      allow update: if isValidId(ticketId)
+        && isValidSupportTicket(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(existing().userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'lastMessagePreview', 'lastSender', 'unreadForAdmin', 'unreadForUser', 'updatedAt'
+            ])
+            && (
+              // Mark replied ticket as read
+              (incoming().status == existing().status && incoming().lastMessagePreview == existing().lastMessagePreview && incoming().lastSender == existing().lastSender && incoming().unreadForUser == false) ||
+              // Send follow-up message on open/replied ticket (never self-reopen closed ticket)
+              (existing().status != 'closed' && incoming().status == 'open' && incoming().lastSender == 'user' && incoming().unreadForAdmin == true && incoming().unreadForUser == false)
+            )
+          )
+        );
+      allow delete: if isValidId(ticketId) && isAdmin();
+
+      match /messages/{msgId} {
+        allow get, list: if isValidId(ticketId) && isValidId(msgId) && (
+          isAdmin() ||
+          (isVerified() && get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.userId == request.auth.uid)
+        );
+        allow create: if isValidId(ticketId) && isValidId(msgId)
+          && isValidTicketMessage(incoming())
+          && incoming().id == msgId
+          && incoming().ticketId == ticketId
+          && incoming().createdAt == request.time
+          && (
+            (isAdmin() && incoming().senderRole == 'admin') ||
+            (
+              isVerified()
+              && incoming().senderRole == 'user'
+              && get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.userId == request.auth.uid
+              && get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.status != 'closed'
+            )
+          );
+        allow delete: if isValidId(ticketId) && isValidId(msgId) && isAdmin();
+        allow update: if false;
+      }
+    }
+
+    // ---- Bilingual FAQs (public read, admin manage) ----
+    match /faqs/{faqId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(faqId)
+        && isAdmin()
+        && isValidFaq(incoming())
+        && incoming().id == faqId
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(faqId) && isAdmin();
     }
   }
 }

@@ -24,6 +24,16 @@ import {
   isCloudinaryConfigured,
   verifyFirebaseAdminBearer,
 } from './adapters/cloudinary.ts';
+import {
+  ackBufferedInboundEmails,
+  getEffectiveEmailConfig,
+  getPublicEmailStatus,
+  listBufferedInboundEmails,
+  pushInboundEmail,
+  sendEmailViaResend,
+  setRuntimeEmailConfig,
+  verifyResendWebhookSignature,
+} from './adapters/resend.ts';
 import { store } from './store.ts';
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
@@ -41,6 +51,10 @@ const DIAG_MAX_PER_WINDOW = 5;
 const pinHitsByIp = new Map<string, number[]>();
 const PIN_WINDOW_MS = 60_000;
 const PIN_MAX_PER_WINDOW = 8;
+
+const supportHitsByIp = new Map<string, number[]>();
+const SUPPORT_WINDOW_MS = 60_000;
+const SUPPORT_MAX_PER_WINDOW = 6;
 
 // Ephemeral fallback signing secret used only when ADMIN_PANEL_PIN is unset.
 // When ADMIN_PANEL_PIN is set, derive a stable key so Vercel serverless instances verify tokens consistently.
@@ -177,7 +191,16 @@ function isSameOrigin(req: express.Request): boolean {
 export function createApiApp(): express.Express {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: IS_VERCEL ? '4mb' : '2mb' }));
+  app.use(
+    express.json({
+      limit: IS_VERCEL ? '4mb' : '2mb',
+      verify: (req, _res, buf) => {
+        if ((req as express.Request).originalUrl?.startsWith('/api/webhooks/resend')) {
+          (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+        }
+      },
+    })
+  );
 
   const upload = multer({
     storage: multer.memoryStorage(),
@@ -537,6 +560,280 @@ export function createApiApp(): express.Express {
     const token = signAdminPinToken();
     setAdminPinCookie(res, token);
     res.json({ ok: true, token });
+  });
+
+  // ---- Resend Email & Branded Signature Endpoints (Admin-only) ----
+  const isAdminAuthorized = async (req: express.Request): Promise<boolean> => {
+    if (isSameOrigin(req) && verifyAdminPinRequest(req)) return true;
+    const check = await verifyFirebaseAdminBearer(req.headers.authorization);
+    return check.ok;
+  };
+
+  app.get('/api/admin/email/status', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!(await isAdminAuthorized(req))) {
+      res.status(403).json({ ok: false, message: 'Admin authorization required.' });
+      return;
+    }
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const webhookUrl = rawHost ? `${proto}://${rawHost}/api/webhooks/resend` : '/api/webhooks/resend';
+    res.json({ ok: true, ...getPublicEmailStatus(), webhookUrl });
+  });
+
+  app.post('/api/admin/email/config', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!(await isAdminAuthorized(req))) {
+      res.status(403).json({ ok: false, message: 'Admin authorization required.' });
+      return;
+    }
+    const parsed = z
+      .object({
+        apiKey: z.string().max(200).optional(),
+        webhookSecret: z.string().max(200).optional(),
+        fromName: z.string().max(80).optional(),
+        fromEmail: z.string().max(120).optional(),
+        replyTo: z.string().max(120).optional(),
+        inboundEnabled: z.boolean().optional(),
+        outboundEnabled: z.boolean().optional(),
+        signature: z
+          .object({
+            enabled: z.boolean(),
+            layout: z.enum(['side-by-side', 'stacked', 'minimal']),
+            color: z.string().max(16),
+            logoUrl: z.string().max(220_000).optional(),
+            businessName: z.string().max(100),
+            tagline: z.string().max(120),
+            phone: z.string().max(40),
+            email: z.string().max(120),
+            website: z.string().max(120),
+            address: z.string().max(260),
+          })
+          .optional(),
+      })
+      .safeParse(req.body);
+
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Invalid email settings payload.' });
+      return;
+    }
+
+    setRuntimeEmailConfig(parsed.data);
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const webhookUrl = rawHost ? `${proto}://${rawHost}/api/webhooks/resend` : '/api/webhooks/resend';
+    res.json({ ok: true, ...getPublicEmailStatus(), webhookUrl });
+  });
+
+  app.post('/api/admin/email/send', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!(await isAdminAuthorized(req))) {
+      res.status(403).json({ ok: false, message: 'Admin authorization required.' });
+      return;
+    }
+    const parsed = z
+      .object({
+        to: z.string().trim().email().max(160),
+        subject: z.string().trim().min(1).max(220),
+        bodyText: z.string().trim().min(1).max(20_000),
+        attachSignature: z.boolean().optional(),
+        replyTo: z.string().trim().max(120).optional(),
+      })
+      .safeParse(req.body);
+
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Enter a valid recipient email, subject, and message.' });
+      return;
+    }
+
+    const cfg = getEffectiveEmailConfig();
+    if (!cfg.outboundEnabled && cfg.apiKey) {
+      // Allow explicit send when API key is configured, while flagging outbound toggle status cleanly
+    }
+
+    const sent = await sendEmailViaResend({
+      to: parsed.data.to,
+      subject: parsed.data.subject,
+      bodyText: parsed.data.bodyText,
+      attachSignature: parsed.data.attachSignature,
+      replyTo: parsed.data.replyTo,
+    });
+
+    if (!sent.ok) {
+      res.status(sent.notConfigured ? 503 : 502).json({
+        ok: false,
+        notConfigured: sent.notConfigured,
+        message: sent.error || 'Could not send email via Resend.',
+      });
+      return;
+    }
+
+    res.json({ ok: true, id: sent.id });
+  });
+
+  app.get('/api/admin/email/inbound', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!(await isAdminAuthorized(req))) {
+      res.status(403).json({ ok: false, message: 'Admin authorization required.' });
+      return;
+    }
+    res.json({ ok: true, messages: listBufferedInboundEmails() });
+  });
+
+  app.post('/api/admin/email/inbound/ack', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!(await isAdminAuthorized(req))) {
+      res.status(403).json({ ok: false, message: 'Admin authorization required.' });
+      return;
+    }
+    const parsed = z.object({ ids: z.array(z.string().max(140)).max(200) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Invalid ids list.' });
+      return;
+    }
+    ackBufferedInboundEmails(parsed.data.ids);
+    res.json({ ok: true });
+  });
+
+  // Resend inbound webhook (Svix HMAC-SHA256 verified)
+  app.post('/api/webhooks/resend', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const cfg = getEffectiveEmailConfig();
+    const rawBody = (req as express.Request & { rawBody?: string }).rawBody || JSON.stringify(req.body || {});
+
+    if (cfg.webhookSecret) {
+      const valid = verifyResendWebhookSignature({
+        rawBody,
+        svixId: typeof req.headers['svix-id'] === 'string' ? req.headers['svix-id'] : undefined,
+        svixTimestamp: typeof req.headers['svix-timestamp'] === 'string' ? req.headers['svix-timestamp'] : undefined,
+        svixSignature: typeof req.headers['svix-signature'] === 'string' ? req.headers['svix-signature'] : undefined,
+        secret: cfg.webhookSecret,
+      });
+      if (!valid) {
+        res.status(401).json({ ok: false, message: 'Invalid webhook signature.' });
+        return;
+      }
+    } else {
+      res.status(503).json({
+        ok: false,
+        message: 'RESEND_WEBHOOK_SECRET is not configured yet.',
+      });
+      return;
+    }
+
+    const evt = (req.body || {}) as {
+      type?: string;
+      created_at?: string;
+      data?: {
+        email_id?: string;
+        id?: string;
+        from?: string;
+        to?: string[] | string;
+        subject?: string;
+        text?: string;
+        html?: string;
+      };
+    };
+
+    if (evt.type === 'email.received' && evt.data) {
+      const emailId = String(evt.data.email_id || evt.data.id || `wh_${Date.now()}`);
+      let bodyText = String(evt.data.text || '').trim();
+      let fromRaw = String(evt.data.from || 'unknown@sender');
+      let toRaw = Array.isArray(evt.data.to) ? String(evt.data.to[0] || '') : String(evt.data.to || '');
+      let subject = String(evt.data.subject || '(No subject)');
+
+      // Fetch full inbound body from Resend Receiving API when only metadata arrived in webhook
+      if (!bodyText && cfg.apiKey && evt.data.email_id) {
+        try {
+          const r = await fetch(
+            `https://api.resend.com/emails/receiving/${encodeURIComponent(evt.data.email_id)}`,
+            { headers: { Authorization: `Bearer ${cfg.apiKey}` } }
+          );
+          if (r.ok) {
+            const full = (await r.json().catch(() => ({}))) as {
+              text?: string;
+              from?: string;
+              to?: string[] | string;
+              subject?: string;
+            };
+            bodyText = String(full.text || '').trim();
+            if (full.from) fromRaw = String(full.from);
+            if (full.to) toRaw = Array.isArray(full.to) ? String(full.to[0] || '') : String(full.to);
+            if (full.subject) subject = String(full.subject);
+          }
+        } catch {
+          // Keep webhook metadata gracefully
+        }
+      }
+
+      const nameMatch = fromRaw.match(/^(.*?)<([^>]+)>/);
+      const fromName = nameMatch ? nameMatch[1].trim().replace(/^"|"$/g, '') : fromRaw.split('@')[0];
+      const fromEmail = nameMatch ? nameMatch[2].trim() : fromRaw.trim();
+
+      pushInboundEmail({
+        id: `in_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        resendId: emailId.slice(0, 120),
+        fromEmail: fromEmail.slice(0, 160),
+        fromName: fromName.slice(0, 120),
+        toEmail: (toRaw || cfg.fromEmail || 'support@motionfly.ai').slice(0, 160),
+        subject: subject.slice(0, 220),
+        bodyText: (bodyText || '(Empty message body)').slice(0, 20_000),
+        receivedAtIso: evt.created_at || new Date().toISOString(),
+      });
+    }
+
+    res.json({ ok: true });
+  });
+
+  // Safe rate-limited support ticket confirmation (fixed template — never an open email relay)
+  app.post('/api/support/notify', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOrigin(req)) {
+      res.status(403).json({ ok: false, message: 'Same-origin request required.' });
+      return;
+    }
+    const ip = getClientIp(req);
+    const now = Date.now();
+    const recent = (supportHitsByIp.get(ip) || []).filter((ts) => now - ts < SUPPORT_WINDOW_MS);
+    if (recent.length >= SUPPORT_MAX_PER_WINDOW) {
+      res.status(429).json({ ok: false, message: 'Too many requests. Please wait a minute.' });
+      return;
+    }
+    recent.push(now);
+    supportHitsByIp.set(ip, recent);
+
+    const parsed = z
+      .object({
+        ticketId: z.string().trim().min(1).max(128),
+        userEmail: z.string().trim().email().max(120),
+        userName: z.string().trim().min(1).max(100),
+        category: z.string().trim().min(1).max(60),
+        subject: z.string().trim().min(2).max(160),
+      })
+      .safeParse(req.body);
+
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Invalid ticket payload.' });
+      return;
+    }
+
+    const cfg = getEffectiveEmailConfig();
+    if (!cfg.apiKey || !cfg.fromEmail || !cfg.outboundEnabled) {
+      res.json({ ok: true, emailed: false, reason: 'Email gateway inactive' });
+      return;
+    }
+
+    const userMail = await sendEmailViaResend({
+      to: parsed.data.userEmail,
+      subject: `[Ticket Received] ${parsed.data.subject}`,
+      bodyText:
+        `Hi ${parsed.data.userName},\n\n` +
+        `We received your support ticket (#${parsed.data.ticketId.slice(-8).toUpperCase()}) under "${parsed.data.category}".\n` +
+        `Our team will reply directly inside the Support tab in MotionFly AI and send you an email notification as well.`,
+      attachSignature: true,
+    });
+
+    res.json({ ok: true, emailed: userMail.ok });
   });
 
   app.post('/api/jobs/:jobId/complete', (req, res) => {

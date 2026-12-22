@@ -12,6 +12,7 @@ import { LandingSections } from './components/LandingSections.tsx';
 import { UpgradeModal } from './components/UpgradeModal.tsx';
 import { MyProfileView, MyVideosView } from './components/AccountViews.tsx';
 import { AdminPanel } from './components/AdminPanel.tsx';
+import { SupportPage } from './components/SupportPage.tsx';
 import { AboutPage, ContactPage, PrivacyPage, TermsPage } from './components/InfoPages.tsx';
 import {
   OfflineIndicator,
@@ -24,6 +25,7 @@ const PATH_TO_PAGE: Record<string, NavPage> = {
   '/arman': 'admin',
   '/videos': 'videos',
   '/profile': 'profile',
+  '/support': 'support',
   '/about': 'about',
   '/contact': 'contact',
   '/terms': 'terms',
@@ -37,6 +39,7 @@ const PAGE_TO_PATH: Record<NavPage, string> = {
   admin: '/arman',
   videos: '/videos',
   profile: '/profile',
+  support: '/support',
   about: '/about',
   contact: '/contact',
   terms: '/terms',
@@ -268,6 +271,7 @@ function AppShell() {
 
           {activePage === 'videos' && <MyVideosView onNavigate={navigate} />}
           {activePage === 'profile' && <MyProfileView onOpenUpgrade={() => openUpgrade()} />}
+          {activePage === 'support' && <SupportPage />}
           {activePage === 'admin' && <AdminPanel />}
           {activePage === 'about' && <AboutPage onNavigate={navigate} />}
           {activePage === 'contact' && <ContactPage />}

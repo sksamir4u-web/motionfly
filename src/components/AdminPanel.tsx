@@ -9,6 +9,8 @@ import {
   Eye,
   EyeOff,
   Film,
+  HelpCircle,
+  LifeBuoy,
   Lock,
   Mail,
   Plus,
@@ -46,8 +48,9 @@ import {
   type UserProfile,
 } from '../lib/defaults.ts';
 import type { StylePreset } from '../shared/sceneSchema.ts';
+import { AdminFaqsTab, AdminMailboxTab, AdminTicketsTab } from './AdminMailAndSupport.tsx';
 
-type AdminTab = 'overview' | 'users' | 'subscriptions' | 'payments' | 'plans' | 'samples' | 'messages';
+type AdminTab = 'overview' | 'users' | 'subscriptions' | 'payments' | 'plans' | 'samples' | 'messages' | 'tickets' | 'faqs';
 
 function slugifyId(input: string, fallbackPrefix: string): string {
   const clean = input
@@ -648,7 +651,9 @@ export function AdminPanel() {
     { id: 'payments', label: 'Payments', icon: Settings2 },
     { id: 'plans', label: `Plans (${plans.length})`, icon: ShieldCheck },
     { id: 'samples', label: `Samples (${samples.length})`, icon: Film },
-    { id: 'messages', label: `Inbox (${messages.length})`, icon: Mail },
+    { id: 'messages', label: 'Mailbox', icon: Mail },
+    { id: 'tickets', label: 'Tickets', icon: LifeBuoy },
+    { id: 'faqs', label: 'FAQs', icon: HelpCircle },
   ];
 
   return (
@@ -1420,34 +1425,41 @@ export function AdminPanel() {
       )}
 
       {tab === 'messages' && (
-        <div className="space-y-3">
-          {messages.length === 0 ? (
-            <div className="bg-white rounded-2xl border border-[#141624]/10 p-8 text-center text-sm text-[#4E5369]">
-              No contact messages yet.
-            </div>
-          ) : (
-            messages.map((m) => (
-              <div key={m.id} className="bg-white rounded-2xl border border-[#141624]/10 p-5 flex items-start justify-between gap-4">
-                <div className="space-y-1">
-                  <p className="font-semibold text-sm text-[#141624]">
-                    {m.name} <span className="font-normal text-[#737890]">· {m.email}</span>
-                  </p>
-                  <p className="text-sm text-[#4E5369] leading-relaxed">{m.message}</p>
-                  <p className="text-[11px] text-[#737890]">{formatTimestamp(m.createdAt)}</p>
+        <div className="space-y-6">
+          <AdminMailboxTab pinToken={pinToken} flash={flash} />
+
+          {messages.length > 0 && (
+            <div className="space-y-2.5 pt-2 border-t border-[#141624]/10">
+              <p className="text-xs font-bold uppercase tracking-wider text-[#737890]">
+                Contact Form Submissions ({messages.length})
+              </p>
+              {messages.map((m) => (
+                <div key={m.id} className="bg-white rounded-2xl border border-[#141624]/10 p-4 flex items-start justify-between gap-4">
+                  <div className="space-y-1">
+                    <p className="font-semibold text-sm text-[#141624]">
+                      {m.name} <span className="font-normal text-[#737890]">· {m.email}</span>
+                    </p>
+                    <p className="text-sm text-[#4E5369] leading-relaxed">{m.message}</p>
+                    <p className="text-[11px] text-[#737890]">{formatTimestamp(m.createdAt)}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void deleteDoc(doc(db, 'contactMessages', m.id))}
+                    aria-label="Delete message"
+                    className="h-9 w-9 rounded-lg flex items-center justify-center text-[#737890] hover:text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void deleteDoc(doc(db, 'contactMessages', m.id))}
-                  aria-label="Delete message"
-                  className="h-9 w-9 rounded-lg flex items-center justify-center text-[#737890] hover:text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer shrink-0"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </div>
-            ))
+              ))}
+            </div>
           )}
         </div>
       )}
+
+      {tab === 'tickets' && <AdminTicketsTab pinToken={pinToken} flash={flash} />}
+
+      {tab === 'faqs' && <AdminFaqsTab flash={flash} />}
     </div>
   );
 }
