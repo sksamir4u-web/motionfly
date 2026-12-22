@@ -32,6 +32,135 @@ interface LandingSectionsProps {
   onTrySampleScript: (script: string, style: StylePreset) => void;
 }
 
+function toCloudinaryFramePoster(url: string | undefined | null): string {
+  if (!url) return '';
+  const clean = url.trim();
+  if (!clean.includes('res.cloudinary.com') || !clean.includes('/video/upload/')) return '';
+  const withFrame = /\/video\/upload\/[^/]*so_[^/]+\//.test(clean)
+    ? clean
+    : clean.replace('/video/upload/', '/video/upload/so_2,f_jpg,q_auto:good,w_540/');
+  return withFrame.replace(/\.(mp4|webm|mov|m4v)(\?.*)?$/i, '.jpg$2');
+}
+
+function getSamplePosterInfo(
+  sample: SampleVideo,
+  fallbackPoster: string
+): { posterUrl: string; useVideoFrame: boolean } {
+  const fromThumb = toCloudinaryFramePoster(sample.thumbnailUrl);
+  if (fromThumb) return { posterUrl: fromThumb, useVideoFrame: false };
+
+  const fromVideo = toCloudinaryFramePoster(sample.videoUrl);
+  if (fromVideo) return { posterUrl: fromVideo, useVideoFrame: false };
+
+  if (sample.thumbnailUrl && sample.thumbnailUrl.trim()) {
+    return { posterUrl: sample.thumbnailUrl.trim(), useVideoFrame: false };
+  }
+
+  if (sample.videoUrl && sample.videoUrl.trim()) {
+    return { posterUrl: fallbackPoster, useVideoFrame: true };
+  }
+
+  return { posterUrl: fallbackPoster, useVideoFrame: false };
+}
+
+function SampleVideoCard({
+  sample,
+  fallbackPoster,
+  onTrySampleScript,
+}: {
+  sample: SampleVideo;
+  fallbackPoster: string;
+  onTrySampleScript: (script: string, style: StylePreset) => void;
+}) {
+  const [playing, setPlaying] = useState(false);
+  const [imgFailed, setImgFailed] = useState(false);
+  const { posterUrl, useVideoFrame } = getSamplePosterInfo(sample, fallbackPoster);
+  const resolvedPoster = imgFailed ? fallbackPoster : posterUrl;
+  const hasVideo = Boolean(sample.videoUrl && sample.videoUrl.trim());
+  const frameSrc =
+    hasVideo && !sample.videoUrl!.includes('#t=')
+      ? `${sample.videoUrl}#t=1.5`
+      : sample.videoUrl || '';
+
+  return (
+    <article className="group w-[60vw] max-w-[230px] shrink-0 snap-start sm:w-[228px] sm:max-w-none bg-white rounded-2xl border border-[#141624]/10 overflow-hidden flex flex-col transition-all duration-300 hover:-translate-y-1.5 shadow-[0_6px_24px_rgba(20,22,36,0.06)] hover:shadow-[0_18px_40px_rgba(20,22,36,0.12)]">
+      <div className="relative aspect-[9/16] bg-[#141624] overflow-hidden">
+        {hasVideo && playing ? (
+          <video
+            src={sample.videoUrl}
+            poster={resolvedPoster}
+            controls
+            autoPlay
+            playsInline
+            className="w-full h-full object-cover"
+          />
+        ) : (
+          <div className="relative w-full h-full">
+            {useVideoFrame ? (
+              <video
+                src={frameSrc}
+                poster={fallbackPoster}
+                preload="auto"
+                muted
+                playsInline
+                className="w-full h-full object-cover pointer-events-none"
+              />
+            ) : (
+              <img
+                src={resolvedPoster}
+                alt={sample.title}
+                referrerPolicy="no-referrer"
+                onError={() => {
+                  if (!imgFailed) setImgFailed(true);
+                }}
+                className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-[#141624]/80 via-[#141624]/15 to-transparent pointer-events-none" />
+            {hasVideo && (
+              <button
+                type="button"
+                onClick={() => setPlaying(true)}
+                aria-label={`Play ${sample.title}`}
+                className="absolute inset-0 flex items-center justify-center cursor-pointer group/play"
+              >
+                <span className="h-14 w-14 rounded-full bg-white/95 text-[#141624] shadow-[0_10px_30px_rgba(0,0,0,0.35)] flex items-center justify-center transition-transform duration-200 group-hover/play:scale-110">
+                  <Play className="h-6 w-6 fill-[#3730A3] text-[#3730A3] ml-0.5" />
+                </span>
+              </button>
+            )}
+            <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between text-white text-[11px] pointer-events-none">
+              <span className="font-semibold truncate">{sample.category}</span>
+              <span className="tabular-nums opacity-90 shrink-0 ml-2">
+                {sample.durationSec}s · 9:16
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="p-3.5 flex-1 flex flex-col justify-between gap-2.5">
+        <div>
+          <h3 className="font-display text-sm font-bold text-[#141624] leading-snug line-clamp-1">
+            {sample.title}
+          </h3>
+          <p className="text-[11px] text-[#4E5369] mt-1 leading-relaxed line-clamp-2">
+            {sample.description}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onTrySampleScript(sample.script, sample.style)}
+          className="min-h-[38px] px-3 rounded-xl bg-[#F8F9FC] hover:bg-[#3730A3] hover:text-white text-[#3730A3] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+        >
+          <Play className="h-3.5 w-3.5 fill-current" />
+          Try this script
+        </button>
+      </div>
+    </article>
+  );
+}
+
 function Reveal({
   children,
   className = '',
@@ -376,63 +505,14 @@ export function LandingSections({
         </Reveal>
 
         <div className="flex overflow-x-auto snap-x snap-mandatory gap-3.5 -mx-4 px-4 pb-3 thin-scroll sm:mx-0 sm:px-0 sm:pb-0 sm:overflow-visible sm:flex-wrap sm:justify-center sm:gap-5">
-          {samples.map((sample, idx) => {
-            const fallbackPoster = idx % 2 === 0 ? SAMPLE_HINDI_IMAGE : SAMPLE_BUSINESS_IMAGE;
-            return (
-              <article
-                key={sample.id}
-                className="group w-[60vw] max-w-[230px] shrink-0 snap-start sm:w-[228px] sm:max-w-none bg-white rounded-2xl border border-[#141624]/10 overflow-hidden flex flex-col transition-all duration-300 hover:-translate-y-1.5 shadow-[0_6px_24px_rgba(20,22,36,0.06)] hover:shadow-[0_18px_40px_rgba(20,22,36,0.12)]"
-              >
-                <div className="relative aspect-[9/16] bg-[#141624] overflow-hidden">
-                  {sample.videoUrl ? (
-                    <video
-                      src={sample.videoUrl}
-                      poster={sample.thumbnailUrl || fallbackPoster}
-                      controls
-                      playsInline
-                      preload="metadata"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <>
-                      <img
-                        src={sample.thumbnailUrl || fallbackPoster}
-                        alt={sample.title}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#141624]/80 via-transparent to-transparent" />
-                      <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between text-white text-[11px]">
-                        <span className="font-semibold truncate">{sample.category}</span>
-                        <span className="tabular-nums opacity-90 shrink-0 ml-2">
-                          {sample.durationSec}s · 9:16
-                        </span>
-                      </div>
-                    </>
-                  )}
-                </div>
-
-                <div className="p-3.5 flex-1 flex flex-col justify-between gap-2.5">
-                  <div>
-                    <h3 className="font-display text-sm font-bold text-[#141624] leading-snug line-clamp-1">
-                      {sample.title}
-                    </h3>
-                    <p className="text-[11px] text-[#4E5369] mt-1 leading-relaxed line-clamp-2">
-                      {sample.description}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onTrySampleScript(sample.script, sample.style)}
-                    className="min-h-[38px] px-3 rounded-xl bg-[#F8F9FC] hover:bg-[#3730A3] hover:text-white text-[#3730A3] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <Play className="h-3.5 w-3.5 fill-current" />
-                    Try this script
-                  </button>
-                </div>
-              </article>
-            );
-          })}
+          {samples.map((sample, idx) => (
+            <SampleVideoCard
+              key={sample.id}
+              sample={sample}
+              fallbackPoster={idx % 2 === 0 ? SAMPLE_HINDI_IMAGE : SAMPLE_BUSINESS_IMAGE}
+              onTrySampleScript={onTrySampleScript}
+            />
+          ))}
         </div>
       </section>
 

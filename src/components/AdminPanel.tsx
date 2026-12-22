@@ -15,6 +15,7 @@ import {
   LifeBuoy,
   Lock,
   Mail,
+  MessageCircle,
   Plus,
   Settings2,
   ShieldCheck,
@@ -50,11 +51,23 @@ import {
   type SampleVideo,
   type SubscriptionOrder,
   type SubscriptionPlan,
+  type SupportTicket,
   type TrialRequest,
   type UserProfile,
 } from '../lib/defaults.ts';
 import type { StylePreset } from '../shared/sceneSchema.ts';
+import { playNotificationChime, showBrowserNotification } from '../lib/notify.ts';
 import { AdminFaqsTab, AdminMailboxTab, AdminTicketsTab } from './AdminMailAndSupport.tsx';
+
+function toCloudinaryFramePoster(url: string | undefined | null): string {
+  if (!url) return '';
+  const clean = url.trim();
+  if (!clean.includes('res.cloudinary.com') || !clean.includes('/video/upload/')) return '';
+  const withFrame = /\/video\/upload\/[^/]*so_[^/]+\//.test(clean)
+    ? clean
+    : clean.replace('/video/upload/', '/video/upload/so_2,f_jpg,q_auto:good,w_540/');
+  return withFrame.replace(/\.(mp4|webm|mov|m4v)(\?.*)?$/i, '.jpg$2');
+}
 
 type AdminTab = 'overview' | 'users' | 'subscriptions' | 'payments' | 'plans' | 'samples' | 'messages' | 'tickets' | 'faqs';
 
@@ -68,7 +81,8 @@ function slugifyId(input: string, fallbackPrefix: string): string {
 }
 
 export function AdminPanel() {
-  const { user, isAdmin, authReady, getIdToken, paymentSettings } = useFirebase();
+  const { user, isAdmin, authReady, getIdToken, paymentSettings, notificationPermission, enableNotifications } =
+    useFirebase();
   const [tab, setTab] = useState<AdminTab>('overview');
   const [statusBanner, setStatusBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
@@ -87,6 +101,17 @@ export function AdminPanel() {
   const [samples, setSamples] = useState<SampleVideo[]>([]);
   const [messages, setMessages] = useState<ContactMessage[]>([]);
   const [trialRequests, setTrialRequests] = useState<TrialRequest[]>([]);
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [ticketsError, setTicketsError] = useState<string | null>(null);
+  const [focusTicketId, setFocusTicketId] = useState<string | null>(null);
+  const [adminChatAlert, setAdminChatAlert] = useState<{
+    ticketId: string;
+    userName: string;
+    subject: string;
+    preview: string;
+  } | null>(null);
+  const ticketsHydratedRef = useRef(false);
+  const seenTicketTsRef = useRef<Record<string, number>>({});
   const [busyTrialId, setBusyTrialId] = useState<string | null>(null);
   const emailHydratedRef = useRef(false);
 
@@ -224,10 +249,56 @@ export function AdminPanel() {
         },
         (err) => console.error('Admin trialRequests error:', err)
       ),
+      onSnapshot(
+        query(collection(db, 'supportTickets'), limit(100)),
+        (snap) => {
+          const rows = snap.docs.map((d) => d.data() as SupportTicket);
+          rows.sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
+          setTickets(rows);
+          setTicketsError(null);
+
+          const prevTs = seenTicketTsRef.current;
+          let newestUserMsg: SupportTicket | null = null;
+          let newestMs = 0;
+
+          for (const t of rows) {
+            const ms = toMillis(t.updatedAt) || toMillis(t.createdAt) || Date.now();
+            const prev = prevTs[t.id] ?? 0;
+            if (ticketsHydratedRef.current && t.unreadForAdmin && t.lastSender === 'user' && ms > prev) {
+              if (ms >= newestMs) {
+                newestMs = ms;
+                newestUserMsg = t;
+              }
+            }
+            prevTs[t.id] = Math.max(prev, ms);
+          }
+
+          if (newestUserMsg) {
+            setAdminChatAlert({
+              ticketId: newestUserMsg.id,
+              userName: newestUserMsg.userName || 'Creator',
+              subject: newestUserMsg.subject || 'New Support Chat',
+              preview: newestUserMsg.lastMessagePreview || 'Sent you a message.',
+            });
+            playNotificationChime();
+            showBrowserNotification(
+              `New Chat · ${newestUserMsg.userName || 'Creator'}`,
+              newestUserMsg.lastMessagePreview || newestUserMsg.subject || 'New support message received.',
+              `admin-ticket-${newestUserMsg.id}`
+            );
+          }
+          ticketsHydratedRef.current = true;
+        },
+        (err) => {
+          console.error('Admin supportTickets error:', err);
+          setTicketsError(`Could not load live support tickets: ${err.message}`);
+        }
+      ),
     ];
 
     return () => {
       for (const u of unsubs) u();
+      ticketsHydratedRef.current = false;
     };
   }, [authReady, isAdmin]);
 
@@ -846,7 +917,8 @@ export function AdminPanel() {
         setSampleDuration(String(Math.min(120, Math.round(uploaded.duration))));
       }
       if (uploaded.secure_url && uploaded.secure_url.includes('/video/upload/')) {
-        setSampleThumbUrl(uploaded.secure_url.replace(/\.[a-z0-9]+(\?.*)?$/i, '.jpg'));
+        const poster = toCloudinaryFramePoster(uploaded.secure_url);
+        setSampleThumbUrl(poster || uploaded.secure_url.replace(/\.[a-z0-9]+(\?.*)?$/i, '.jpg'));
       }
       setUploadNotice('Video uploaded to Cloudinary! Fill title/script and click Save Sample Video.');
     } catch (err) {
@@ -903,6 +975,7 @@ export function AdminPanel() {
 
   const pendingOrdersCount = orders.filter((o) => o.status === 'pending').length;
   const pendingTrials = trialRequests.filter((r) => r.status === 'pending');
+  const unreadTicketsCount = tickets.filter((t) => t.unreadForAdmin && t.lastSender === 'user').length;
 
   const tabs: Array<{ id: AdminTab; label: string; icon: typeof Users }> = [
     { id: 'overview', label: 'Overview', icon: Database },
@@ -916,7 +989,14 @@ export function AdminPanel() {
     { id: 'plans', label: `Plans (${plans.length})`, icon: ShieldCheck },
     { id: 'samples', label: `Samples (${samples.length})`, icon: Film },
     { id: 'messages', label: 'Mailbox', icon: Mail },
-    { id: 'tickets', label: 'Tickets', icon: LifeBuoy },
+    {
+      id: 'tickets',
+      label:
+        unreadTicketsCount > 0
+          ? `Tickets (${unreadTicketsCount} New)`
+          : `Tickets (${tickets.length})`,
+      icon: LifeBuoy,
+    },
     { id: 'faqs', label: 'FAQs', icon: HelpCircle },
   ];
 
@@ -927,7 +1007,21 @@ export function AdminPanel() {
           <p className="text-xs font-bold uppercase tracking-wider text-[#0D9488]">Admin Console</p>
           <h1 className="font-display text-3xl font-extrabold text-[#141624]">MotionFly AI Management</h1>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {notificationPermission !== 'unsupported' && (
+            <button
+              type="button"
+              onClick={() => void enableNotifications()}
+              className={`min-h-[42px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                notificationPermission === 'granted'
+                  ? 'border-[#0D9488]/30 bg-[#F0FDFA] text-[#0F766E]'
+                  : 'border-[#F59E0B]/40 bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#92400E]'
+              }`}
+            >
+              <Bell className="h-3.5 w-3.5" />
+              {notificationPermission === 'granted' ? 'Alerts ON' : 'Enable Alerts'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void handleLock()}
@@ -948,9 +1042,44 @@ export function AdminPanel() {
         </div>
       </div>
 
+      {adminChatAlert && (
+        <div className="rounded-2xl bg-[#EEF2FF] border border-[#3730A3]/25 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <MessageCircle className="h-4 w-4 text-[#3730A3] shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <p className="text-xs font-extrabold text-[#1E1B4B] truncate">
+                New Support Chat from {adminChatAlert.userName}: {adminChatAlert.subject}
+              </p>
+              <p className="text-xs text-[#3730A3] truncate">{adminChatAlert.preview}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setFocusTicketId(adminChatAlert.ticketId);
+                setTab('tickets');
+                setAdminChatAlert(null);
+              }}
+              className="min-h-[34px] px-3 rounded-lg bg-[#3730A3] hover:bg-[#312E81] text-white text-xs font-bold cursor-pointer"
+            >
+              Open Chat
+            </button>
+            <button
+              type="button"
+              onClick={() => setAdminChatAlert(null)}
+              aria-label="Dismiss notification"
+              className="h-8 w-8 rounded-lg flex items-center justify-center text-[#3730A3] hover:bg-[#3730A3]/10 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {!isAdmin && (
         <div className="rounded-xl bg-[#FFFBEB] border border-[#FCD34D]/60 px-4 py-3 text-xs text-[#92400E] leading-relaxed">
-          PIN unlocked. Database actions (viewing users, editing plans, saving Razorpay/PayU secrets, and uploading to Cloudinary) require your main browser session to be signed in as <strong className="font-semibold">motionflyai@gmail.com</strong>{user ? ` (currently: ${user.email})` : ' via the sidebar menu'}.
+          PIN unlocked. Database actions (viewing users, live support chats, editing plans, saving Razorpay/PayU secrets, and uploading to Cloudinary) require your main browser session to be signed in as <strong className="font-semibold">motionflyai@gmail.com</strong>{user ? ` (currently: ${user.email})` : ' via the sidebar menu'}.
         </div>
       )}
 
@@ -1719,12 +1848,14 @@ export function AdminPanel() {
           </form>
 
           <div className="lg:col-span-7 grid sm:grid-cols-2 gap-4 h-fit">
-            {samples.map((s) => (
+            {samples.map((s) => {
+              const adminPoster = toCloudinaryFramePoster(s.thumbnailUrl) || toCloudinaryFramePoster(s.videoUrl) || s.thumbnailUrl || undefined;
+              return (
               <div key={s.id} className="bg-white rounded-2xl border border-[#141624]/10 overflow-hidden flex flex-col">
                 {s.videoUrl ? (
-                  <video src={s.videoUrl} controls preload="metadata" className="w-full aspect-video bg-[#141624] object-cover" />
-                ) : s.thumbnailUrl ? (
-                  <img src={s.thumbnailUrl} alt={s.title} referrerPolicy="no-referrer" className="w-full aspect-video object-cover" />
+                  <video src={s.videoUrl} poster={adminPoster} controls preload="metadata" className="w-full aspect-video bg-[#141624] object-cover" />
+                ) : adminPoster ? (
+                  <img src={adminPoster} alt={s.title} referrerPolicy="no-referrer" className="w-full aspect-video object-cover" />
                 ) : null}
                 <div className="p-4 flex items-start justify-between gap-2 flex-1">
                   <div className="min-w-0">
@@ -1743,7 +1874,8 @@ export function AdminPanel() {
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -1781,7 +1913,16 @@ export function AdminPanel() {
         </div>
       )}
 
-      {tab === 'tickets' && <AdminTicketsTab pinToken={pinToken} flash={flash} />}
+      {tab === 'tickets' && (
+        <AdminTicketsTab
+          pinToken={pinToken}
+          flash={flash}
+          tickets={tickets}
+          ticketsError={ticketsError}
+          focusTicketId={focusTicketId}
+          onClearFocusTicket={() => setFocusTicketId(null)}
+        />
+      )}
 
       {tab === 'faqs' && <AdminFaqsTab flash={flash} />}
     </div>

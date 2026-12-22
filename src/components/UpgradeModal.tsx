@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
-  Bell,
   Check,
   CheckCircle2,
   CreditCard,
@@ -95,14 +94,17 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
   }, [open, initialPlanId]);
 
   useEffect(() => {
-    if (!open || !user) {
+    if (!open) {
       setTrialReqStatus('hidden');
+      return;
+    }
+    if (!user) {
+      setTrialReqStatus('available');
       return;
     }
     const cacheKey = `mf_trial_req_sent_${user.uid}`;
     try {
       if (localStorage.getItem(cacheKey) === '1') {
-        // Already used once — do not re-show the request button
         setTrialReqStatus('hidden');
         return;
       }
@@ -650,45 +652,33 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
               )}
             </button>
 
-            {/* One-time bonus trial video request */}
+            {/* Compact colorful one-time bonus trial video button */}
             {trialReqStatus === 'available' && (
-              <div className="rounded-2xl border border-[#F59E0B]/35 bg-gradient-to-r from-[#FFFBEB] to-[#F0FDFA] p-4 space-y-2.5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    <div className="h-9 w-9 rounded-xl bg-[#F59E0B]/15 text-[#B45309] flex items-center justify-center shrink-0">
-                      <Gift className="h-4.5 w-4.5" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-extrabold text-[#141624] leading-tight">
-                        Want 1 more trial video?
-                      </p>
-                      <p className="text-xs text-[#4E5369] mt-0.5 leading-snug">
-                        One-time request. Allow notifications so you get alerted the moment admin adds +1 bonus credit.
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={trialReqBusy}
-                    onClick={() => void handleRequestExtraTrial()}
-                    className="min-h-[40px] px-4 rounded-xl bg-[#141624] hover:bg-[#23273E] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    {trialReqBusy ? (
-                      <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        Sending…
-                      </>
-                    ) : (
-                      <>
-                        <Bell className="h-3.5 w-3.5" />
-                        Send Request
-                      </>
-                    )}
-                  </button>
-                </div>
+              <div className="pt-1 flex flex-col items-center gap-2">
+                <button
+                  type="button"
+                  disabled={trialReqBusy}
+                  onClick={() => void handleRequestExtraTrial()}
+                  className="min-h-[38px] px-4 py-2 rounded-full bg-gradient-to-r from-[#F59E0B] via-[#EC4899] to-[#7C3AED] hover:opacity-95 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-[0_6px_18px_rgba(236,72,153,0.32)] transition-transform hover:-translate-y-0.5 cursor-pointer"
+                >
+                  {trialReqBusy ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Sending request…
+                    </>
+                  ) : (
+                    <>
+                      <Gift className="h-3.5 w-3.5" />
+                      Get 1 More Trial Video
+                    </>
+                  )}
+                </button>
+                <p className="text-[11px] text-[#737890] text-center">
+                  One-time bonus request · Allows alert when admin adds +1 credit
+                </p>
 
                 {trialReqError && (
-                  <div className="rounded-xl bg-white/90 border border-[#FCD34D] px-3 py-2 text-[11px] text-[#92400E] space-y-1.5">
+                  <div className="w-full rounded-xl bg-[#FFFBEB] border border-[#FCD34D] px-3 py-2 text-[11px] text-[#92400E] text-center space-y-1">
                     <p>{trialReqError}</p>
                     {showEmailOnlyFallback && (
                       <button

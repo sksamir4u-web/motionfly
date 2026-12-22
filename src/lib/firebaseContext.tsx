@@ -23,10 +23,11 @@ import {
   onSnapshot,
   orderBy,
   query,
-  runTransaction,
   serverTimestamp,
+  setDoc,
   updateDoc,
   where,
+  runTransaction,
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
@@ -45,9 +46,16 @@ import {
   type PaymentSettingsPublic,
   type SampleVideo,
   type SubscriptionPlan,
+  type SupportTicket,
   type UserProfile,
   type VideoRecord,
 } from './defaults.ts';
+import {
+  getNotificationPermissionState,
+  playNotificationChime,
+  requestBrowserNotificationPermission,
+  showBrowserNotification,
+} from './notify.ts';
 
 interface FirebaseContextValue {
   user: User | null;
@@ -62,6 +70,11 @@ interface FirebaseContextValue {
   paymentSettings: PaymentSettingsPublic;
   creditBonusNotice: { added: number; newBalance: number } | null;
   dismissCreditBonusNotice: () => void;
+  unreadSupportCount: number;
+  supportReplyNotice: { ticketId: string; subject: string; preview: string } | null;
+  dismissSupportReplyNotice: () => void;
+  notificationPermission: NotificationPermission | 'unsupported';
+  enableNotifications: () => Promise<NotificationPermission | 'unsupported'>;
   signInWithGoogle: () => Promise<User | null>;
   signOutUser: () => Promise<void>;
   refreshProfile: () => Promise<UserProfile | null>;
@@ -103,8 +116,19 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [creditBonusNotice, setCreditBonusNotice] = useState<{ added: number; newBalance: number } | null>(null);
+  const [unreadSupportCount, setUnreadSupportCount] = useState(0);
+  const [supportReplyNotice, setSupportReplyNotice] = useState<{
+    ticketId: string;
+    subject: string;
+    preview: string;
+  } | null>(null);
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    getNotificationPermissionState()
+  );
   const inFlightProfileRef = useRef<Map<string, Promise<UserProfile | null>>>(new Map());
   const prevCreditsRef = useRef<number | null>(null);
+  const ticketUpdatesRef = useRef<Map<string, number>>(new Map());
+  const ticketsInitializedRef = useRef(false);
   const [plans, setPlans] = useState<SubscriptionPlan[]>(
     DEFAULT_PLANS.map((p) => ({ ...p, updatedAt: null }))
   );
@@ -258,29 +282,37 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       }
 
       try {
-        const result = await runTransaction(db, async (tx) => {
-          const snap = await tx.get(ref);
-          if (snap.exists()) {
-            return snap.data() as UserProfile;
-          }
-          tx.set(ref, newProfile);
-          return null;
-        });
-        if (result) return result;
+        // Warm auth ID token so Firestore immediately sees email_verified == true after popup login
+        await firebaseUser.getIdToken().catch(() => {});
 
-        const created = await getDoc(ref);
-        return created.exists() ? (created.data() as UserProfile) : null;
-      } catch (error) {
-        // Cross-tab race fallback: if another tab created the doc at the exact same millisecond, re-read it cleanly.
+        // Read first — avoids unnecessary write attempts on existing users
+        const existingSnap = await getDoc(ref).catch(() => null);
+        if (existingSnap?.exists()) {
+          return existingSnap.data() as UserProfile;
+        }
+
         try {
-          const retrySnap = await getDoc(ref);
-          if (retrySnap.exists()) {
+          await setDoc(ref, newProfile);
+        } catch (writeErr) {
+          // Cross-tab race fallback: re-read first in case another tab created the doc milliseconds ago
+          const retrySnap = await getDoc(ref).catch(() => null);
+          if (retrySnap?.exists()) {
             return retrySnap.data() as UserProfile;
           }
-        } catch {
-          // ignore secondary error and log structured info below
+          // Force-refresh ID token once (handles fresh Google signup propagation delay) and retry create
+          await firebaseUser.getIdToken(true).catch(() => {});
+          await setDoc(ref, newProfile).catch((retryErr) => {
+            throw retryErr || writeErr;
+          });
         }
-        console.error('ensureUserProfile failed:', {
+
+        const created = await getDoc(ref).catch(() => null);
+        if (created?.exists()) {
+          return created.data() as UserProfile;
+        }
+        return null;
+      } catch (error) {
+        console.warn('ensureUserProfile deferred cleanly:', {
           uid: firebaseUser.uid,
           email: firebaseUser.email,
           error: error instanceof Error ? error.message : String(error),
@@ -307,6 +339,10 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
 
       if (!firebaseUser) {
         prevCreditsRef.current = null;
+        ticketUpdatesRef.current.clear();
+        ticketsInitializedRef.current = false;
+        setUnreadSupportCount(0);
+        setSupportReplyNotice(null);
         setCreditBonusNotice(null);
         setProfile(null);
         setAuthReady(true);
@@ -397,6 +433,62 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       if (profileUnsub) profileUnsub();
     };
   }, [ensureUserProfile]);
+
+  // Lightweight live listener for signed-in user's own support tickets (alerts user when admin replies)
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified) {
+      setUnreadSupportCount(0);
+      setSupportReplyNotice(null);
+      ticketUpdatesRef.current.clear();
+      ticketsInitializedRef.current = false;
+      return;
+    }
+
+    const q = query(
+      collection(db, 'supportTickets'),
+      where('userId', '==', user.uid),
+      limit(20)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const rows = snap.docs.map((d) => d.data() as SupportTicket);
+        setUnreadSupportCount(rows.filter((t) => Boolean(t.unreadForUser)).length);
+
+        const nextMap = new Map<string, number>();
+        for (const t of rows) {
+          const ts =
+            t.updatedAt && typeof t.updatedAt.toMillis === 'function' ? t.updatedAt.toMillis() : 0;
+          nextMap.set(t.id, ts);
+
+          if (ticketsInitializedRef.current && t.unreadForUser && t.lastSender === 'admin') {
+            const prevTs = ticketUpdatesRef.current.get(t.id);
+            if (prevTs === undefined || ts > prevTs) {
+              const preview = (t.lastMessagePreview || 'Admin replied to your support chat.').slice(0, 140);
+              setSupportReplyNotice({
+                ticketId: t.id,
+                subject: t.subject || 'Support Reply',
+                preview,
+              });
+              playNotificationChime();
+              showBrowserNotification(
+                `Support Reply: ${t.subject}`,
+                preview,
+                `mf_reply_${t.id}`
+              );
+            }
+          }
+        }
+        ticketUpdatesRef.current = nextMap;
+        ticketsInitializedRef.current = true;
+      },
+      () => {
+        // Ignore transient permission/network hiccups silently
+      }
+    );
+
+    return () => unsub();
+  }, [authReady, user]);
 
   const isAdmin = useMemo(() => {
     if (!user || !user.emailVerified) return false;
@@ -635,6 +727,12 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
 
   const clearAuthError = useCallback(() => setAuthError(null), []);
   const dismissCreditBonusNotice = useCallback(() => setCreditBonusNotice(null), []);
+  const dismissSupportReplyNotice = useCallback(() => setSupportReplyNotice(null), []);
+  const enableNotifications = useCallback(async () => {
+    const perm = await requestBrowserNotificationPermission();
+    setNotificationPermission(perm);
+    return perm;
+  }, []);
 
   const value = useMemo<FirebaseContextValue>(
     () => ({
@@ -650,6 +748,11 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       paymentSettings,
       creditBonusNotice,
       dismissCreditBonusNotice,
+      unreadSupportCount,
+      supportReplyNotice,
+      dismissSupportReplyNotice,
+      notificationPermission,
+      enableNotifications,
       signInWithGoogle,
       signOutUser,
       refreshProfile,
@@ -671,6 +774,11 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       paymentSettings,
       creditBonusNotice,
       dismissCreditBonusNotice,
+      unreadSupportCount,
+      supportReplyNotice,
+      dismissSupportReplyNotice,
+      notificationPermission,
+      enableNotifications,
       signInWithGoogle,
       signOutUser,
       refreshProfile,

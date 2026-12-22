@@ -32,7 +32,7 @@ export function Sidebar({
   onOpenUpgrade,
   onOpenInstall,
 }: SidebarProps) {
-  const { user, profile, isAdmin, authBusy, signInWithGoogle, signOutUser } = useFirebase();
+  const { user, profile, isAdmin, authBusy, signInWithGoogle, signOutUser, unreadSupportCount } = useFirebase();
 
   const navItems: Array<{ id: NavPage; label: string; icon: typeof Home; adminOnly?: boolean }> = [
     { id: 'home', label: 'Studio & Home', icon: Home },
@@ -85,13 +85,14 @@ export function Sidebar({
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = activePage === item.id;
+          const badge = item.id === 'support' && unreadSupportCount > 0 ? unreadSupportCount : 0;
           return (
             <button
               key={item.id}
               type="button"
               onClick={() => go(item.id)}
               aria-current={active ? 'page' : undefined}
-              className={`w-full min-h-[44px] px-3 rounded-xl flex items-center gap-3 text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`w-full min-h-[44px] px-3 rounded-xl flex items-center justify-between gap-2 text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 active
                   ? 'bg-[#3730A3] text-white'
                   : item.adminOnly
@@ -99,8 +100,19 @@ export function Sidebar({
                   : 'text-[#4E5369] hover:text-[#141624] hover:bg-[#F8F9FC]'
               }`}
             >
-              <Icon className="h-4.5 w-4.5 shrink-0" strokeWidth={active ? 2.2 : 1.9} />
-              <span className="truncate">{item.label}</span>
+              <span className="flex items-center gap-3 min-w-0">
+                <Icon className="h-4.5 w-4.5 shrink-0" strokeWidth={active ? 2.2 : 1.9} />
+                <span className="truncate">{item.label}</span>
+              </span>
+              {badge > 0 && (
+                <span
+                  className={`h-5 min-w-5 px-1.5 rounded-full text-[11px] font-bold inline-flex items-center justify-center shrink-0 ${
+                    active ? 'bg-white text-[#3730A3]' : 'bg-[#0D9488] text-white'
+                  }`}
+                >
+                  {badge}
+                </span>
+              )}
             </button>
           );
         })}

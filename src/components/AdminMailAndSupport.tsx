@@ -1268,30 +1268,63 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
 interface AdminTicketsTabProps {
   pinToken: string | null;
   flash: (kind: 'ok' | 'err', text: string) => void;
+  tickets?: SupportTicket[];
+  ticketsError?: string | null;
+  focusTicketId?: string | null;
+  onClearFocusTicket?: () => void;
 }
 
-export function AdminTicketsTab({ pinToken, flash }: AdminTicketsTabProps) {
+export function AdminTicketsTab({
+  pinToken,
+  flash,
+  tickets: liftedTickets,
+  ticketsError: liftedError,
+  focusTicketId,
+  onClearFocusTicket,
+}: AdminTicketsTabProps) {
   const { user, isAdmin, getIdToken } = useFirebase();
-  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [localTickets, setLocalTickets] = useState<SupportTicket[]>([]);
+  const [localError, setLocalError] = useState<string | null>(null);
   const [filter, setFilter] = useState<'all' | 'open' | 'replied' | 'closed'>('all');
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [messages, setMessages] = useState<TicketMessage[]>([]);
   const [replyText, setReplyText] = useState('');
   const [sending, setSending] = useState(false);
 
+  const tickets = liftedTickets ?? localTickets;
+  const ticketsError = liftedError ?? localError;
+
   useEffect(() => {
-    if (!isAdmin) return;
+    if (liftedTickets !== undefined || !isAdmin) return;
     const unsub = onSnapshot(
       query(collection(db, 'supportTickets'), limit(100)),
       (snap) => {
         const rows = snap.docs.map((d) => d.data() as SupportTicket);
         rows.sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
-        setTickets(rows);
+        setLocalTickets(rows);
+        setLocalError(null);
       },
-      (err) => console.error('Admin tickets error:', err)
+      (err) => {
+        console.error('Admin tickets error:', err);
+        setLocalError(`Could not load support tickets: ${err.message}`);
+      }
     );
     return () => unsub();
-  }, [isAdmin]);
+  }, [isAdmin, liftedTickets]);
+
+  // Auto-open ticket clicked from the live admin notification banner
+  useEffect(() => {
+    if (!focusTicketId) return;
+    setSelectedTicketId(focusTicketId);
+    setFilter('all');
+    if (isAdmin) {
+      void updateDoc(doc(db, 'supportTickets', focusTicketId), {
+        unreadForAdmin: false,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+    onClearFocusTicket?.();
+  }, [focusTicketId, isAdmin, onClearFocusTicket]);
 
   useEffect(() => {
     if (!isAdmin || !selectedTicketId) {
@@ -1412,6 +1445,22 @@ export function AdminTicketsTab({ pinToken, flash }: AdminTicketsTabProps) {
 
   return (
     <div className="space-y-4">
+      {!isAdmin && (
+        <div className="rounded-xl bg-[#FFFBEB] border border-[#FCD34D]/70 px-4 py-3 text-xs text-[#92400E] flex items-start gap-2 leading-relaxed">
+          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-[#D97706]" />
+          <span>
+            Sign in as <strong className="font-semibold">motionflyai@gmail.com</strong> in the bottom-left sidebar to load live user support chats and send replies{user?.email ? ` (currently signed in as ${user.email})` : ''}.
+          </span>
+        </div>
+      )}
+
+      {ticketsError && (
+        <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-4 py-3 text-xs text-[#991B1B] flex items-start gap-2 leading-relaxed">
+          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+          <span>{ticketsError}</span>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center gap-1.5">
         {(['all', 'open', 'replied', 'closed'] as const).map((f) => (
           <button
