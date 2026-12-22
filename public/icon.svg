@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3730A3"/>
+      <stop offset="55%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#0D9488"/>
+    </linearGradient>
+    <linearGradient id="play" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E0E7FF"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <!-- Film frame corners -->
+  <rect x="116" y="128" width="280" height="256" rx="48" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="18"/>
+  <!-- Motion wing play button -->
+  <path d="M214 188 L338 256 L214 324 Z" fill="url(#play)" stroke="#FFFFFF" stroke-width="14" stroke-linejoin="round"/>
+  <!-- Accent spark bar -->
+  <circle cx="358" cy="172" r="18" fill="#F59E0B"/>
+</svg>

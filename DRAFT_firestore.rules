@@ -1,0 +1,321 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared Security Primitives ----
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'getfixfly@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // ---- Entity Validation Blueprints ----
+    function isValidAdminMember(data) {
+      return data.keys().hasAll(['uid', 'email', 'addedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'addedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() <= 120
+        && data.addedAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'role', 'planId',
+          'creditsRemaining', 'freeVideoUsed', 'totalVideosCreated', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'photoURL', 'role', 'planId',
+          'creditsRemaining', 'freeVideoUsed', 'totalVideosCreated', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() <= 120
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 600))
+        && data.role in ['user', 'admin']
+        && isValidId(data.planId)
+        && data.creditsRemaining is int && data.creditsRemaining >= 0 && data.creditsRemaining <= 100000
+        && data.freeVideoUsed is bool
+        && data.totalVideosCreated is int && data.totalVideosCreated >= 0 && data.totalVideosCreated <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVideoRecord(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'inputType', 'durationMs',
+          'style', 'musicEnabled', 'format', 'language', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'inputType', 'durationMs',
+          'style', 'musicEnabled', 'format', 'language', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && data.inputType in ['script', 'audio']
+        && data.durationMs is int && data.durationMs >= 1000 && data.durationMs <= 41000
+        && data.style in ['auto', 'clean', 'bold', 'infographic']
+        && data.musicEnabled is bool
+        && data.format in ['mp4', 'webm']
+        && data.language in ['hi', 'hinglish', 'en', 'auto']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlan(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'priceInr', 'videoCredits', 'maxSeconds',
+          'watermarkFree', 'description', 'active', 'sortOrder', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'priceInr', 'videoCredits', 'maxSeconds',
+          'watermarkFree', 'description', 'active', 'sortOrder', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 40
+        && data.priceInr is int && data.priceInr >= 0 && data.priceInr <= 1000000
+        && data.videoCredits is int && data.videoCredits >= 1 && data.videoCredits <= 100000
+        && data.maxSeconds is int && data.maxSeconds >= 5 && data.maxSeconds <= 120
+        && data.watermarkFree is bool
+        && data.description is string && data.description.size() <= 160
+        && data.active is bool
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubscription(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userEmail', 'planId', 'planName',
+          'priceInr', 'creditsGranted', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userEmail', 'planId', 'planName',
+          'priceInr', 'creditsGranted', 'status', 'paymentNote', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userEmail is string && data.userEmail.size() <= 120
+        && isValidId(data.planId)
+        && data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 40
+        && data.priceInr is int && data.priceInr >= 0 && data.priceInr <= 1000000
+        && data.creditsGranted is int && data.creditsGranted >= 1 && data.creditsGranted <= 100000
+        && data.status in ['pending', 'active', 'rejected', 'cancelled']
+        && (!('paymentNote' in data) || (data.paymentNote is string && data.paymentNote.size() <= 240))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSample(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'description', 'script', 'style',
+          'durationSec', 'category', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'description', 'script', 'style',
+          'durationSec', 'category', 'videoUrl', 'cloudinaryPublicId',
+          'thumbnailUrl', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.description is string && data.description.size() <= 200
+        && data.script is string && data.script.size() <= 1600
+        && data.style in ['auto', 'clean', 'bold', 'infographic']
+        && data.durationSec is int && data.durationSec >= 1 && data.durationSec <= 120
+        && data.category is string && data.category.size() <= 40
+        && (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 600))
+        && (!('cloudinaryPublicId' in data) || (data.cloudinaryPublicId is string && data.cloudinaryPublicId.size() <= 200))
+        && (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 600))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidContactMessage(data) {
+      return data.keys().hasAll(['id', 'name', 'email', 'message', 'createdAt'])
+        && data.keys().hasOnly(['id', 'name', 'email', 'message', 'createdAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.message is string && data.message.size() >= 5 && data.message.size() <= 1200
+        && data.createdAt is timestamp;
+    }
+
+    // ---- Startup Connectivity Probe ----
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // ---- Admin Membership ----
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(uid) && isAdmin() && isValidAdminMember(incoming()) && incoming().uid == uid;
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // ---- Users (PII isolated to owner & admin) ----
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().role == 'user'
+        && incoming().planId == 'free'
+        && incoming().creditsRemaining == 1
+        && incoming().freeVideoUsed == false
+        && incoming().totalVideosCreated == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId) && (
+              // Action 1: Update display profile only
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']) ||
+              // Action 2: Consume exactly 1 credit upon generating a video (never mint credits)
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['creditsRemaining', 'freeVideoUsed', 'totalVideosCreated', 'updatedAt'])
+                && existing().creditsRemaining >= 1
+                && incoming().creditsRemaining == existing().creditsRemaining - 1
+                && incoming().totalVideosCreated == existing().totalVideosCreated + 1
+                && incoming().freeVideoUsed == true
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // ---- User Videos ----
+    match /videos/{videoId} {
+      allow get: if isValidId(videoId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (isAdmin() || (isVerified() && resource.data.ownerId == request.auth.uid));
+      allow create: if isValidId(videoId)
+        && isVerified()
+        && isValidVideoRecord(incoming())
+        && incoming().id == videoId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(videoId)
+        && isValidVideoRecord(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']))
+        );
+      allow delete: if isValidId(videoId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    // ---- Public Pricing Plans (admin managed) ----
+    match /plans/{planId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(planId)
+        && isAdmin()
+        && isValidPlan(incoming())
+        && incoming().id == planId
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(planId) && isAdmin();
+    }
+
+    // ---- Subscription Purchase Requests ----
+    match /subscriptions/{subId} {
+      allow get: if isValidId(subId) && (isOwner(existing().userId) || isAdmin());
+      allow list: if isSignedIn() && (isAdmin() || (isVerified() && resource.data.userId == request.auth.uid));
+      allow create: if isValidId(subId)
+        && isVerified()
+        && isValidSubscription(incoming())
+        && incoming().id == subId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/plans/$(incoming().planId))
+        && incoming().priceInr == get(/databases/$(database)/documents/plans/$(incoming().planId)).data.priceInr
+        && incoming().creditsGranted == get(/databases/$(database)/documents/plans/$(incoming().planId)).data.videoCredits
+        && incoming().planName == get(/databases/$(database)/documents/plans/$(incoming().planId)).data.name
+        && get(/databases/$(database)/documents/plans/$(incoming().planId)).data.active == true;
+      allow update: if isValidId(subId)
+        && isAdmin()
+        && isValidSubscription(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentNote', 'updatedAt']);
+      allow delete: if isValidId(subId) && isAdmin();
+    }
+
+    // ---- Sample Showcase Videos (public read, admin manage) ----
+    match /samples/{sampleId} {
+      allow get, list: if true;
+      allow create: if isValidId(sampleId)
+        && isAdmin()
+        && isValidSample(incoming())
+        && incoming().id == sampleId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(sampleId)
+        && isAdmin()
+        && isValidSample(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'script', 'style', 'durationSec',
+          'category', 'videoUrl', 'cloudinaryPublicId', 'thumbnailUrl', 'updatedAt'
+        ]);
+      allow delete: if isValidId(sampleId) && isAdmin();
+    }
+
+    // ---- Contact Messages (public submit, admin read/delete) ----
+    match /contactMessages/{msgId} {
+      allow create: if isValidId(msgId)
+        && isValidContactMessage(incoming())
+        && incoming().id == msgId
+        && incoming().createdAt == request.time;
+      allow get, list, delete: if isAdmin();
+      allow update: if false;
+    }
+  }
+}

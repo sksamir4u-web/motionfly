@@ -13,7 +13,7 @@ export interface AudioValidationResult {
   fix?: string;
 }
 
-const MAX_GRACE_DURATION_MS = APP_CONFIG.maxDurationMs + 500; // 30.5s decoder rounding grace
+const MAX_GRACE_DURATION_MS = APP_CONFIG.maxDurationMs + 500; // 40.5s decoder rounding grace
 
 /**
  * Inspects binary magic bytes rather than trusting browser MIME headers or file extensions.
@@ -149,7 +149,7 @@ export function validateAudioUpload(
       ok: false,
       code: 'FILE_TOO_LARGE',
       message: 'Audio file is larger than 20 MB.',
-      fix: 'Trim to 30 seconds or save as a standard MP3/M4A file under 20 MB.',
+      fix: 'Trim to 40 seconds or save as a standard MP3/M4A file under 20 MB.',
     };
   }
 
@@ -196,8 +196,8 @@ export function validateAudioUpload(
       ok: false,
       code: 'TOO_LONG',
       durationMs,
-      message: `Recording is ${(durationMs / 1000).toFixed(1)} seconds long (max 30 seconds).`,
-      fix: 'Trim the clip to 30 seconds or shorter and upload it again.',
+      message: `Recording is ${(durationMs / 1000).toFixed(1)} seconds long (max 40 seconds).`,
+      fix: 'Trim the clip to 40 seconds or shorter and upload it again.',
     };
   }
 

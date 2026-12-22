@@ -1,0 +1,132 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const ADMIN_EMAIL = 'getfixfly@gmail.com';
+const SAMPLE_FOLDER = 'aimotionfly/samples';
+const GOOGLE_CERTS_URL = 'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+let certCache: { expiresAt: number; certs: Record<string, string> } | null = null;
+let cachedProjectId: string | null | undefined;
+
+function getFirebaseProjectId(): string | null {
+  if (cachedProjectId !== undefined) return cachedProjectId;
+  try {
+    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (!fs.existsSync(configPath)) {
+      cachedProjectId = null;
+      return null;
+    }
+    const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { projectId?: string };
+    cachedProjectId = parsed.projectId || null;
+    return cachedProjectId;
+  } catch {
+    cachedProjectId = null;
+    return null;
+  }
+}
+
+export function isCloudinaryConfigured(): boolean {
+  return Boolean(
+    process.env.CLOUDINARY_CLOUD_NAME?.trim() &&
+      process.env.CLOUDINARY_API_KEY?.trim() &&
+      process.env.CLOUDINARY_API_SECRET?.trim()
+  );
+}
+
+async function getGoogleCerts(): Promise<Record<string, string>> {
+  if (certCache && Date.now() < certCache.expiresAt) return certCache.certs;
+  const res = await fetch(GOOGLE_CERTS_URL);
+  if (!res.ok) throw new Error('Could not fetch Google token certificates');
+  const certs = (await res.json()) as Record<string, string>;
+  certCache = { expiresAt: Date.now() + 60 * 60 * 1000, certs };
+  return certs;
+}
+
+export async function verifyFirebaseAdminBearer(authHeader: string | undefined): Promise<{ ok: boolean; email?: string; reason?: string }> {
+  if (!authHeader?.startsWith('Bearer ')) {
+    return { ok: false, reason: 'Missing Firebase sign-in token.' };
+  }
+  const token = authHeader.slice(7).trim();
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    return { ok: false, reason: 'Malformed authentication token.' };
+  }
+  const projectId = getFirebaseProjectId();
+  if (!projectId) {
+    return { ok: false, reason: 'Firebase project configuration not found on server.' };
+  }
+
+  try {
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as { alg?: string; kid?: string };
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+      iss?: string;
+      aud?: string;
+      exp?: number;
+      email?: string;
+      email_verified?: boolean;
+    };
+
+    if (header.alg !== 'RS256' || !header.kid) {
+      return { ok: false, reason: 'Unsupported token algorithm.' };
+    }
+    const certs = await getGoogleCerts();
+    const cert = certs[header.kid];
+    if (!cert) {
+      return { ok: false, reason: 'Unrecognized signing certificate.' };
+    }
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+    const validSig = verifier.verify(cert, Buffer.from(parts[2], 'base64url'));
+    if (!validSig) {
+      return { ok: false, reason: 'Invalid token signature.' };
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      payload.iss !== `https://securetoken.google.com/${projectId}` ||
+      payload.aud !== projectId ||
+      typeof payload.exp !== 'number' ||
+      payload.exp <= nowSec
+    ) {
+      return { ok: false, reason: 'Token expired or project mismatch.' };
+    }
+
+    if (!payload.email_verified || String(payload.email || '').toLowerCase() !== ADMIN_EMAIL) {
+      return { ok: false, reason: 'Admin access is required to upload sample videos.' };
+    }
+
+    return { ok: true, email: payload.email };
+  } catch {
+    return { ok: false, reason: 'Could not verify admin authentication token.' };
+  }
+}
+
+export interface CloudinarySignPayload {
+  cloudName: string;
+  apiKey: string;
+  timestamp: number;
+  folder: string;
+  signature: string;
+}
+
+export function createCloudinaryUploadSignature(): CloudinarySignPayload | null {
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
+  const apiKey = process.env.CLOUDINARY_API_KEY?.trim();
+  const apiSecret = process.env.CLOUDINARY_API_SECRET?.trim();
+  if (!cloudName || !apiKey || !apiSecret) return null;
+
+  const timestamp = Math.floor(Date.now() / 1000);
+  const toSign = `folder=${SAMPLE_FOLDER}&timestamp=${timestamp}${apiSecret}`;
+  const signature = crypto.createHash('sha1').update(toSign).digest('hex');
+
+  return {
+    cloudName,
+    apiKey,
+    timestamp,
+    folder: SAMPLE_FOLDER,
+    signature,
+  };
+}

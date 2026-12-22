@@ -1,11 +1,11 @@
 import { z } from 'zod';
 
 export const APP_CONFIG = {
-  appName: 'MotionFly AI',
-  maxDurationMs: 30000,
+  appName: 'Ai Motion Fly',
+  maxDurationMs: 40000,
   minDurationMs: 1200,
   maxAudioBytes: 20 * 1024 * 1024, // 20 MB
-  maxScriptChars: 1200,
+  maxScriptChars: 1600,
   fps: 30,
   defaultWidth: 1080, // Instagram Reel 9:16 default
   defaultHeight: 1920,

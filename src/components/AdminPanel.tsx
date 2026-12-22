@@ -1,0 +1,878 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  CloudUpload,
+  CreditCard,
+  Database,
+  Film,
+  Mail,
+  Plus,
+  ShieldCheck,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import { useFirebase } from '../lib/firebaseContext.tsx';
+import {
+  DEFAULT_PLANS,
+  DEFAULT_SAMPLES,
+  formatTimestamp,
+  type ContactMessage,
+  type SampleVideo,
+  type SubscriptionOrder,
+  type SubscriptionPlan,
+  type UserProfile,
+} from '../lib/defaults.ts';
+import type { StylePreset } from '../shared/sceneSchema.ts';
+
+type AdminTab = 'overview' | 'users' | 'subscriptions' | 'plans' | 'samples' | 'messages';
+
+function slugifyId(input: string, fallbackPrefix: string): string {
+  const clean = input
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 40);
+  return clean || `${fallbackPrefix}-${Date.now()}`;
+}
+
+export function AdminPanel() {
+  const { user, isAdmin, authReady, getIdToken } = useFirebase();
+  const [tab, setTab] = useState<AdminTab>('overview');
+  const [statusBanner, setStatusBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [orders, setOrders] = useState<SubscriptionOrder[]>([]);
+  const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
+  const [samples, setSamples] = useState<SampleVideo[]>([]);
+  const [messages, setMessages] = useState<ContactMessage[]>([]);
+
+  // Credit editor state
+  const [editingUserId, setEditingUserId] = useState<string | null>(null);
+  const [editCredits, setEditCredits] = useState('1');
+  const [editPlanId, setEditPlanId] = useState('free');
+
+  // Plan creator state
+  const [planName, setPlanName] = useState('');
+  const [planPrice, setPlanPrice] = useState('199');
+  const [planCredits, setPlanCredits] = useState('10');
+  const [planDesc, setPlanDesc] = useState('');
+
+  // Sample creator + Cloudinary upload state
+  const [sampleTitle, setSampleTitle] = useState('');
+  const [sampleCategory, setSampleCategory] = useState('Creator Tip');
+  const [sampleDesc, setSampleDesc] = useState('');
+  const [sampleScript, setSampleScript] = useState('');
+  const [sampleStyle, setSampleStyle] = useState<StylePreset>('clean');
+  const [sampleDuration, setSampleDuration] = useState('15');
+  const [sampleVideoUrl, setSampleVideoUrl] = useState('');
+  const [samplePublicId, setSamplePublicId] = useState('');
+  const [sampleThumbUrl, setSampleThumbUrl] = useState('');
+  const [uploadingVideo, setUploadingVideo] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const videoFileRef = useRef<HTMLInputElement | null>(null);
+  const [seeding, setSeeding] = useState(false);
+
+  const flash = (kind: 'ok' | 'err', text: string) => {
+    setStatusBanner({ kind, text });
+    window.setTimeout(() => setStatusBanner(null), 5000);
+  };
+
+  useEffect(() => {
+    if (!authReady || !isAdmin) return;
+
+    const unsubs = [
+      onSnapshot(
+        query(collection(db, 'users'), orderBy('createdAt', 'desc')),
+        (snap) => setUsers(snap.docs.map((d) => d.data() as UserProfile)),
+        (err) => console.error('Admin users error:', err)
+      ),
+      onSnapshot(
+        query(collection(db, 'subscriptions'), orderBy('createdAt', 'desc')),
+        (snap) => setOrders(snap.docs.map((d) => d.data() as SubscriptionOrder)),
+        (err) => console.error('Admin orders error:', err)
+      ),
+      onSnapshot(
+        query(collection(db, 'plans'), orderBy('sortOrder', 'asc')),
+        (snap) => setPlans(snap.docs.map((d) => d.data() as SubscriptionPlan)),
+        (err) => console.error('Admin plans error:', err)
+      ),
+      onSnapshot(
+        query(collection(db, 'samples'), orderBy('createdAt', 'desc')),
+        (snap) => setSamples(snap.docs.map((d) => d.data() as SampleVideo)),
+        (err) => console.error('Admin samples error:', err)
+      ),
+      onSnapshot(
+        query(collection(db, 'contactMessages'), orderBy('createdAt', 'desc')),
+        (snap) => setMessages(snap.docs.map((d) => d.data() as ContactMessage)),
+        (err) => console.error('Admin messages error:', err)
+      ),
+    ];
+
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, [authReady, isAdmin]);
+
+  if (!authReady) {
+    return <div className="max-w-5xl mx-auto px-4 py-16 text-sm text-[#4E5369]">Checking permissions…</div>;
+  }
+
+  if (!user || !isAdmin) {
+    return (
+      <div className="max-w-lg mx-auto px-4 py-16 text-center space-y-3">
+        <ShieldCheck className="h-10 w-10 text-[#B91C1C] mx-auto" />
+        <h1 className="font-display text-2xl font-extrabold text-[#141624]">Admin Access Required</h1>
+        <p className="text-sm text-[#4E5369]">
+          Sign in with the authorized administrator Google account to manage users, plans, orders, and Cloudinary sample videos.
+        </p>
+      </div>
+    );
+  }
+
+  const handleSeedDefaults = async () => {
+    setSeeding(true);
+    try {
+      const batch = writeBatch(db);
+      for (const p of DEFAULT_PLANS) {
+        batch.set(
+          doc(db, 'plans', p.id),
+          { ...p, updatedAt: serverTimestamp() },
+          { merge: true }
+        );
+      }
+      for (const s of DEFAULT_SAMPLES) {
+        batch.set(
+          doc(db, 'samples', s.id),
+          {
+            ...s,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+      await batch.commit();
+      flash('ok', 'Default 4 pricing plans and 2 sample reels seeded to Firestore.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'plans/samples');
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const handleApproveOrder = async (order: SubscriptionOrder) => {
+    const targetUser = users.find((u) => u.uid === order.userId);
+    if (!targetUser) {
+      flash('err', 'User profile not found for this order.');
+      return;
+    }
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'subscriptions', order.id), {
+        status: 'active',
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'users', targetUser.uid), {
+        planId: order.planId,
+        creditsRemaining: (targetUser.creditsRemaining || 0) + order.creditsGranted,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      flash('ok', `Approved ${order.planName} for ${order.userEmail} (+${order.creditsGranted} credits).`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `subscriptions/${order.id}`);
+    }
+  };
+
+  const handleRejectOrder = async (order: SubscriptionOrder) => {
+    try {
+      await updateDoc(doc(db, 'subscriptions', order.id), {
+        status: 'rejected',
+        updatedAt: serverTimestamp(),
+      });
+      flash('ok', `Marked order for ${order.userEmail} as rejected.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `subscriptions/${order.id}`);
+    }
+  };
+
+  const handleSaveUserEdit = async (u: UserProfile) => {
+    const credits = Math.max(0, Math.min(100000, Math.round(Number(editCredits) || 0)));
+    const safePlan = slugifyId(editPlanId || 'free', 'free');
+    try {
+      await updateDoc(doc(db, 'users', u.uid), {
+        creditsRemaining: credits,
+        planId: safePlan,
+        updatedAt: serverTimestamp(),
+      });
+      setEditingUserId(null);
+      flash('ok', `Updated ${u.email}: ${credits} credits (${safePlan}).`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${u.uid}`);
+    }
+  };
+
+  const handleAddPlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = planName.trim();
+    if (!trimmed) return;
+    const id = slugifyId(trimmed, 'plan');
+    try {
+      await setDoc(doc(db, 'plans', id), {
+        id,
+        name: trimmed.slice(0, 40),
+        priceInr: Math.max(0, Math.round(Number(planPrice) || 0)),
+        videoCredits: Math.max(1, Math.round(Number(planCredits) || 1)),
+        maxSeconds: 40,
+        watermarkFree: true,
+        description: (planDesc.trim() || `${planCredits} videos · Up to 40s · No watermark`).slice(0, 160),
+        active: true,
+        sortOrder: plans.length,
+        updatedAt: serverTimestamp(),
+      });
+      setPlanName('');
+      setPlanDesc('');
+      flash('ok', `Plan "${trimmed}" saved.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `plans/${id}`);
+    }
+  };
+
+  const handleCloudinaryUpload = async (file: File) => {
+    setUploadNotice(null);
+    if (!file.type.startsWith('video/')) {
+      setUploadNotice('Please select an MP4, WebM, or MOV video file.');
+      return;
+    }
+    setUploadingVideo(true);
+    setUploadProgress(0);
+    try {
+      const idToken = await getIdToken(true);
+      if (!idToken) {
+        setUploadNotice('Could not read your Firebase admin sign-in token. Please sign in again.');
+        return;
+      }
+
+      const signRes = await fetch('/api/cloudinary/sign', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      const signData = (await signRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        cloudName?: string;
+        apiKey?: string;
+        timestamp?: number;
+        folder?: string;
+        signature?: string;
+        message?: string;
+        fix?: string;
+      };
+
+      if (!signRes.ok || !signData.ok || !signData.cloudName || !signData.signature) {
+        setUploadNotice(
+          `${signData.message || 'Cloudinary upload signature failed.'}${signData.fix ? ` ${signData.fix}` : ''}`
+        );
+        return;
+      }
+
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('api_key', signData.apiKey || '');
+      fd.append('timestamp', String(signData.timestamp || ''));
+      fd.append('folder', signData.folder || 'aimotionfly/samples');
+      fd.append('signature', signData.signature);
+
+      const uploadUrl = `https://api.cloudinary.com/v1_1/${encodeURIComponent(signData.cloudName)}/video/upload`;
+
+      const uploaded = await new Promise<{ secure_url?: string; public_id?: string; duration?: number }>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', uploadUrl);
+        xhr.upload.onprogress = (evt) => {
+          if (evt.lengthComputable) {
+            setUploadProgress(Math.round((evt.loaded / evt.total) * 100));
+          }
+        };
+        xhr.onload = () => {
+          try {
+            const parsed = JSON.parse(xhr.responseText || '{}') as {
+              secure_url?: string;
+              public_id?: string;
+              duration?: number;
+              error?: { message?: string };
+            };
+            if (xhr.status >= 200 && xhr.status < 300 && parsed.secure_url) {
+              resolve(parsed);
+            } else {
+              reject(new Error(parsed.error?.message || `Cloudinary rejected upload (HTTP ${xhr.status}).`));
+            }
+          } catch {
+            reject(new Error(`Unexpected response from Cloudinary (HTTP ${xhr.status}).`));
+          }
+        };
+        xhr.onerror = () => reject(new Error('Network error while uploading to Cloudinary.'));
+        xhr.send(fd);
+      });
+
+      setSampleVideoUrl(uploaded.secure_url || '');
+      setSamplePublicId(uploaded.public_id || '');
+      if (uploaded.duration && uploaded.duration >= 1) {
+        setSampleDuration(String(Math.min(120, Math.round(uploaded.duration))));
+      }
+      if (uploaded.secure_url && uploaded.secure_url.includes('/video/upload/')) {
+        setSampleThumbUrl(uploaded.secure_url.replace(/\.[a-z0-9]+(\?.*)?$/i, '.jpg'));
+      }
+      setUploadNotice('Video uploaded to Cloudinary! Fill title/script and click Save Sample Video.');
+    } catch (err) {
+      setUploadNotice(err instanceof Error ? err.message : 'Cloudinary upload failed.');
+    } finally {
+      setUploadingVideo(false);
+      if (videoFileRef.current) videoFileRef.current.value = '';
+    }
+  };
+
+  const handleSaveSample = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = sampleTitle.trim();
+    if (!title) return;
+    const id = `smp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const payload: Record<string, unknown> = {
+      id,
+      title: title.slice(0, 80),
+      description: (sampleDesc.trim() || 'Sample vertical video made with Ai Motion Fly.').slice(0, 200),
+      script: (sampleScript.trim() || title).slice(0, 1600),
+      style: sampleStyle,
+      durationSec: Math.max(1, Math.min(120, Math.round(Number(sampleDuration) || 15))),
+      category: (sampleCategory.trim() || 'Showcase').slice(0, 40),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (sampleVideoUrl.trim()) payload.videoUrl = sampleVideoUrl.trim().slice(0, 600);
+    if (samplePublicId.trim()) payload.cloudinaryPublicId = samplePublicId.trim().slice(0, 200);
+    if (sampleThumbUrl.trim()) payload.thumbnailUrl = sampleThumbUrl.trim().slice(0, 600);
+
+    try {
+      await setDoc(doc(db, 'samples', id), payload);
+      setSampleTitle('');
+      setSampleDesc('');
+      setSampleScript('');
+      setSampleVideoUrl('');
+      setSamplePublicId('');
+      setSampleThumbUrl('');
+      setUploadNotice(null);
+      flash('ok', `Sample video "${title}" added.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `samples/${id}`);
+    }
+  };
+
+  const pendingOrdersCount = orders.filter((o) => o.status === 'pending').length;
+
+  const tabs: Array<{ id: AdminTab; label: string; icon: typeof Users }> = [
+    { id: 'overview', label: 'Overview', icon: Database },
+    { id: 'users', label: `Users (${users.length})`, icon: Users },
+    { id: 'subscriptions', label: `Orders (${pendingOrdersCount})`, icon: CreditCard },
+    { id: 'plans', label: `Plans (${plans.length})`, icon: ShieldCheck },
+    { id: 'samples', label: `Samples (${samples.length})`, icon: Film },
+    { id: 'messages', label: `Inbox (${messages.length})`, icon: Mail },
+  ];
+
+  return (
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6 animate-fade-up">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <p className="text-xs font-bold uppercase tracking-wider text-[#0D9488]">Admin Console</p>
+          <h1 className="font-display text-3xl font-extrabold text-[#141624]">Ai Motion Fly Management</h1>
+        </div>
+        <button
+          type="button"
+          disabled={seeding}
+          onClick={() => void handleSeedDefaults()}
+          className="min-h-[42px] px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+        >
+          <Database className="h-4 w-4" />
+          {seeding ? 'Seeding…' : 'Seed Default Plans & Samples'}
+        </button>
+      </div>
+
+      {statusBanner && (
+        <div
+          className={`rounded-xl px-4 py-3 text-sm flex items-center gap-2 border ${
+            statusBanner.kind === 'ok'
+              ? 'bg-[#F0FDFA] border-[#0D9488]/25 text-[#0F766E]'
+              : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+          }`}
+        >
+          {statusBanner.kind === 'ok' ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <AlertCircle className="h-4 w-4 shrink-0" />}
+          <span>{statusBanner.text}</span>
+        </div>
+      )}
+
+      {/* Navigation tabs */}
+      <div className="flex gap-1.5 overflow-x-auto pb-1 border-b border-[#141624]/8">
+        {tabs.map((t) => {
+          const Icon = t.icon;
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`min-h-[42px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                active
+                  ? 'bg-[#141624] text-white'
+                  : 'text-[#4E5369] hover:text-[#141624] hover:bg-white'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {tab === 'overview' && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          {[
+            { label: 'Total Users', value: users.length, color: 'text-[#141624]' },
+            { label: 'Pending Orders', value: pendingOrdersCount, color: 'text-[#B45309]' },
+            { label: 'Active Plans', value: plans.length, color: 'text-[#3730A3]' },
+            { label: 'Sample Reels', value: samples.length, color: 'text-[#0D9488]' },
+          ].map((stat) => (
+            <div key={stat.label} className="bg-white rounded-2xl border border-[#141624]/10 p-5">
+              <p className="text-xs text-[#4E5369]">{stat.label}</p>
+              <p className={`font-display text-3xl font-extrabold tabular-nums mt-1 ${stat.color}`}>
+                {stat.value}
+              </p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {tab === 'users' && (
+        <div className="bg-white rounded-2xl border border-[#141624]/10 overflow-x-auto">
+          <table className="w-full text-sm text-left min-w-[640px]">
+            <thead>
+              <tr className="border-b border-[#141624]/8 text-xs text-[#737890]">
+                <th className="py-3 px-4 font-medium">User</th>
+                <th className="py-3 px-4 font-medium">Plan</th>
+                <th className="py-3 px-4 font-medium">Credits</th>
+                <th className="py-3 px-4 font-medium">Videos Made</th>
+                <th className="py-3 px-4 font-medium">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#141624]/6">
+              {users.map((u) => {
+                const isEditing = editingUserId === u.uid;
+                return (
+                  <tr key={u.uid}>
+                    <td className="py-3 px-4">
+                      <p className="font-semibold text-[#141624]">{u.displayName}</p>
+                      <p className="text-xs text-[#737890]">{u.email}</p>
+                    </td>
+                    <td className="py-3 px-4">
+                      {isEditing ? (
+                        <input
+                          type="text"
+                          value={editPlanId}
+                          onChange={(e) => setEditPlanId(e.target.value)}
+                          className="w-24 min-h-[36px] rounded-lg border border-[#141624]/15 px-2 text-xs"
+                        />
+                      ) : (
+                        <span className="capitalize font-medium">{u.planId}</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 tabular-nums">
+                      {isEditing ? (
+                        <input
+                          type="number"
+                          min={0}
+                          value={editCredits}
+                          onChange={(e) => setEditCredits(e.target.value)}
+                          className="w-20 min-h-[36px] rounded-lg border border-[#141624]/15 px-2 text-xs"
+                        />
+                      ) : (
+                        u.creditsRemaining
+                      )}
+                    </td>
+                    <td className="py-3 px-4 tabular-nums text-[#4E5369]">{u.totalVideosCreated}</td>
+                    <td className="py-3 px-4">
+                      {isEditing ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveUserEdit(u)}
+                            className="min-h-[34px] px-3 rounded-lg bg-[#0D9488] text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingUserId(null)}
+                            className="min-h-[34px] px-2 rounded-lg text-[#737890] cursor-pointer"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingUserId(u.uid);
+                            setEditCredits(String(u.creditsRemaining));
+                            setEditPlanId(u.planId);
+                          }}
+                          className="text-xs font-semibold text-[#3730A3] hover:underline cursor-pointer"
+                        >
+                          Edit Credits
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {tab === 'subscriptions' && (
+        <div className="bg-white rounded-2xl border border-[#141624]/10 overflow-x-auto">
+          <table className="w-full text-sm text-left min-w-[680px]">
+            <thead>
+              <tr className="border-b border-[#141624]/8 text-xs text-[#737890]">
+                <th className="py-3 px-4 font-medium">User</th>
+                <th className="py-3 px-4 font-medium">Plan</th>
+                <th className="py-3 px-4 font-medium">Amount / Credits</th>
+                <th className="py-3 px-4 font-medium">Note</th>
+                <th className="py-3 px-4 font-medium">Status</th>
+                <th className="py-3 px-4 font-medium">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#141624]/6">
+              {orders.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-sm text-[#4E5369]">
+                    No subscription orders yet.
+                  </td>
+                </tr>
+              ) : (
+                orders.map((o) => (
+                  <tr key={o.id}>
+                    <td className="py-3 px-4 text-xs font-medium text-[#141624]">{o.userEmail}</td>
+                    <td className="py-3 px-4 font-semibold">{o.planName}</td>
+                    <td className="py-3 px-4 tabular-nums text-xs">
+                      ₹{o.priceInr} · +{o.creditsGranted} videos
+                    </td>
+                    <td className="py-3 px-4 text-xs text-[#4E5369] max-w-[180px] truncate">
+                      {o.paymentNote || '—'}
+                    </td>
+                    <td className="py-3 px-4">
+                      <span
+                        className={`text-xs font-bold capitalize ${
+                          o.status === 'active'
+                            ? 'text-[#0D9488]'
+                            : o.status === 'pending'
+                            ? 'text-[#B45309]'
+                            : 'text-[#B91C1C]'
+                        }`}
+                      >
+                        {o.status}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4">
+                      {o.status === 'pending' ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleApproveOrder(o)}
+                            className="min-h-[34px] px-3 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleRejectOrder(o)}
+                            className="min-h-[34px] px-2.5 rounded-lg border border-[#FECACA] text-[#B91C1C] text-xs font-semibold cursor-pointer"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-[#737890]">{formatTimestamp(o.updatedAt)}</span>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {tab === 'plans' && (
+        <div className="grid lg:grid-cols-12 gap-6">
+          <form onSubmit={(e) => void handleAddPlan(e)} className="lg:col-span-5 bg-white rounded-2xl border border-[#141624]/10 p-5 space-y-3 h-fit">
+            <h2 className="font-display text-lg font-bold text-[#141624]">Create / Update Plan</h2>
+            <input
+              type="text"
+              required
+              placeholder="Plan name (e.g. Agency)"
+              value={planName}
+              onChange={(e) => setPlanName(e.target.value)}
+              className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
+            />
+            <div className="grid grid-cols-2 gap-3">
+              <input
+                type="number"
+                min={0}
+                required
+                placeholder="Price INR"
+                value={planPrice}
+                onChange={(e) => setPlanPrice(e.target.value)}
+                className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
+              />
+              <input
+                type="number"
+                min={1}
+                required
+                placeholder="Video credits"
+                value={planCredits}
+                onChange={(e) => setPlanCredits(e.target.value)}
+                className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
+              />
+            </div>
+            <input
+              type="text"
+              maxLength={160}
+              placeholder="Short description"
+              value={planDesc}
+              onChange={(e) => setPlanDesc(e.target.value)}
+              className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
+            />
+            <button
+              type="submit"
+              className="w-full min-h-[44px] rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Plus className="h-4 w-4" />
+              Save Plan
+            </button>
+          </form>
+
+          <div className="lg:col-span-7 space-y-3">
+            {plans.map((p) => (
+              <div key={p.id} className="bg-white rounded-2xl border border-[#141624]/10 p-4 flex items-center justify-between gap-4">
+                <div>
+                  <p className="font-display text-base font-bold text-[#141624]">
+                    {p.name} <span className="text-[#3730A3] tabular-nums ml-1">₹{p.priceInr}</span>
+                  </p>
+                  <p className="text-xs text-[#4E5369] tabular-nums">
+                    {p.videoCredits} videos · Max {p.maxSeconds}s · ID: {p.id}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void deleteDoc(doc(db, 'plans', p.id))}
+                  aria-label={`Delete ${p.name}`}
+                  className="h-9 w-9 rounded-lg flex items-center justify-center text-[#737890] hover:text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {tab === 'samples' && (
+        <div className="grid lg:grid-cols-12 gap-6">
+          <form onSubmit={(e) => void handleSaveSample(e)} className="lg:col-span-5 bg-white rounded-2xl border border-[#141624]/10 p-5 space-y-3.5 h-fit">
+            <h2 className="font-display text-lg font-bold text-[#141624]">Add Sample Video</h2>
+
+            {/* Direct Cloudinary Upload button */}
+            <input
+              ref={videoFileRef}
+              type="file"
+              accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
+              className="sr-only"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void handleCloudinaryUpload(file);
+              }}
+            />
+            <div className="rounded-xl border border-dashed border-[#3730A3]/35 bg-[#3730A3]/[0.03] p-4 space-y-2 text-center">
+              <button
+                type="button"
+                disabled={uploadingVideo}
+                onClick={() => videoFileRef.current?.click()}
+                className="min-h-[44px] px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
+              >
+                <CloudUpload className="h-4 w-4" />
+                {uploadingVideo ? `Uploading ${uploadProgress}%…` : 'Upload Video to Cloudinary'}
+              </button>
+              <p className="text-[11px] text-[#4E5369]">
+                Direct signed upload (bypasses Vercel 4.5 MB limit)
+              </p>
+              {uploadingVideo && (
+                <div className="h-1.5 w-full rounded-full bg-[#141624]/10 overflow-hidden">
+                  <div
+                    className="h-full bg-[#0D9488] transition-all"
+                    style={{ width: `${uploadProgress}%` }}
+                  />
+                </div>
+              )}
+              {uploadNotice && (
+                <p className="text-xs text-[#141624] bg-white rounded-lg border border-[#141624]/10 p-2 text-left leading-relaxed">
+                  {uploadNotice}
+                </p>
+              )}
+            </div>
+
+            <input
+              type="text"
+              required
+              maxLength={80}
+              placeholder="Sample title"
+              value={sampleTitle}
+              onChange={(e) => setSampleTitle(e.target.value)}
+              className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
+            />
+            <div className="grid grid-cols-2 gap-3">
+              <input
+                type="text"
+                maxLength={40}
+                placeholder="Category"
+                value={sampleCategory}
+                onChange={(e) => setSampleCategory(e.target.value)}
+                className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
+              />
+              <input
+                type="number"
+                min={1}
+                max={120}
+                placeholder="Seconds"
+                value={sampleDuration}
+                onChange={(e) => setSampleDuration(e.target.value)}
+                className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
+              />
+            </div>
+            <select
+              value={sampleStyle}
+              onChange={(e) => setSampleStyle(e.target.value as StylePreset)}
+              className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
+            >
+              <option value="clean">Style: Clean</option>
+              <option value="bold">Style: Bold</option>
+              <option value="infographic">Style: Infographic</option>
+              <option value="auto">Style: Auto</option>
+            </select>
+            <input
+              type="url"
+              placeholder="Video URL (auto-filled after Cloudinary upload)"
+              value={sampleVideoUrl}
+              onChange={(e) => setSampleVideoUrl(e.target.value)}
+              className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-xs"
+            />
+            <textarea
+              rows={2}
+              maxLength={200}
+              placeholder="Short description"
+              value={sampleDesc}
+              onChange={(e) => setSampleDesc(e.target.value)}
+              className="w-full rounded-xl border border-[#141624]/14 bg-[#F8F9FC] p-3 text-sm resize-none"
+            />
+            <textarea
+              rows={3}
+              maxLength={1600}
+              placeholder="Script shown when users click 'Try this script'"
+              value={sampleScript}
+              onChange={(e) => setSampleScript(e.target.value)}
+              className="w-full rounded-xl border border-[#141624]/14 bg-[#F8F9FC] p-3 text-sm resize-none"
+            />
+            <button
+              type="submit"
+              className="w-full min-h-[44px] rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold cursor-pointer"
+            >
+              Save Sample Video
+            </button>
+          </form>
+
+          <div className="lg:col-span-7 grid sm:grid-cols-2 gap-4 h-fit">
+            {samples.map((s) => (
+              <div key={s.id} className="bg-white rounded-2xl border border-[#141624]/10 overflow-hidden flex flex-col">
+                {s.videoUrl ? (
+                  <video src={s.videoUrl} controls preload="metadata" className="w-full aspect-video bg-[#141624] object-cover" />
+                ) : s.thumbnailUrl ? (
+                  <img src={s.thumbnailUrl} alt={s.title} referrerPolicy="no-referrer" className="w-full aspect-video object-cover" />
+                ) : null}
+                <div className="p-4 flex items-start justify-between gap-2 flex-1">
+                  <div className="min-w-0">
+                    <p className="font-display text-sm font-bold text-[#141624] truncate">{s.title}</p>
+                    <p className="text-xs text-[#4E5369] tabular-nums">
+                      {s.category} · {s.durationSec}s · {s.style}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void deleteDoc(doc(db, 'samples', s.id))}
+                    aria-label={`Delete ${s.title}`}
+                    className="h-9 w-9 rounded-lg flex items-center justify-center text-[#737890] hover:text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {tab === 'messages' && (
+        <div className="space-y-3">
+          {messages.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-[#141624]/10 p-8 text-center text-sm text-[#4E5369]">
+              No contact messages yet.
+            </div>
+          ) : (
+            messages.map((m) => (
+              <div key={m.id} className="bg-white rounded-2xl border border-[#141624]/10 p-5 flex items-start justify-between gap-4">
+                <div className="space-y-1">
+                  <p className="font-semibold text-sm text-[#141624]">
+                    {m.name} <span className="font-normal text-[#737890]">· {m.email}</span>
+                  </p>
+                  <p className="text-sm text-[#4E5369] leading-relaxed">{m.message}</p>
+                  <p className="text-[11px] text-[#737890]">{formatTimestamp(m.createdAt)}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void deleteDoc(doc(db, 'contactMessages', m.id))}
+                  aria-label="Delete message"
+                  className="h-9 w-9 rounded-lg flex items-center justify-center text-[#737890] hover:text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer shrink-0"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

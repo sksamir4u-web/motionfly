@@ -93,13 +93,13 @@ export function buildShorterDraft(text: string): string {
     const kept: string[] = [];
     for (const s of sentences) {
       const candidate = [...kept, s].join(' ');
-      if (estimateSpeakingDurationMs(candidate) <= 27500) kept.push(s);
+      if (estimateSpeakingDurationMs(candidate) <= 37500) kept.push(s);
       else break;
     }
     if (kept.length > 0 && kept.join(' ').length < cleaned.length) return kept.join(' ');
   }
   const words = splitWords(cleaned);
-  const trimmed = words.slice(0, Math.min(words.length, 60)).join(' ').replace(/[,;:]+$/, '');
+  const trimmed = words.slice(0, Math.min(words.length, 85)).join(' ').replace(/[,;:]+$/, '');
   return DEVANAGARI_RE.test(cleaned) ? `${trimmed}।` : `${trimmed}.`;
 }
 
@@ -360,7 +360,7 @@ export function buildDeterministicPlan(
     }
   }
 
-  const maxScenes = durationMs >= 22000 ? 8 : durationMs >= 14000 ? 6 : 4;
+  const maxScenes = durationMs >= 32000 ? 10 : durationMs >= 22000 ? 8 : durationMs >= 14000 ? 6 : 4;
   while (clauses.length > maxScenes) {
     const tail = clauses.pop()!;
     clauses[clauses.length - 1] = `${clauses[clauses.length - 1]} ${tail}`.trim();

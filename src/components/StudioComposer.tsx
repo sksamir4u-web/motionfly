@@ -1,0 +1,1037 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  ChevronDown,
+  Download,
+  FileAudio,
+  LogIn,
+  Pause,
+  Play,
+  Sparkles,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import {
+  APP_CONFIG,
+  VOICE_OPTIONS,
+  type ScenePlan,
+  type StylePreset,
+  type VoiceId,
+  type WordTimestamp,
+} from '../shared/sceneSchema.ts';
+import {
+  EXAMPLE_SCRIPT,
+  HINDI_EXAMPLE_SCRIPT,
+  buildDeterministicPlan,
+  buildShorterDraft,
+  estimateSpeakingDurationMs,
+} from '../shared/deterministicPlanner.ts';
+import {
+  base64WavToBlob,
+  decodeAndMeasureAudio,
+  encodeAudioBufferToCompactWavBlob,
+} from '../engine/audioMix.ts';
+import { detectExportCodec, exportVideoInBrowser } from '../engine/browserExporter.ts';
+import { VideoPreview } from './VideoPreview.tsx';
+import { useFirebase } from '../lib/firebaseContext.tsx';
+
+type ViewMode = 'create' | 'progress' | 'result';
+type InputTab = 'audio' | 'script';
+type StageKey = 'preparing_voice' | 'designing_scenes' | 'rendering' | 'checking_video';
+
+const STAGES: Array<{ key: StageKey; label: string }> = [
+  { key: 'preparing_voice', label: 'Preparing voice' },
+  { key: 'designing_scenes', label: 'Designing scenes' },
+  { key: 'rendering', label: 'Rendering' },
+  { key: 'checking_video', label: 'Checking video' },
+];
+
+interface ParsedApiResponse<T = Record<string, unknown>> {
+  isJson: boolean;
+  data: T | null;
+}
+
+async function safeParseJson<T = Record<string, unknown>>(res: Response): Promise<ParsedApiResponse<T>> {
+  const raw = await res.text();
+  if (!raw.trim()) return { isJson: false, data: null };
+  try {
+    return { isJson: true, data: JSON.parse(raw) as T };
+  } catch {
+    return { isJson: false, data: null };
+  }
+}
+
+function describeNonJsonError(res: Response, endpoint: string): { message: string; fix: string } {
+  if (res.status === 404 || res.status === 405) {
+    return {
+      message: `Backend endpoint ${endpoint} is unavailable on this deployment (HTTP ${res.status}).`,
+      fix: 'Deploy the full Express backend (api/index.ts + vercel.json) so /api/* routes are active.',
+    };
+  }
+  if (res.status === 413) {
+    return {
+      message: 'Audio file exceeded the server upload size limit (max 20 MB).',
+      fix: 'Trim the clip to 40 seconds or export as a smaller MP3 or M4A file.',
+    };
+  }
+  if (res.status === 502 || res.status === 503 || res.status === 504) {
+    return {
+      message: `The server returned HTTP ${res.status} while contacting ${endpoint}.`,
+      fix: 'The backend may be restarting or unreachable. Wait a moment and try again.',
+    };
+  }
+  return {
+    message: `Unexpected non-JSON response (HTTP ${res.status}) from ${endpoint}.`,
+    fix: 'Check that the backend API server is running and try again.',
+  };
+}
+
+interface StudioComposerProps {
+  prefillScript?: { text: string; style?: StylePreset; nonce: number } | null;
+  onOpenUpgrade: (reason?: string) => void;
+  onOpenVideos: () => void;
+}
+
+export function StudioComposer({ prefillScript, onOpenUpgrade, onOpenVideos }: StudioComposerProps) {
+  const { user, profile, authReady, authBusy, signInWithGoogle, recordGeneratedVideo } = useFirebase();
+
+  const [view, setView] = useState<ViewMode>('create');
+  const [activeTab, setActiveTab] = useState<InputTab>('script');
+
+  // Script state
+  const [script, setScript] = useState('');
+  const [voiceId, setVoiceId] = useState<VoiceId>('coral');
+  const [style, setStyle] = useState<StylePreset>('auto');
+  const [musicEnabled, setMusicEnabled] = useState(true);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+
+  // Audio state
+  const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [audioBuffer, setAudioBuffer] = useState<AudioBuffer | null>(null);
+  const [audioDurationMs, setAudioDurationMs] = useState<number>(0);
+  const [audioTranscript, setAudioTranscript] = useState<string>('');
+  const [audioWords, setAudioWords] = useState<WordTimestamp[] | undefined>(undefined);
+  const [audioTimingSource, setAudioTimingSource] = useState<'word' | 'phrase' | 'estimated'>('estimated');
+  const [audioValidating, setAudioValidating] = useState(false);
+  const [audioPlaying, setAudioPlaying] = useState(false);
+  const [audioError, setAudioError] = useState<{ message: string; fix?: string } | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Generation & result state
+  const [stage, setStage] = useState<StageKey>('preparing_voice');
+  const [renderFraction, setRenderFraction] = useState(0);
+  const [genError, setGenError] = useState<{ message: string; suggestedDraft?: string } | null>(null);
+  const [resultPlan, setResultPlan] = useState<ScenePlan | null>(null);
+  const [resultVoiceBuffer, setResultVoiceBuffer] = useState<AudioBuffer | null>(null);
+  const [resultExport, setResultExport] = useState<{ url: string; extension: 'mp4' | 'webm' } | null>(null);
+  const [savedToAccount, setSavedToAccount] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const codecInfo = useMemo(() => detectExportCodec(), []);
+  const estScriptMs = useMemo(() => estimateSpeakingDurationMs(script), [script]);
+  const scriptTooLong = estScriptMs > APP_CONFIG.maxDurationMs;
+
+  useEffect(() => {
+    if (prefillScript && prefillScript.text) {
+      setActiveTab('script');
+      setScript(prefillScript.text);
+      if (prefillScript.style) setStyle(prefillScript.style);
+      setView('create');
+      setGenError(null);
+    }
+  }, [prefillScript]);
+
+  useEffect(() => {
+    return () => {
+      if (audioUrl) URL.revokeObjectURL(audioUrl);
+    };
+  }, [audioUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (resultExport?.url) URL.revokeObjectURL(resultExport.url);
+    };
+  }, [resultExport]);
+
+  const handleClearAudio = () => {
+    if (audioUrl) URL.revokeObjectURL(audioUrl);
+    setAudioFile(null);
+    setAudioUrl(null);
+    setAudioBuffer(null);
+    setAudioDurationMs(0);
+    setAudioTranscript('');
+    setAudioWords(undefined);
+    setAudioTimingSource('estimated');
+    setAudioPlaying(false);
+    setAudioError(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const processAudioFile = async (file: File) => {
+    setAudioError(null);
+    setAudioTranscript('');
+    setAudioWords(undefined);
+
+    if (file.size === 0) {
+      setAudioError({
+        message: 'This audio file is empty (0 bytes).',
+        fix: 'Try exporting or recording the audio again as MP3, WAV, or M4A.',
+      });
+      return;
+    }
+
+    if (file.size > APP_CONFIG.maxAudioBytes) {
+      setAudioError({
+        message: 'Audio file is larger than 20 MB.',
+        fix: 'Trim to 40 seconds or save as a smaller MP3 or M4A file.',
+      });
+      return;
+    }
+
+    const extOk = /\.(mp3|wav|m4a)$/i.test(file.name);
+    const mimeOk = [
+      'audio/mpeg',
+      'audio/mp3',
+      'audio/x-mpeg',
+      'audio/wav',
+      'audio/x-wav',
+      'audio/wave',
+      'audio/vnd.wave',
+      'audio/mp4',
+      'audio/x-m4a',
+      'audio/m4a',
+      'audio/aac',
+      'audio/x-aac',
+    ].includes(file.type.toLowerCase());
+    if (!extOk && !mimeOk) {
+      setAudioError({
+        message: `Unsupported file format (${file.type || file.name.split('.').pop() || 'unknown'}).`,
+        fix: 'Upload an MP3, WAV, or M4A recording.',
+      });
+      return;
+    }
+
+    setAudioValidating(true);
+    try {
+      let decoded;
+      try {
+        decoded = await decodeAndMeasureAudio(file);
+      } catch {
+        setAudioError({
+          message: 'This audio file appears corrupt or uses an unsupported codec.',
+          fix: 'Re-export it as standard 16-bit PCM WAV, MP3, or AAC M4A and try again.',
+        });
+        return;
+      }
+
+      if (decoded.durationMs > APP_CONFIG.maxDurationMs + 500) {
+        setAudioError({
+          message: `Recording is ${(decoded.durationMs / 1000).toFixed(1)}s long (max 40 seconds).`,
+          fix: 'Trim your recording to 40 seconds or shorter and try again.',
+        });
+        return;
+      }
+
+      if (decoded.durationMs < 800) {
+        setAudioError({
+          message: 'Recording is too short (under 1 second).',
+          fix: 'Upload a clip at least 1–2 seconds long.',
+        });
+        return;
+      }
+
+      if (decoded.rms < 0.003) {
+        setAudioError({
+          message: 'This recording sounds completely silent.',
+          fix: 'Check your microphone volume and record again.',
+        });
+        return;
+      }
+
+      if (audioUrl) URL.revokeObjectURL(audioUrl);
+      setAudioFile(file);
+      setAudioUrl(URL.createObjectURL(file));
+      setAudioBuffer(decoded.buffer);
+      setAudioDurationMs(decoded.durationMs);
+
+      const VERCEL_SAFE_UPLOAD_BYTES = 4 * 1024 * 1024;
+      const uploadBlob: Blob =
+        file.size > VERCEL_SAFE_UPLOAD_BYTES
+          ? await encodeAudioBufferToCompactWavBlob(decoded.buffer, 16000)
+          : file;
+      const uploadFilename =
+        file.size > VERCEL_SAFE_UPLOAD_BYTES ? 'recording-16k.wav' : file.name;
+
+      const fd = new FormData();
+      fd.append('audio', uploadBlob, uploadFilename);
+      fd.append('clientDurationMs', String(decoded.durationMs));
+      fd.append('clientRms', String(decoded.rms));
+
+      const res = await fetch('/api/audio/process', { method: 'POST', body: fd });
+      const parsed = await safeParseJson<{
+        ok?: boolean;
+        code?: string;
+        message?: string;
+        fix?: string;
+        transcript?: string;
+        words?: WordTimestamp[];
+        timingSource?: 'word' | 'phrase' | 'estimated';
+        durationMs?: number;
+      }>(res);
+
+      if (!parsed.isJson || !parsed.data) {
+        setAudioError(describeNonJsonError(res, '/api/audio/process'));
+        return;
+      }
+
+      const data = parsed.data;
+      if (res.ok && data.ok) {
+        setAudioTranscript(data.transcript || '');
+        setAudioWords(data.words);
+        setAudioTimingSource(data.timingSource || 'estimated');
+        if (data.durationMs) setAudioDurationMs(data.durationMs);
+      } else {
+        setAudioError({
+          message: data.message || `Server rejected audio (HTTP ${res.status}).`,
+          fix: data.fix || 'Check the server configuration and try uploading again.',
+        });
+      }
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : '';
+      setAudioError({
+        message: 'Could not reach the server endpoint (/api/audio/process).',
+        fix: detail
+          ? `Network error: ${detail}. Verify the backend server is running and online.`
+          : 'Check your internet connection and verify the backend server is running.',
+      });
+    } finally {
+      setAudioValidating(false);
+    }
+  };
+
+  const triggerDownload = (url: string, title: string, ext: 'mp4' | 'webm') => {
+    const safeName =
+      title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/gi, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 32) || 'ai-motion-fly-video';
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeName}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const handleGenerate = async () => {
+    setGenError(null);
+    setSavedToAccount(false);
+
+    // Require Google login so 1 free lifetime credit is enforced per account
+    if (authReady && !user) {
+      const signedIn = await signInWithGoogle();
+      if (!signedIn) {
+        setGenError({ message: 'Sign in with Google to claim your 1 free watermark-free video (up to 40s).' });
+        return;
+      }
+    }
+
+    // Check remaining credits; prompt Pro upgrade popup if exhausted
+    if (profile && profile.creditsRemaining <= 0) {
+      onOpenUpgrade(
+        'You have used your free video credit. Choose Starter, Pro, or Business to keep creating 40-second videos.'
+      );
+      return;
+    }
+
+    if (activeTab === 'audio') {
+      if (!audioFile || !audioBuffer) {
+        setGenError({ message: 'Upload an MP3, WAV, or M4A recording first.' });
+        return;
+      }
+      if (!audioTranscript) {
+        const msg = audioError
+          ? `${audioError.message}${audioError.fix ? ` ${audioError.fix}` : ''}`
+          : 'Speech transcription is required to sync captions and visuals. Wait for transcription to finish or re-upload your recording.';
+        setGenError({ message: msg });
+        return;
+      }
+    } else {
+      if (!script.trim()) {
+        setGenError({ message: 'Type a short script or tap "Try an example".' });
+        return;
+      }
+      if (scriptTooLong) {
+        setGenError({
+          message: `This script is about ${(estScriptMs / 1000).toFixed(1)} seconds long (max 40 seconds).`,
+          suggestedDraft: buildShorterDraft(script),
+        });
+        return;
+      }
+    }
+
+    setView('progress');
+    setStage('preparing_voice');
+    setRenderFraction(0);
+    if (resultExport?.url) {
+      URL.revokeObjectURL(resultExport.url);
+      setResultExport(null);
+    }
+
+    const abortController = new AbortController();
+    abortRef.current = abortController;
+
+    try {
+      let voiceBuf: AudioBuffer | null = activeTab === 'audio' ? audioBuffer : null;
+      let durationMs = activeTab === 'audio' ? audioDurationMs : estScriptMs;
+      const activeText = activeTab === 'audio' ? audioTranscript : script.trim();
+
+      if (activeTab === 'script') {
+        const ttsRes = await fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ script: activeText, voice: voiceId }),
+        });
+        const ttsParsed = await safeParseJson<{
+          ok?: boolean;
+          code?: string;
+          message?: string;
+          error?: string;
+          fix?: string;
+          suggestedDraft?: string;
+          wavBase64?: string;
+        }>(ttsRes);
+
+        if (!ttsParsed.isJson || !ttsParsed.data) {
+          const info = describeNonJsonError(ttsRes, '/api/tts');
+          setView('create');
+          setGenError({ message: `${info.message} ${info.fix}` });
+          return;
+        }
+
+        const ttsData = ttsParsed.data;
+        if (ttsRes.status === 422) {
+          setView('create');
+          setGenError({
+            message: ttsData.message || 'Narration exceeded 40 seconds.',
+            suggestedDraft: ttsData.suggestedDraft || buildShorterDraft(script),
+          });
+          return;
+        }
+
+        if (!ttsRes.ok) {
+          const isAuthOrQuota =
+            ttsRes.status === 401 ||
+            ttsRes.status === 403 ||
+            ttsRes.status === 429 ||
+            ttsData.code === 'OPENAI_AUTH_ERROR' ||
+            ttsData.code === 'OPENAI_QUOTA_EXCEEDED';
+          if (isAuthOrQuota) {
+            setView('create');
+            setGenError({
+              message: `${ttsData.message || ttsData.error || 'OpenAI voice narration failed.'}${ttsData.fix ? ` ${ttsData.fix}` : ''}`,
+            });
+            return;
+          }
+        } else if (ttsData.wavBase64) {
+          const decoded = await decodeAndMeasureAudio(base64WavToBlob(ttsData.wavBase64));
+          voiceBuf = decoded.buffer;
+          durationMs = decoded.durationMs;
+        }
+      }
+
+      setStage('designing_scenes');
+      let plan: ScenePlan;
+      let jobId: string | null = null;
+
+      const planRes = await fetch('/api/plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          transcript: activeText,
+          durationMs,
+          style,
+          timingSource: activeTab === 'audio' ? audioTimingSource : 'estimated',
+          words: activeTab === 'audio' ? audioWords : undefined,
+        }),
+      });
+      const planParsed = await safeParseJson<{
+        plan?: ScenePlan;
+        jobId?: string;
+        message?: string;
+        suggestedDraft?: string;
+      }>(planRes);
+
+      if (planRes.status === 422 && planParsed.data) {
+        setView('create');
+        setGenError({
+          message: planParsed.data.message || 'Script exceeds 40 seconds.',
+          suggestedDraft: planParsed.data.suggestedDraft,
+        });
+        return;
+      }
+
+      if (planRes.ok && planParsed.isJson && planParsed.data?.plan) {
+        plan = planParsed.data.plan;
+        jobId = planParsed.data.jobId || null;
+      } else {
+        plan = buildDeterministicPlan(
+          activeText,
+          durationMs,
+          style,
+          activeTab === 'audio' ? audioTimingSource : 'estimated',
+          activeTab === 'audio' ? audioWords : undefined
+        );
+      }
+
+      setResultPlan(plan);
+      setResultVoiceBuffer(voiceBuf);
+
+      setStage('rendering');
+      const exported = await exportVideoInBrowser({
+        plan,
+        voiceBuffer: voiceBuf,
+        musicEnabled,
+        signal: abortController.signal,
+        onProgress: (frac, nextStage) => {
+          setRenderFraction(frac);
+          if (nextStage === 'checking_video') setStage('checking_video');
+        },
+      });
+
+      setStage('checking_video');
+      setResultExport({ url: exported.url, extension: exported.extension });
+
+      if (jobId) {
+        void fetch(`/api/jobs/${encodeURIComponent(jobId)}/complete`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ durationMs: exported.durationMs }),
+        }).catch(() => {});
+      }
+
+      // Persist video record and consume 1 credit in Firestore (keeps freeVideoUsed=true)
+      const recorded = await recordGeneratedVideo({
+        title: plan.scenes[0]?.headline || activeText.slice(0, 60) || 'Ai Motion Fly Video',
+        inputType: activeTab,
+        durationMs: exported.durationMs,
+        style,
+        musicEnabled,
+        format: exported.extension,
+        language: plan.language || 'auto',
+      });
+      if (recorded) setSavedToAccount(true);
+
+      setView('result');
+    } catch (err) {
+      setView('create');
+      setGenError({
+        message: err instanceof Error ? err.message : 'Something went wrong while creating your video. Please retry.',
+      });
+    } finally {
+      abortRef.current = null;
+    }
+  };
+
+  const stageIndex = STAGES.findIndex((s) => s.key === stage);
+  const creditsLeft = profile?.creditsRemaining ?? null;
+
+  return (
+    <div id="studio" className="w-full max-w-[680px] mx-auto scroll-mt-20">
+      {view === 'create' && (
+        <div className="space-y-5">
+          {/* Free 1 video highlight — clean typographic line, zero pill clutter */}
+          <div className="text-center space-y-2.5">
+            <p className="inline-flex items-center justify-center gap-2 text-xs sm:text-[13px] font-bold tracking-wide text-[#0D9488]">
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+              <span>Free 1 Video · No Watermark · Free Download</span>
+            </p>
+            <h1 className="font-display text-[30px] sm:text-[42px] font-extrabold tracking-[-0.03em] leading-[1.08] text-[#141624] [text-wrap:balance]">
+              Turn your words into a video
+            </h1>
+            <p className="text-[15px] sm:text-[16px] text-[#4E5369]">
+              Up to 40 seconds. Music, captions and animation included.
+            </p>
+          </div>
+
+          {/* Main Composer Card */}
+          <div className="bg-white rounded-3xl border border-[#141624]/10 p-4 sm:p-6 shadow-[0_14px_40px_rgba(55,48,163,0.08)]">
+            {/* Two large tabs */}
+            <div
+              role="tablist"
+              aria-label="Input mode"
+              className="grid grid-cols-2 gap-1.5 p-1 bg-[#F8F9FC] rounded-xl border border-[#141624]/6 mb-5"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'audio'}
+                onClick={() => {
+                  setActiveTab('audio');
+                  setGenError(null);
+                }}
+                className={`min-h-[44px] rounded-lg text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                  activeTab === 'audio'
+                    ? 'bg-white text-[#141624] shadow-[0_1px_4px_rgba(20,22,36,0.09)]'
+                    : 'text-[#4E5369] hover:text-[#141624]'
+                }`}
+              >
+                Upload Audio
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'script'}
+                onClick={() => {
+                  setActiveTab('script');
+                  setGenError(null);
+                }}
+                className={`min-h-[44px] rounded-lg text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                  activeTab === 'script'
+                    ? 'bg-white text-[#141624] shadow-[0_1px_4px_rgba(20,22,36,0.09)]'
+                    : 'text-[#4E5369] hover:text-[#141624]'
+                }`}
+              >
+                Type Script
+              </button>
+            </div>
+
+            {activeTab === 'audio' ? (
+              <div className="space-y-4">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".mp3,.wav,.m4a,audio/mpeg,audio/mp3,audio/wav,audio/x-wav,audio/wave,audio/mp4,audio/x-m4a,audio/m4a,audio/aac"
+                  className="sr-only"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void processAudioFile(f);
+                  }}
+                />
+
+                {!audioFile ? (
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDragging(true);
+                    }}
+                    onDragLeave={() => setIsDragging(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDragging(false);
+                      const f = e.dataTransfer.files?.[0];
+                      if (f) void processAudioFile(f);
+                    }}
+                    onClick={() => fileInputRef.current?.click()}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        fileInputRef.current?.click();
+                      }
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Upload MP3, WAV, or M4A audio file up to 20 MB and 40 seconds"
+                    className={`min-h-[176px] rounded-2xl border border-dashed flex flex-col items-center justify-center p-6 text-center transition-colors cursor-pointer ${
+                      isDragging
+                        ? 'border-[#3730A3] bg-[#3730A3]/5'
+                        : 'border-[#141624]/20 bg-[#F8F9FC] hover:border-[#3730A3]/60'
+                    }`}
+                  >
+                    <Upload className="h-7 w-7 text-[#3730A3] mb-3" strokeWidth={1.7} />
+                    <p className="text-[15px] font-semibold text-[#141624]">
+                      {audioValidating ? 'Processing audio…' : 'Tap or drop your recording'}
+                    </p>
+                    <p className="text-xs text-[#4E5369] mt-1">
+                      MP3, WAV or M4A · Up to 20 MB · Max 40 seconds
+                    </p>
+                  </div>
+                ) : (
+                  <div className="rounded-2xl bg-[#F8F9FC] border border-[#141624]/10 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <FileAudio className="h-5 w-5 text-[#3730A3] shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-[#141624] truncate">{audioFile.name}</p>
+                          <p className="text-xs text-[#4E5369] tabular-nums">
+                            {(audioDurationMs / 1000).toFixed(1)}s · {(audioFile.size / (1024 * 1024)).toFixed(2)} MB
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="min-h-[44px] px-3 rounded-lg text-xs font-semibold text-[#3730A3] hover:bg-[#3730A3]/8 cursor-pointer"
+                        >
+                          Replace
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleClearAudio}
+                          aria-label="Remove audio"
+                          className="min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-[#4E5369] hover:text-[#B91C1C] hover:bg-[#FEE2E2]/50 cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {audioUrl && (
+                      <div className="flex items-center gap-3">
+                        <audio
+                          ref={audioElRef}
+                          src={audioUrl}
+                          onEnded={() => setAudioPlaying(false)}
+                          className="hidden"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const el = audioElRef.current;
+                            if (!el) return;
+                            if (audioPlaying) {
+                              el.pause();
+                              setAudioPlaying(false);
+                            } else {
+                              void el.play();
+                              setAudioPlaying(true);
+                            }
+                          }}
+                          className="min-h-[44px] px-4 rounded-xl bg-white border border-[#141624]/12 text-xs font-semibold text-[#141624] flex items-center gap-2 cursor-pointer hover:bg-[#141624]/5"
+                        >
+                          {audioPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+                          {audioPlaying ? 'Pause' : 'Play'}
+                        </button>
+                        <span className="text-xs text-[#4E5369]">
+                          {audioValidating
+                            ? 'Transcribing speech…'
+                            : audioTranscript
+                            ? 'Captions synced automatically'
+                            : 'Original voice preserved'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {audioError && (
+                  <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] p-3.5 flex gap-2.5 text-sm">
+                    <AlertCircle className="h-4 w-4 text-[#B91C1C] shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-semibold text-[#991B1B]">{audioError.message}</p>
+                      {audioError.fix && <p className="text-xs text-[#991B1B]/85 mt-0.5">{audioError.fix}</p>}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <label htmlFor="script-input" className="sr-only">
+                  Write your video script in Hindi, Hinglish, or English
+                </label>
+                <textarea
+                  id="script-input"
+                  rows={5}
+                  value={script}
+                  onChange={(e) => {
+                    setScript(e.target.value);
+                    if (genError) setGenError(null);
+                  }}
+                  maxLength={APP_CONFIG.maxScriptChars}
+                  placeholder="Write in Hindi, Hinglish, or English…"
+                  className="w-full rounded-2xl border border-[#141624]/12 bg-[#F8F9FC] p-4 text-[16px] leading-[1.55] text-[#141624] placeholder:text-[#737890] resize-none min-h-[168px]"
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className={`tabular-nums ${scriptTooLong ? 'text-[#B91C1C] font-semibold' : 'text-[#4E5369]'}`}>
+                    {script.trim() ? `Est. ${(estScriptMs / 1000).toFixed(1)}s / 40s` : 'Est. 0.0s / 40s'}
+                  </span>
+
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScript(EXAMPLE_SCRIPT);
+                        setGenError(null);
+                      }}
+                      className="min-h-[36px] text-[#3730A3] hover:text-[#312E81] font-semibold underline-offset-4 hover:underline cursor-pointer"
+                    >
+                      Try an example
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScript(HINDI_EXAMPLE_SCRIPT);
+                        setGenError(null);
+                      }}
+                      className="min-h-[36px] text-[#4E5369] hover:text-[#141624] font-medium cursor-pointer"
+                    >
+                      हिन्दी
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Customize accordion */}
+            <div className="mt-5 pt-4 border-t border-[#141624]/8">
+              <button
+                type="button"
+                aria-expanded={customizeOpen}
+                onClick={() => setCustomizeOpen((o) => !o)}
+                className="w-full min-h-[44px] flex items-center justify-between text-sm font-medium text-[#4E5369] hover:text-[#141624] cursor-pointer"
+              >
+                <span>
+                  Customize{' '}
+                  <span className="text-xs text-[#737890] font-normal ml-1">
+                    {style === 'auto' ? 'Auto' : style[0].toUpperCase() + style.slice(1)} · Music {musicEnabled ? 'on' : 'off'}
+                  </span>
+                </span>
+                <ChevronDown className={`h-4 w-4 transition-transform ${customizeOpen ? 'rotate-180' : ''}`} />
+              </button>
+
+              {customizeOpen && (
+                <div className="pt-3 pb-1 space-y-4">
+                  <div>
+                    <p className="text-xs font-medium text-[#141624] mb-2">Style</p>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {(['auto', 'clean', 'bold', 'infographic'] as StylePreset[]).map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          onClick={() => setStyle(s)}
+                          className={`min-h-[44px] rounded-xl text-xs font-semibold capitalize border transition-colors cursor-pointer ${
+                            style === s
+                              ? 'bg-[#3730A3] text-white border-[#3730A3]'
+                              : 'bg-[#F8F9FC] text-[#141624] border-[#141624]/12 hover:border-[#3730A3]/50'
+                          }`}
+                        >
+                          {s}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <p className="text-xs font-medium text-[#141624]">Background music</p>
+                      <p className="text-[11px] text-[#4E5369]">Lowers automatically during speech</p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={musicEnabled}
+                      onClick={() => setMusicEnabled((m) => !m)}
+                      className={`relative w-12 h-7 rounded-full transition-colors cursor-pointer shrink-0 ${
+                        musicEnabled ? 'bg-[#3730A3]' : 'bg-[#141624]/20'
+                      }`}
+                    >
+                      <span
+                        className={`block h-5 w-5 rounded-full bg-white shadow-sm transform transition-transform ${
+                          musicEnabled ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {activeTab === 'script' && (
+                    <div>
+                      <p className="text-xs font-medium text-[#141624] mb-2">Voice</p>
+                      <div className="grid grid-cols-2 gap-2">
+                        {VOICE_OPTIONS.map((v) => (
+                          <button
+                            key={v.id}
+                            type="button"
+                            onClick={() => setVoiceId(v.id)}
+                            className={`min-h-[44px] px-3 py-2 rounded-xl text-left border transition-colors cursor-pointer ${
+                              voiceId === v.id
+                                ? 'bg-[#3730A3]/8 border-[#3730A3] text-[#141624]'
+                                : 'bg-[#F8F9FC] border-[#141624]/10 text-[#4E5369] hover:text-[#141624]'
+                            }`}
+                          >
+                            <span className="block text-xs font-semibold text-[#141624]">{v.label}</span>
+                            <span className="block text-[11px] text-[#4E5369]">{v.tone}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {genError && (
+              <div className="mt-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] p-3.5 text-sm space-y-2.5">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 text-[#B91C1C] shrink-0 mt-0.5" />
+                  <p className="text-[#991B1B] font-medium">{genError.message}</p>
+                </div>
+                {genError.suggestedDraft && (
+                  <div className="bg-white rounded-lg p-3 border border-[#FECACA]/80 space-y-2">
+                    <p className="text-xs font-semibold text-[#141624]">Suggested shorter draft:</p>
+                    <p className="text-xs text-[#4E5369] leading-relaxed">{genError.suggestedDraft}</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScript(genError.suggestedDraft!);
+                        setGenError(null);
+                      }}
+                      className="min-h-[40px] px-3.5 rounded-lg bg-[#3730A3] text-white text-xs font-semibold cursor-pointer hover:bg-[#312E81]"
+                    >
+                      Use shorter draft
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="mt-5 space-y-2.5">
+              {user && creditsLeft !== null && creditsLeft <= 0 ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenUpgrade('Your 1 free video is used. Upgrade to unlock more 40-second watermark-free videos.')
+                  }
+                  className="w-full min-h-[50px] rounded-xl bg-gradient-to-r from-[#3730A3] to-[#0D9488] hover:opacity-95 text-white text-[15px] font-bold transition-opacity cursor-pointer shadow-[0_6px_20px_rgba(55,48,163,0.24)]"
+                >
+                  Upgrade to Create More Videos
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleGenerate()}
+                  disabled={audioValidating || authBusy}
+                  className="w-full min-h-[50px] rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-[15px] font-bold transition-colors cursor-pointer shadow-[0_6px_20px_rgba(55,48,163,0.24)] inline-flex items-center justify-center gap-2"
+                >
+                  {!user && authReady && <LogIn className="h-4 w-4" />}
+                  {user
+                    ? 'Generate Video'
+                    : 'Start Free — 40 Second Video'}
+                </button>
+              )}
+
+              <p className="text-center text-xs text-[#4E5369] tabular-nums">
+                {user && profile
+                  ? `${profile.creditsRemaining} credit${profile.creditsRemaining === 1 ? '' : 's'} remaining · 1080×1920 · No watermark`
+                  : 'Google sign-in required · 1 free lifetime video · Zero watermark'}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {view === 'progress' && (
+        <div className="max-w-[460px] mx-auto py-8">
+          <div className="bg-white rounded-3xl border border-[#141624]/10 p-6 sm:p-8 shadow-[0_8px_30px_rgba(20,22,36,0.06)]">
+            <h2 className="font-display text-2xl font-bold text-[#141624] mb-1">Creating your video</h2>
+            <p className="text-xs text-[#4E5369] mb-6 tabular-nums">
+              {stage === 'rendering'
+                ? `Rendering 1080×1920 (${Math.round(renderFraction * 100)}%)`
+                : 'Keep this tab open while rendering completes.'}
+            </p>
+
+            <ol className="space-y-3.5 mb-6">
+              {STAGES.map((st, idx) => {
+                const done = idx < stageIndex;
+                const active = idx === stageIndex;
+                return (
+                  <li key={st.key} className="flex items-center gap-3 text-sm">
+                    <span
+                      className={`h-6 w-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
+                        done
+                          ? 'bg-[#0D9488] text-white'
+                          : active
+                          ? 'bg-[#3730A3] text-white'
+                          : 'bg-[#F8F9FC] text-[#737890] border border-[#141624]/12'
+                      }`}
+                    >
+                      {done ? <Check className="h-3.5 w-3.5" /> : idx + 1}
+                    </span>
+                    <span className={active ? 'font-semibold text-[#141624]' : done ? 'text-[#4E5369]' : 'text-[#737890]'}>
+                      {st.label}
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
+
+            <button
+              type="button"
+              onClick={() => {
+                abortRef.current?.abort();
+                setView('create');
+              }}
+              className="min-h-[44px] px-4 rounded-xl text-sm font-medium text-[#4E5369] hover:text-[#141624] cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {view === 'result' && resultPlan && (
+        <div className="py-4 flex flex-col items-center">
+          <VideoPreview plan={resultPlan} voiceBuffer={resultVoiceBuffer} musicEnabled={musicEnabled} />
+
+          <div className="w-full max-w-[320px] mt-5 space-y-2.5">
+            {resultExport && (
+              <button
+                type="button"
+                onClick={() =>
+                  triggerDownload(
+                    resultExport.url,
+                    resultPlan.scenes[0]?.headline || 'ai-motion-fly-video',
+                    resultExport.extension
+                  )
+                }
+                className="w-full min-h-[48px] rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-[0_6px_20px_rgba(55,48,163,0.24)]"
+              >
+                <Download className="h-4 w-4" />
+                {resultExport.extension === 'mp4' ? 'Download MP4 (No Watermark)' : 'Download Video (WebM)'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                if (profile && profile.creditsRemaining <= 0) {
+                  onOpenUpgrade('Your free video is ready! Upgrade to create your next 40-second video.');
+                } else {
+                  setView('create');
+                }
+              }}
+              className="w-full min-h-[46px] rounded-xl bg-white border border-[#141624]/12 text-[#141624] hover:bg-[#141624]/5 text-sm font-semibold transition-colors cursor-pointer"
+            >
+              Create another
+            </button>
+
+            {savedToAccount && (
+              <button
+                type="button"
+                onClick={onOpenVideos}
+                className="w-full min-h-[40px] text-xs font-semibold text-[#0D9488] hover:underline cursor-pointer"
+              >
+                Saved to My Videos — View list →
+              </button>
+            )}
+          </div>
+
+          <p className="text-xs text-[#4E5369] mt-3 tabular-nums text-center">
+            1080×1920 · 30 FPS · {(resultPlan.durationMs / 1000).toFixed(1)}s · 9:16 Reel
+          </p>
+          {resultExport?.extension === 'webm' && (
+            <p className="text-[11px] text-[#737890] mt-1 text-center max-w-[320px]">
+              This browser exported {codecInfo.label}. Native MP4 download depends on browser codec support.
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

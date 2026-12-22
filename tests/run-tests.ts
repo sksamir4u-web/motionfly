@@ -21,6 +21,10 @@ import {
   transcribeAudioWithOpenAI,
   verifyOpenAIConnection,
 } from '../server/adapters/openai.ts';
+import {
+  createCloudinaryUploadSignature,
+  isCloudinaryConfigured,
+} from '../server/adapters/cloudinary.ts';
 import { createApiApp } from '../server/app.ts';
 
 function makeWav(durationSec: number, amplitude = 0.25, sampleRate = 16000): Buffer {
@@ -113,16 +117,16 @@ async function runTests() {
     }
   });
 
-  await test('Long script over 30s triggers shorter draft under 30s', () => {
-    const longScript = Array(12)
+  await test('Long script over 40s triggers shorter draft under 40s', () => {
+    const longScript = Array(15)
       .fill('Har din 10 minute padhoge toh ek mahine mein bahut bada badlav dekhoge.')
       .join(' ');
     const est = estimateSpeakingDurationMs(longScript);
-    assert.ok(est > 30000, `Expected >30000ms, got ${est}`);
+    assert.ok(est > 40000, `Expected >40000ms, got ${est}`);
     const shorter = buildShorterDraft(longScript);
     const shorterEst = estimateSpeakingDurationMs(shorter);
     assert.ok(shorter.length < longScript.length);
-    assert.ok(shorterEst <= 30000, `Expected shorter draft <=30000ms, got ${shorterEst}`);
+    assert.ok(shorterEst <= 40000, `Expected shorter draft <=40000ms, got ${shorterEst}`);
   });
 
   await test('validateScenePlan rejects invalid enum, hex color, and out-of-range duration', () => {
@@ -143,7 +147,7 @@ async function runTests() {
     assert.equal(validateScenePlan(badDuration, 7000).ok, false);
   });
 
-  await test('validateAudioUpload validates magic bytes, WAV corruption, silence, and 30s limit', () => {
+  await test('validateAudioUpload validates magic bytes, WAV corruption, silence, and 40s limit', () => {
     const valid = validateAudioUpload(makeWav(4, 0.25));
     assert.equal(valid.ok, true);
     assert.equal(valid.extension, 'wav');
@@ -161,9 +165,16 @@ async function runTests() {
     assert.equal(silent.ok, false);
     assert.equal(silent.code, 'SILENT_AUDIO');
 
-    const tooLong = validateAudioUpload(makeWav(31, 0.2));
+    const tooLong = validateAudioUpload(makeWav(41, 0.2));
     assert.equal(tooLong.ok, false);
     assert.equal(tooLong.code, 'TOO_LONG');
+
+    // Exact 35.5s recording matching user screenshot (now accepted under 40s limit)
+    const wav35 = makeWav(35.5, 0.2, 16000);
+    const valid35 = validateAudioUpload(wav35, 35500, 0.15);
+    assert.equal(valid35.ok, true);
+    assert.equal(valid35.extension, 'wav');
+    assert.ok(Math.abs((valid35.durationMs || 0) - 35500) < 50);
 
     // Exact 24.4s 24kHz mono 16-bit PCM WAV (~1.12 MB) matching user report
     const wav24 = makeWav(24.4, 0.22, 24000);
@@ -338,6 +349,10 @@ async function runTests() {
       const unknownJson = (await unknown.json()) as { code?: string };
       assert.equal(unknownJson.code, 'API_NOT_FOUND');
 
+      // Admin-only Cloudinary signing route rejects missing Bearer token
+      const cloudNoAuth = await fetch(`${base}/api/cloudinary/sign`, { method: 'POST' });
+      assert.equal(cloudNoAuth.status, 403);
+
       // /api/plan works with deterministic fallback
       const planRes = await fetch(`${base}/api/plan`, {
         method: 'POST',
@@ -350,6 +365,38 @@ async function runTests() {
       assert.ok(Array.isArray(planJson.plan?.scenes) && planJson.plan!.scenes!.length >= 1);
     } finally {
       server.close();
+    }
+  });
+
+  await test('Cloudinary upload signer handles missing and configured credentials safely', () => {
+    const prevName = process.env.CLOUDINARY_CLOUD_NAME;
+    const prevKey = process.env.CLOUDINARY_API_KEY;
+    const prevSecret = process.env.CLOUDINARY_API_SECRET;
+    try {
+      delete process.env.CLOUDINARY_CLOUD_NAME;
+      delete process.env.CLOUDINARY_API_KEY;
+      delete process.env.CLOUDINARY_API_SECRET;
+      assert.equal(isCloudinaryConfigured(), false);
+      assert.equal(createCloudinaryUploadSignature(), null);
+
+      process.env.CLOUDINARY_CLOUD_NAME = 'demo-cloud';
+      process.env.CLOUDINARY_API_KEY = '123456789';
+      process.env.CLOUDINARY_API_SECRET = 'test-secret-only';
+      assert.equal(isCloudinaryConfigured(), true);
+      const signed = createCloudinaryUploadSignature();
+      assert.ok(signed);
+      assert.equal(signed.cloudName, 'demo-cloud');
+      assert.equal(signed.apiKey, '123456789');
+      assert.equal(signed.folder, 'aimotionfly/samples');
+      assert.match(signed.signature, /^[a-f0-9]{40}$/);
+      assert.ok(!JSON.stringify(signed).includes('test-secret-only'));
+    } finally {
+      if (prevName !== undefined) process.env.CLOUDINARY_CLOUD_NAME = prevName;
+      else delete process.env.CLOUDINARY_CLOUD_NAME;
+      if (prevKey !== undefined) process.env.CLOUDINARY_API_KEY = prevKey;
+      else delete process.env.CLOUDINARY_API_KEY;
+      if (prevSecret !== undefined) process.env.CLOUDINARY_API_SECRET = prevSecret;
+      else delete process.env.CLOUDINARY_API_SECRET;
     }
   });
 

@@ -18,6 +18,11 @@ import {
   transcribeAudioWithOpenAI,
   verifyOpenAIConnection,
 } from './adapters/openai.ts';
+import {
+  createCloudinaryUploadSignature,
+  isCloudinaryConfigured,
+  verifyFirebaseAdminBearer,
+} from './adapters/cloudinary.ts';
 import { store } from './store.ts';
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
@@ -139,7 +144,7 @@ export function createApiApp(): express.Express {
               : 'Audio file is larger than 20 MB.',
             fix: IS_VERCEL
               ? 'Upload as MP3/M4A or let the browser compress the clip before retrying.'
-              : 'Trim to 30 seconds or save as a smaller MP3 or M4A file.',
+              : 'Trim to 40 seconds or save as a smaller MP3 or M4A file.',
           });
           return;
         }
@@ -225,7 +230,7 @@ export function createApiApp(): express.Express {
       .safeParse(req.body);
 
     if (!parsed.success) {
-      res.status(400).json({ error: 'Please enter a valid script (up to 1,200 characters).' });
+      res.status(400).json({ error: 'Please enter a valid script (up to 1,600 characters).' });
       return;
     }
 
@@ -234,7 +239,7 @@ export function createApiApp(): express.Express {
       res.status(422).json({
         code: 'SCRIPT_TOO_LONG',
         estimatedDurationMs: estDurationMs,
-        message: `This script is about ${(estDurationMs / 1000).toFixed(1)} seconds long (max 30 seconds).`,
+        message: `This script is about ${(estDurationMs / 1000).toFixed(1)} seconds long (max 40 seconds).`,
         suggestedDraft: buildShorterDraft(parsed.data.transcript),
       });
       return;
@@ -248,7 +253,7 @@ export function createApiApp(): express.Express {
       parsed.data.words
     );
 
-    const title = parsed.data.transcript.split(/[.!?।\n]/)[0].trim().slice(0, 48) || 'MotionFly video';
+    const title = parsed.data.transcript.split(/[.!?।\n]/)[0].trim().slice(0, 48) || 'Ai Motion Fly video';
     const { job } = store.createJob({
       idempotencyKey: `plan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       title,
@@ -302,7 +307,7 @@ export function createApiApp(): express.Express {
         ok: false,
         code: 'NARRATION_TOO_LONG',
         durationMs: tts.durationMs,
-        message: `Generated narration is ${(tts.durationMs / 1000).toFixed(1)} seconds (max 30 seconds).`,
+        message: `Generated narration is ${(tts.durationMs / 1000).toFixed(1)} seconds (max 40 seconds).`,
         suggestedDraft: buildShorterDraft(parsed.data.script),
       });
       return;
@@ -321,6 +326,44 @@ export function createApiApp(): express.Express {
     res.json(tts);
   });
 
+  // Admin-only signed Cloudinary upload credentials (CLOUDINARY_API_SECRET never leaves the server)
+  app.post('/api/cloudinary/sign', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authCheck = await verifyFirebaseAdminBearer(req.headers.authorization);
+    if (!authCheck.ok) {
+      res.status(403).json({
+        ok: false,
+        code: 'ADMIN_REQUIRED',
+        message: authCheck.reason || 'Admin authorization required.',
+      });
+      return;
+    }
+
+    if (!isCloudinaryConfigured()) {
+      res.status(503).json({
+        ok: false,
+        configured: false,
+        code: 'CLOUDINARY_NOT_CONFIGURED',
+        message: 'Cloudinary is not configured on the server yet.',
+        fix: 'Add CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET to your server or Vercel Environment Variables.',
+      });
+      return;
+    }
+
+    const signed = createCloudinaryUploadSignature();
+    if (!signed) {
+      res.status(503).json({
+        ok: false,
+        configured: false,
+        code: 'CLOUDINARY_NOT_CONFIGURED',
+        message: 'Cloudinary credentials are incomplete.',
+      });
+      return;
+    }
+
+    res.json({ ok: true, configured: true, ...signed });
+  });
+
   app.post('/api/jobs/:jobId/complete', (req, res) => {
     const durationMs = Number(req.body?.durationMs) || 5000;
     const updated = store.markReady(req.params.jobId, durationMs);
@@ -337,7 +380,7 @@ export function createApiApp(): express.Express {
       ok: false,
       code: 'API_NOT_FOUND',
       message: 'API endpoint not found on this server.',
-      fix: 'Verify the backend server is running the latest version of MotionFly AI.',
+      fix: 'Verify the backend server is running the latest version of Ai Motion Fly.',
     });
   });
 

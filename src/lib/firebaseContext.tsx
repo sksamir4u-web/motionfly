@@ -1,0 +1,452 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import {
+  ADMIN_BOOTSTRAP_EMAIL,
+  OperationType,
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  testFirestoreConnection,
+} from './firebase.ts';
+import {
+  DEFAULT_PLANS,
+  DEFAULT_SAMPLES,
+  type SampleVideo,
+  type SubscriptionPlan,
+  type UserProfile,
+  type VideoRecord,
+} from './defaults.ts';
+
+interface FirebaseContextValue {
+  user: User | null;
+  profile: UserProfile | null;
+  authReady: boolean;
+  isAdmin: boolean;
+  firestoreOnline: boolean;
+  authBusy: boolean;
+  authError: string | null;
+  plans: SubscriptionPlan[];
+  samples: SampleVideo[];
+  signInWithGoogle: () => Promise<User | null>;
+  signOutUser: () => Promise<void>;
+  refreshProfile: () => Promise<UserProfile | null>;
+  updateDisplayName: (displayName: string) => Promise<void>;
+  recordGeneratedVideo: (input: {
+    title: string;
+    inputType: 'script' | 'audio';
+    durationMs: number;
+    style: 'auto' | 'clean' | 'bold' | 'infographic';
+    musicEnabled: boolean;
+    format: 'mp4' | 'webm';
+    language: 'hi' | 'hinglish' | 'en' | 'auto';
+  }) => Promise<VideoRecord | null>;
+  getIdToken: (forceRefresh?: boolean) => Promise<string | null>;
+  clearAuthError: () => void;
+}
+
+const FirebaseContext = createContext<FirebaseContextValue | null>(null);
+
+function makeId(prefix: string): string {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+      : Math.random().toString(36).slice(2, 14);
+  return `${prefix}_${Date.now()}_${rand}`;
+}
+
+export function FirebaseProvider({ children }: { children: ReactNode }) {
+  const [user, setUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [isAdminDoc, setIsAdminDoc] = useState(false);
+  const [firestoreOnline, setFirestoreOnline] = useState(true);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [plans, setPlans] = useState<SubscriptionPlan[]>(
+    DEFAULT_PLANS.map((p) => ({ ...p, updatedAt: null }))
+  );
+  const [samples, setSamples] = useState<SampleVideo[]>(
+    DEFAULT_SAMPLES.map((s) => ({ ...s, createdAt: null, updatedAt: null }))
+  );
+
+  // Startup connectivity probe
+  useEffect(() => {
+    void testFirestoreConnection().then((ok) => setFirestoreOnline(ok));
+  }, []);
+
+  // Live public plans & sample videos (graceful fallback to default display constants if empty)
+  useEffect(() => {
+    const unsubs: Unsubscribe[] = [];
+
+    try {
+      const plansQuery = query(collection(db, 'plans'), orderBy('sortOrder', 'asc'));
+      unsubs.push(
+        onSnapshot(
+          plansQuery,
+          (snap) => {
+            if (!snap.empty) {
+              const items = snap.docs.map((d) => d.data() as SubscriptionPlan);
+              setPlans(items.filter((p) => p.active !== false));
+            } else {
+              setPlans(DEFAULT_PLANS.map((p) => ({ ...p, updatedAt: null })));
+            }
+          },
+          () => {
+            setPlans(DEFAULT_PLANS.map((p) => ({ ...p, updatedAt: null })));
+          }
+        )
+      );
+    } catch {
+      // Keep default display plans
+    }
+
+    try {
+      const samplesQuery = query(
+        collection(db, 'samples'),
+        orderBy('createdAt', 'desc')
+      );
+      unsubs.push(
+        onSnapshot(
+          samplesQuery,
+          (snap) => {
+            if (!snap.empty) {
+              setSamples(snap.docs.map((d) => d.data() as SampleVideo));
+            } else {
+              setSamples(
+                DEFAULT_SAMPLES.map((s) => ({
+                  ...s,
+                  createdAt: null,
+                  updatedAt: null,
+                }))
+              );
+            }
+          },
+          () => {
+            setSamples(
+              DEFAULT_SAMPLES.map((s) => ({
+                ...s,
+                createdAt: null,
+                updatedAt: null,
+              }))
+            );
+          }
+        )
+      );
+    } catch {
+      // Keep default sample showcases
+    }
+
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, []);
+
+  const ensureUserProfile = useCallback(async (firebaseUser: User): Promise<UserProfile | null> => {
+    if (!firebaseUser.emailVerified) {
+      return null;
+    }
+    const ref = doc(db, 'users', firebaseUser.uid);
+    try {
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        return snap.data() as UserProfile;
+      }
+      const cleanName = (firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Creator')
+        .trim()
+        .slice(0, 80);
+      const newProfile: Record<string, unknown> = {
+        uid: firebaseUser.uid,
+        email: (firebaseUser.email || '').slice(0, 120),
+        displayName: cleanName || 'Creator',
+        role: 'user',
+        planId: 'free',
+        creditsRemaining: 1,
+        freeVideoUsed: false,
+        totalVideosCreated: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (firebaseUser.photoURL && firebaseUser.photoURL.length <= 600) {
+        newProfile.photoURL = firebaseUser.photoURL;
+      }
+      await setDoc(ref, newProfile);
+      const created = await getDoc(ref);
+      return created.exists() ? (created.data() as UserProfile) : null;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${firebaseUser.uid}`);
+    }
+  }, []);
+
+  useEffect(() => {
+    let profileUnsub: Unsubscribe | null = null;
+    const unsubAuth = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (profileUnsub) {
+        profileUnsub();
+        profileUnsub = null;
+      }
+      setUser(firebaseUser);
+      setIsAdminDoc(false);
+
+      if (!firebaseUser) {
+        setProfile(null);
+        setAuthReady(true);
+        return;
+      }
+
+      if (!firebaseUser.emailVerified) {
+        setAuthError('Please sign in with a verified Google email address.');
+        setProfile(null);
+        setAuthReady(true);
+        return;
+      }
+
+      try {
+        // Check admin doc membership (optional beyond bootstrap email)
+        const adminSnap = await getDoc(doc(db, 'admins', firebaseUser.uid)).catch(() => null);
+        setIsAdminDoc(Boolean(adminSnap?.exists()));
+
+        const ensured = await ensureUserProfile(firebaseUser);
+        if (ensured) setProfile(ensured);
+
+        profileUnsub = onSnapshot(
+          doc(db, 'users', firebaseUser.uid),
+          (snap) => {
+            if (snap.exists()) {
+              setProfile(snap.data() as UserProfile);
+            }
+          },
+          (err) => {
+            console.error('Profile listener error:', err);
+          }
+        );
+      } catch (err) {
+        console.error('Auth initialization error:', err);
+      } finally {
+        setAuthReady(true);
+      }
+    });
+
+    return () => {
+      unsubAuth();
+      if (profileUnsub) profileUnsub();
+    };
+  }, [ensureUserProfile]);
+
+  const isAdmin = useMemo(() => {
+    if (!user || !user.emailVerified) return false;
+    const emailMatch = (user.email || '').toLowerCase() === ADMIN_BOOTSTRAP_EMAIL.toLowerCase();
+    return emailMatch || isAdminDoc;
+  }, [user, isAdminDoc]);
+
+  const signInWithGoogle = useCallback(async (): Promise<User | null> => {
+    setAuthError(null);
+    setAuthBusy(true);
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (!cred.user.emailVerified) {
+        setAuthError('Your Google account email must be verified to continue.');
+        await signOut(auth);
+        return null;
+      }
+      const ensured = await ensureUserProfile(cred.user);
+      if (ensured) setProfile(ensured);
+      return cred.user;
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return null;
+      }
+      if (code === 'auth/popup-blocked') {
+        setAuthError('Popup was blocked by your browser. Please allow popups for this site and try again.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError('This domain is not yet authorized in Firebase Auth. Add it in Firebase Console → Authentication → Settings → Authorized domains.');
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Google sign-in failed. Please try again.');
+      }
+      return null;
+    } finally {
+      setAuthBusy(false);
+    }
+  }, [ensureUserProfile]);
+
+  const signOutUser = useCallback(async () => {
+    setAuthError(null);
+    await signOut(auth);
+    setProfile(null);
+    setIsAdminDoc(false);
+  }, []);
+
+  const refreshProfile = useCallback(async (): Promise<UserProfile | null> => {
+    if (!user || !user.emailVerified) return null;
+    try {
+      const snap = await getDoc(doc(db, 'users', user.uid));
+      if (snap.exists()) {
+        const data = snap.data() as UserProfile;
+        setProfile(data);
+        return data;
+      }
+      return null;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+    }
+  }, [user]);
+
+  const updateDisplayName = useCallback(
+    async (displayName: string) => {
+      if (!user) throw new Error('Sign in required.');
+      const trimmed = displayName.trim().slice(0, 80);
+      if (!trimmed) throw new Error('Display name cannot be empty.');
+      try {
+        await updateDoc(doc(db, 'users', user.uid), {
+          displayName: trimmed,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+      }
+    },
+    [user]
+  );
+
+  const recordGeneratedVideo = useCallback(
+    async (input: {
+      title: string;
+      inputType: 'script' | 'audio';
+      durationMs: number;
+      style: 'auto' | 'clean' | 'bold' | 'infographic';
+      musicEnabled: boolean;
+      format: 'mp4' | 'webm';
+      language: 'hi' | 'hinglish' | 'en' | 'auto';
+    }): Promise<VideoRecord | null> => {
+      if (!user || !profile) return null;
+      const clampedDuration = Math.min(41000, Math.max(1000, Math.round(input.durationMs)));
+      const videoId = makeId('vid');
+      const safeTitle = input.title.trim().slice(0, 100) || 'Ai Motion Fly Video';
+
+      // Create video metadata record and decrement 1 credit (freeVideoUsed stays true permanently)
+      try {
+        await setDoc(doc(db, 'videos', videoId), {
+          id: videoId,
+          ownerId: user.uid,
+          title: safeTitle,
+          inputType: input.inputType,
+          durationMs: clampedDuration,
+          style: input.style,
+          musicEnabled: input.musicEnabled,
+          format: input.format,
+          language: input.language,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (profile.creditsRemaining >= 1) {
+          await updateDoc(doc(db, 'users', user.uid), {
+            creditsRemaining: profile.creditsRemaining - 1,
+            freeVideoUsed: true,
+            totalVideosCreated: profile.totalVideosCreated + 1,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        const createdSnap = await getDoc(doc(db, 'videos', videoId));
+        return createdSnap.exists() ? (createdSnap.data() as VideoRecord) : null;
+      } catch (err) {
+        console.error('Could not record video or update credits:', err);
+        return null;
+      }
+    },
+    [user, profile]
+  );
+
+  const getIdToken = useCallback(
+    async (forceRefresh = false): Promise<string | null> => {
+      if (!user) return null;
+      try {
+        return await user.getIdToken(forceRefresh);
+      } catch {
+        return null;
+      }
+    },
+    [user]
+  );
+
+  const clearAuthError = useCallback(() => setAuthError(null), []);
+
+  const value = useMemo<FirebaseContextValue>(
+    () => ({
+      user,
+      profile,
+      authReady,
+      isAdmin,
+      firestoreOnline,
+      authBusy,
+      authError,
+      plans,
+      samples,
+      signInWithGoogle,
+      signOutUser,
+      refreshProfile,
+      updateDisplayName,
+      recordGeneratedVideo,
+      getIdToken,
+      clearAuthError,
+    }),
+    [
+      user,
+      profile,
+      authReady,
+      isAdmin,
+      firestoreOnline,
+      authBusy,
+      authError,
+      plans,
+      samples,
+      signInWithGoogle,
+      signOutUser,
+      refreshProfile,
+      updateDisplayName,
+      recordGeneratedVideo,
+      getIdToken,
+      clearAuthError,
+    ]
+  );
+
+  return <FirebaseContext.Provider value={value}>{children}</FirebaseContext.Provider>;
+}
+
+export function useFirebase(): FirebaseContextValue {
+  const ctx = useContext(FirebaseContext);
+  if (!ctx) {
+    throw new Error('useFirebase must be used inside FirebaseProvider');
+  }
+  return ctx;
+}
+
+export { where };

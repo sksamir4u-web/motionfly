@@ -1,0 +1,153 @@
+{
+  "entities": {
+    "AdminMember": {
+      "title": "Admin Member",
+      "description": "Trusted administrator document granting access to admin operations.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 120 },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "addedAt"]
+    },
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private user profile, plan, and remaining video credits.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 120 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "photoURL": { "type": "string", "maxLength": 600 },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "planId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "creditsRemaining": { "type": "integer" },
+        "freeVideoUsed": { "type": "boolean" },
+        "totalVideosCreated": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "planId", "creditsRemaining", "freeVideoUsed", "totalVideosCreated", "createdAt", "updatedAt"]
+    },
+    "VideoRecord": {
+      "title": "Video Record",
+      "description": "Metadata record of a generated vertical video owned by a user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "inputType": { "type": "string", "enum": ["script", "audio"] },
+        "durationMs": { "type": "integer" },
+        "style": { "type": "string", "enum": ["auto", "clean", "bold", "infographic"] },
+        "musicEnabled": { "type": "boolean" },
+        "format": { "type": "string", "enum": ["mp4", "webm"] },
+        "language": { "type": "string", "enum": ["hi", "hinglish", "en", "auto"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "inputType", "durationMs", "style", "musicEnabled", "format", "language", "createdAt", "updatedAt"]
+    },
+    "SubscriptionPlan": {
+      "title": "Subscription Plan",
+      "description": "Publicly readable pricing tier managed by admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "priceInr": { "type": "integer" },
+        "videoCredits": { "type": "integer" },
+        "maxSeconds": { "type": "integer" },
+        "watermarkFree": { "type": "boolean" },
+        "description": { "type": "string", "maxLength": 160 },
+        "active": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "priceInr", "videoCredits", "maxSeconds", "watermarkFree", "description", "active", "sortOrder", "updatedAt"]
+    },
+    "SubscriptionOrder": {
+      "title": "Subscription Order",
+      "description": "User plan purchase request reviewed and activated by admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "format": "email", "maxLength": 120 },
+        "planId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "planName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "priceInr": { "type": "integer" },
+        "creditsGranted": { "type": "integer" },
+        "status": { "type": "string", "enum": ["pending", "active", "rejected", "cancelled"] },
+        "paymentNote": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userEmail", "planId", "planName", "priceInr", "creditsGranted", "status", "createdAt", "updatedAt"]
+    },
+    "SampleVideo": {
+      "title": "Sample Video",
+      "description": "Public showcase sample video managed by admins (supports Cloudinary URLs).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 200 },
+        "script": { "type": "string", "maxLength": 1600 },
+        "style": { "type": "string", "enum": ["auto", "clean", "bold", "infographic"] },
+        "durationSec": { "type": "integer" },
+        "category": { "type": "string", "maxLength": 40 },
+        "videoUrl": { "type": "string", "maxLength": 600 },
+        "cloudinaryPublicId": { "type": "string", "maxLength": 200 },
+        "thumbnailUrl": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "description", "script", "style", "durationSec", "category", "createdAt", "updatedAt"]
+    },
+    "ContactMessage": {
+      "title": "Contact Message",
+      "description": "Inquiry submitted via the Contact Us page.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "format": "email", "maxLength": 120 },
+        "message": { "type": "string", "minLength": 5, "maxLength": 1200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "email", "message", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Admin role membership documents."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles and credit ledgers."
+    },
+    "/videos/{videoId}": {
+      "schema": { "$ref": "#/entities/VideoRecord" },
+      "description": "User-owned generated video metadata."
+    },
+    "/plans/{planId}": {
+      "schema": { "$ref": "#/entities/SubscriptionPlan" },
+      "description": "Public pricing plans managed by admins."
+    },
+    "/subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/SubscriptionOrder" },
+      "description": "Subscription purchase requests and statuses."
+    },
+    "/samples/{sampleId}": {
+      "schema": { "$ref": "#/entities/SampleVideo" },
+      "description": "Showcase sample videos uploaded via Cloudinary or linked by URL."
+    },
+    "/contactMessages/{msgId}": {
+      "schema": { "$ref": "#/entities/ContactMessage" },
+      "description": "Contact form submissions readable only by admins."
+    }
+  }
+}
