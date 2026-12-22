@@ -131,6 +131,7 @@ export interface VideoSourcesConfig {
   autoRemoveLogoBg: boolean;
   productImageUrl: string | null;
   brandName: string;
+  productColor?: string | null;
   dominantBrandColor: string | null;
   voiceGender: VoiceGender;
   subtitleLanguage: SubtitleLanguage;
@@ -207,6 +208,7 @@ export const ScenePlanSchema = z.object({
   plannerSource: z.enum(['openai', 'deterministic']).default('deterministic'),
   scenes: z.array(SceneItemSchema).min(1).max(20),
   captions: z.array(CaptionCueSchema).max(40),
+  motionWords: z.array(WordTimestampSchema).max(200).optional(),
   words: z.array(WordTimestampSchema).max(200).optional(),
 });
 export type ScenePlan = z.infer<typeof ScenePlanSchema>;

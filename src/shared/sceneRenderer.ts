@@ -733,7 +733,7 @@ function drawProductHeroCard(
     energy: voiceEnergy,
   });
 
-  drawImageCoverRounded(ctx, img, -cardW / 2, -cardH / 2, cardW, cardH, Math.max(12, radius - pad * 0.6), 1.02 + localT * 0.06);
+  drawImageContain(ctx, img, -cardW / 2, -cardH / 2, cardW, cardH);
 
   // Subtle corner featured sparkle dot
   ctx.fillStyle = palette.accentSecondary;
@@ -1349,6 +1349,8 @@ function drawClosingScene(
     ctx.fillStyle = '#f8f8ff';
     roundRectPath(ctx, -logoMaxW * .52, -logoMaxH * .51, logoMaxW * 1.04, logoMaxH * 1.02, w * .03);
     ctx.fill();
+    ctx.shadowColor = '#12192d';
+    ctx.shadowBlur = w * .009;
     drawImageContain(ctx, logoImage, -logoMaxW * 0.46, -logoMaxH * 0.46, logoMaxW * 0.92, logoMaxH * 0.92);
     ctx.restore();
   } else {
@@ -1369,7 +1371,7 @@ function drawClosingScene(
 
   drawKineticHeadline(ctx, scene.headline, cx, badgeY + h * 0.15, safeW, w * 0.088, w * 0.048, palette, localT, font, 2, scene.emphasisWord, voiceEnergy);
 
-  const sub = scene.sublabel || brandName;
+  const sub = scene.sublabel;
   if (sub) {
     ctx.save();
     ctx.globalAlpha = easeOutCubic(Math.min(1, Math.max(0, (localT - 0.18) / 0.3)));
@@ -1382,6 +1384,34 @@ function drawClosingScene(
 /**
  * Draws a sleek persistent brand logo watermark badge inside the top-left safe zone.
  */
+export function drawBrandOverlay(
+  ctx: CanvasRenderingContext2D, palette: ColorPalette, w: number, h: number,
+  logo?: HTMLImageElement | null, name?: string, product?: HTMLImageElement | null
+) {
+  if (logo) drawCornerBrandBadge(ctx, logo, palette, w, h);
+  ctx.save();
+  if (name?.trim()) {
+    const x = w * (APP_CONFIG.safeMarginX + (logo ? .28 : 0));
+    ctx.font = 'bold ' + w * .032 + 'px "Noto Sans Devanagari", sans-serif';
+    const width = Math.min(w * (logo ? .39 : .60), ctx.measureText(name.trim()).width + .04*w);
+    ctx.fillStyle = 'rgba(12,16,32,.9)';
+    roundRectPath(ctx,x,h*.074,width,h*.04,h*.012);
+    ctx.fill();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'white';
+    ctx.fillText(name.trim(), x+width/2,h*.094,width-.034*w);
+  }
+  if (product) {
+    const side = w*.23, x = w*(1-APP_CONFIG.safeMarginX)-side, y = h*.19;
+    ctx.fillStyle = 'rgba(255,255,255,.96)';
+    roundRectPath(ctx,x,y,side,side,w*.025);
+    ctx.fill();
+    drawImageContain(ctx,product,x+side*.06,y+side*.06,side*.88,side*.88);
+  }
+  ctx.restore();
+}
+
 function drawCornerBrandBadge(
   ctx: CanvasRenderingContext2D,
   logoImage: HTMLImageElement,
@@ -1407,6 +1437,8 @@ function drawCornerBrandBadge(
   ctx.fillStyle = '#f8f8ff';
   roundRectPath(ctx, marginX, topY, drawW + padX*2, drawH + padY*2, padY*2);
   ctx.fill();
+  ctx.shadowColor = '#12192d';
+  ctx.shadowBlur = w * .006;
   ctx.drawImage(logoImage, marginX + padX, topY + padY, drawW, drawH);
   ctx.restore();
 }
@@ -1773,9 +1805,9 @@ export function renderFrame(
   ctx.fill();
 
   // Persistent Brand Logo corner badge (hidden only when closing hero already shows logo prominently)
-  if (logoImage && !(scene.kind === 'closing' && scene.showLogoHero !== false)) {
-    drawCornerBrandBadge(ctx, logoImage, palette, w, h);
-  }
+  const heroLogo = scene.kind === 'closing' && scene.showLogoHero !== false;
+  drawBrandOverlay(ctx, palette, w, h, heroLogo ? null : logoImage, opts.brandName || plan.brandName,
+    !showingProductCard && activeIdx === 0 ? productImage : null);
 
   // Voice-reactive micro equalizer bars (top-right safe corner)
   drawVoiceEqualizer(ctx, palette, w, h, timeMs, voiceEnergy);

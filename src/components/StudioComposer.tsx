@@ -31,7 +31,6 @@ import {
 import {
   EXAMPLE_SCRIPT,
   HINDI_EXAMPLE_SCRIPT,
-  buildDeterministicPlan,
   buildShorterDraft,
   estimateSpeakingDurationMs,
 } from '../shared/deterministicPlanner.ts';
@@ -140,14 +139,11 @@ export function StudioComposer({
     subtitleLanguage: 'hinglish',
   });
 
-  const handleVideoSourcesChange = (next: VideoSourcesConfig) => {
-    setVideoSources(next);
-    // Keep OpenAI voice aligned whenever user switches Male / Female
-    if (next.voiceGender !== videoSources.voiceGender) {
-      const currentOpt = VOICE_OPTIONS.find((v) => v.id === voiceId);
-      if (!currentOpt || currentOpt.gender !== next.voiceGender) {
-        setVoiceId(VOICE_GENDER_DEFAULT[next.voiceGender]);
-      }
+  const [assetsBusy, setAssetsBusy] = useState(false);
+  const handleVideoSourcesChange = (patch: Partial<VideoSourcesConfig>) => {
+    setVideoSources(prev => ({ ...prev, ...patch }));
+    if (patch.voiceGender && patch.voiceGender !== videoSources.voiceGender) {
+      setVoiceId(VOICE_GENDER_DEFAULT[patch.voiceGender]);
     }
   };
 
@@ -867,7 +863,7 @@ export function StudioComposer({
         brandName: videoSources.brandName.trim() || undefined,
         hasBrandLogo: Boolean(videoSources.brandLogoUrl),
         hasProductImage: Boolean(videoSources.productImageUrl),
-        dominantBrandColor: videoSources.dominantBrandColor || undefined,
+        dominantBrandColor: videoSources.dominantBrandColor || videoSources.productColor || undefined,
         logoPreviewDataUrl: logoThumb,
         productPreviewDataUrl: productThumb,
       };
@@ -875,16 +871,11 @@ export function StudioComposer({
 
     try {
       const sourcesPayload = await buildVideoSourcesPayload();
-      const sourceHints = {
-        hasBrandLogo: sourcesPayload.hasBrandLogo,
-        hasProductImage: sourcesPayload.hasProductImage,
-        brandName: sourcesPayload.brandName,
-        subtitleLanguage: sourcesPayload.subtitleLanguage,
-        voiceGender: sourcesPayload.voiceGender,
-      };
+
 
       if (activeTab === 'raw_video' && rawVideoFile) {
         setStage('designing_scenes');
+        if (rawCaptionsEnabled && !rawVideoTranscript.trim()) throw new Error('No speech transcript available. Retry the upload or switch off Captions.');
         const transcriptForPlan =
           rawVideoTranscript.trim() || rawVideoFile.name.replace(/\.[a-z0-9]+$/i, '').replace(/[_-]+/g, ' ').trim() || 'Watch till the end';
 
@@ -899,7 +890,8 @@ export function StudioComposer({
             style,
             timingSource: rawVideoTranscript ? rawVideoTimingSource : 'estimated',
             words: rawVideoTranscript ? rawVideoWords : undefined,
-            videoSources: sourcesPayload,
+            musicEnabled,
+            videoSources: rawCaptionsEnabled ? sourcesPayload : { ...sourcesPayload, subtitleLanguage: 'auto' },
           }),
         });
         const planParsed = await safeParseJson<{ plan?: ScenePlan; jobId?: string }>(planRes);
@@ -907,14 +899,7 @@ export function StudioComposer({
           rawPlan = planParsed.data.plan;
           jobId = planParsed.data.jobId || null;
         } else {
-          rawPlan = buildDeterministicPlan(
-            transcriptForPlan,
-            rawVideoDurationMs,
-            style,
-            rawVideoTranscript ? rawVideoTimingSource : 'estimated',
-            rawVideoTranscript ? rawVideoWords : undefined,
-            sourceHints
-          );
+          throw new Error((planParsed.data as {message?: string})?.message || 'Unable to prepare reel settings. Please retry.');
         }
 
         setResultPlan(rawPlan);
@@ -923,6 +908,9 @@ export function StudioComposer({
         setStage('rendering');
         const exported = await exportRawVideoInBrowser({
           videoFile: rawVideoFile,
+          logoUrl: videoSources.brandLogoUrl,
+          productImageUrl: videoSources.productImageUrl,
+          brandName: sourcesPayload.brandName,
           plan: rawPlan,
           voiceBuffer: rawVideoAudioBuffer,
           framing: rawVideoFraming,
@@ -1013,21 +1001,10 @@ export function StudioComposer({
           return;
         }
 
-        if (!ttsRes.ok) {
-          const isAuthOrQuota =
-            ttsRes.status === 401 ||
-            ttsRes.status === 403 ||
-            ttsRes.status === 429 ||
-            ttsData.code === 'OPENAI_AUTH_ERROR' ||
-            ttsData.code === 'OPENAI_QUOTA_EXCEEDED';
-          if (isAuthOrQuota) {
-            setView('create');
-            setGenError({
-              message: `${ttsData.message || ttsData.error || 'OpenAI voice narration failed.'}${ttsData.fix ? ` ${ttsData.fix}` : ''}`,
-            });
-            return;
-          }
-        } else if (ttsData.wavBase64) {
+        if (!ttsRes.ok || !ttsData.wavBase64) {
+          throw new Error(ttsData.message || ttsData.error || 'Selected narration unavailable. Retry to generate with voice.');
+        }
+        {
           const decoded = await decodeAndMeasureAudio(base64WavToBlob(ttsData.wavBase64));
           // Match video duration strictly to the real vocal track; softly time-fit rare 40.1–44.5s edge cases into <= 40s
           if (decoded.durationMs > APP_CONFIG.maxDurationMs) {
@@ -1058,6 +1035,7 @@ export function StudioComposer({
           style,
           timingSource: activeTab === 'audio' ? audioTimingSource : 'estimated',
           words: activeTab === 'audio' ? audioWords : undefined,
+          musicEnabled,
           videoSources: sourcesPayload,
         }),
       });
@@ -1081,14 +1059,7 @@ export function StudioComposer({
         plan = planParsed.data.plan;
         jobId = planParsed.data.jobId || null;
       } else {
-        plan = buildDeterministicPlan(
-          activeText,
-          durationMs,
-          style,
-          activeTab === 'audio' ? audioTimingSource : 'estimated',
-          activeTab === 'audio' ? audioWords : undefined,
-          sourceHints
-        );
+        throw new Error(planParsed.data?.message || 'Unable to prepare your chosen subtitles. Please retry.');
       }
 
       setResultPlan(plan);
@@ -1647,6 +1618,7 @@ export function StudioComposer({
             <VideoSourcesPanel
               value={videoSources}
               showVoiceGender={activeTab === 'script'}
+              onBusy={setAssetsBusy}
               onChange={handleVideoSourcesChange}
             />
 
@@ -1782,7 +1754,7 @@ export function StudioComposer({
                 <button
                   type="button"
                   onClick={() => void handleGenerate()}
-                  disabled={audioValidating || rawVideoValidating || authBusy}
+                  disabled={assetsBusy || audioValidating || rawVideoValidating || authBusy}
                   className="w-full min-h-[50px] rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-[15px] font-bold transition-colors cursor-pointer shadow-[0_6px_20px_rgba(55,48,163,0.24)] inline-flex items-center justify-center gap-2"
                 >
                   {!user && authReady && <LogIn className="h-4 w-4" />}
@@ -1944,7 +1916,7 @@ export function StudioComposer({
 
       {view === 'result' && resultPlan && (
         <div className="py-4 flex flex-col items-center">
-          {resultIsRawVideo && resultExport ? (
+          {resultExport ? (
             <video
               src={resultExport.url}
               controls

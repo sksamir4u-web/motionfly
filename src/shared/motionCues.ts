@@ -45,7 +45,7 @@ export function motionCues(plan: ScenePlan): Cue[] {
   let lastSound = -Infinity;
   for (const scene of plan.scenes) {
     const inside = (ms: number) => ms >= scene.startMs && ms < scene.endMs;
-    const words = plan.words?.filter(w => inside(w.startMs)) ?? [];
+    const words = (plan.motionWords ?? plan.words)?.filter(w => inside(w.startMs)) ?? [];
     const events = words.length ? words : plan.captions.filter(c => inside(c.startMs)).map(c => ({
       startMs: c.startMs, word: c.text.split(/\s+/).find(match) || c.text
     }));
@@ -138,5 +138,5 @@ export function followSpeech(plan: ScenePlan, envelope: ArrayLike<number>, fps: 
     endMs: i+1 === plan.scenes.length ? plan.durationMs : map(plan.scenes[i+1].startMs)
   }));
   if (scenes.some(s=>s.endMs-s.startMs<300)) return plan;
-  return {...plan, scenes, words:plan.words?.map(retime), captions:plan.captions.map(retime)};
+  return {...plan, scenes, motionWords:plan.motionWords?.map(retime), words:plan.words?.map(retime), captions:plan.captions.map(retime)};
 }
