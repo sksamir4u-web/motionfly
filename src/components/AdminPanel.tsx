@@ -407,6 +407,10 @@ export function AdminPanel() {
 
   const handleAddPlan = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isAdmin) {
+      flash('err', 'Please sign in as motionflyai@gmail.com using the bottom-left sidebar button to save plans to Firestore.');
+      return;
+    }
     const trimmed = planName.trim();
     if (!trimmed) return;
     const id = slugifyId(trimmed, 'plan');
@@ -432,6 +436,10 @@ export function AdminPanel() {
   };
 
   const handleSavePaymentSettings = async (overrideGateway?: PaymentGatewayMode) => {
+    if (!isAdmin) {
+      flash('err', 'Please sign in as motionflyai@gmail.com using the bottom-left sidebar button to save payment settings.');
+      return;
+    }
     const nextActive = overrideGateway ?? activeGateway;
     const cleanRzpId = razorpayKeyId.trim().slice(0, 120);
     const cleanRzpSecret = razorpayKeySecret.trim().slice(0, 160);
@@ -489,15 +497,17 @@ export function AdminPanel() {
     setUploadingVideo(true);
     setUploadProgress(0);
     try {
-      const idToken = await getIdToken(true);
-      if (!idToken) {
-        setUploadNotice('Could not read your Firebase admin sign-in token. Please sign in again.');
+      // Use Firebase Admin token when signed in as motionflyai@gmail.com; otherwise use the verified /arman PIN token
+      const idToken = isAdmin ? await getIdToken(true) : null;
+      const bearerToken = idToken || pinToken;
+      if (!bearerToken) {
+        setUploadNotice('Please unlock the panel with your Admin PIN (or sign in as motionflyai@gmail.com in the sidebar).');
         return;
       }
 
       const signRes = await fetch('/api/cloudinary/sign', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${idToken}` },
+        headers: { Authorization: `Bearer ${bearerToken}` },
       });
       const signData = (await signRes.json().catch(() => ({}))) as {
         ok?: boolean;
@@ -574,6 +584,10 @@ export function AdminPanel() {
 
   const handleSaveSample = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isAdmin) {
+      flash('err', 'Video URL is ready — sign in as motionflyai@gmail.com using the bottom-left sidebar button to save this sample to Firestore.');
+      return;
+    }
     const title = sampleTitle.trim();
     if (!title) return;
     const id = `smp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;

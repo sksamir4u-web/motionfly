@@ -42,10 +42,18 @@ const pinHitsByIp = new Map<string, number[]>();
 const PIN_WINDOW_MS = 60_000;
 const PIN_MAX_PER_WINDOW = 8;
 
-// Ephemeral in-memory HMAC signing secret & claimed first-run scrypt PIN hash
-// (always overridden by process.env.ADMIN_PANEL_PIN when configured)
-const PIN_TOKEN_SECRET = crypto.randomBytes(32);
+// Ephemeral fallback secret for local/first-run claimed PIN; when ADMIN_PANEL_PIN is set
+// derive a stable key so Vercel serverless instances verify tokens consistently.
+const EPHEMERAL_PIN_TOKEN_SECRET = crypto.randomBytes(32);
 let claimedAdminPinHash: { salt: string; hashHex: string } | null = null;
+
+function getPinSigningSecret(): Buffer {
+  const envPin = getEnvAdminPin();
+  if (envPin) {
+    return crypto.createHash('sha256').update(`motionfly-arman-pin:${envPin}`).digest();
+  }
+  return EPHEMERAL_PIN_TOKEN_SECRET;
+}
 
 function hashPin(pin: string, saltHex?: string): { salt: string; hashHex: string } {
   const salt = saltHex || crypto.randomBytes(16).toString('hex');
@@ -63,8 +71,29 @@ function timingSafeMatch(a: string, b: string): boolean {
 function signAdminPinToken(): string {
   const exp = Math.floor(Date.now() / 1000) + 4 * 60 * 60; // 4 hours
   const payload = Buffer.from(JSON.stringify({ scope: 'arman_admin_pin', exp })).toString('base64url');
-  const sig = crypto.createHmac('sha256', PIN_TOKEN_SECRET).update(payload).digest('base64url');
+  const sig = crypto.createHmac('sha256', getPinSigningSecret()).update(payload).digest('base64url');
   return `${payload}.${sig}`;
+}
+
+function verifyAdminPinBearer(authHeader: string | undefined): boolean {
+  if (!authHeader?.startsWith('Bearer ')) return false;
+  const token = authHeader.slice(7).trim();
+  const dot = token.indexOf('.');
+  if (dot <= 0 || dot >= token.length - 1) return false;
+  const payloadB64 = token.slice(0, dot);
+  const sigB64 = token.slice(dot + 1);
+  if (sigB64.includes('.')) return false; // 2-part HMAC token only
+  const expectedSig = crypto.createHmac('sha256', getPinSigningSecret()).update(payloadB64).digest('base64url');
+  if (!timingSafeMatch(sigB64, expectedSig)) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      scope?: string;
+      exp?: number;
+    };
+    return payload.scope === 'arman_admin_pin' && typeof payload.exp === 'number' && payload.exp > Math.floor(Date.now() / 1000);
+  } catch {
+    return false;
+  }
 }
 
 function checkPinRateLimit(ip: string): boolean {
@@ -373,9 +402,13 @@ export function createApiApp(): express.Express {
   });
 
   // Admin-only signed Cloudinary upload credentials (CLOUDINARY_API_SECRET never leaves the server)
+  // Accepts either verified Firebase Admin Bearer (motionflyai@gmail.com) OR verified same-origin /arman PIN token.
   app.post('/api/cloudinary/sign', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const authCheck = await verifyFirebaseAdminBearer(req.headers.authorization);
+    const pinAuthorized = isSameOrigin(req) && verifyAdminPinBearer(req.headers.authorization);
+    const authCheck = pinAuthorized
+      ? { ok: true }
+      : await verifyFirebaseAdminBearer(req.headers.authorization);
     if (!authCheck.ok) {
       res.status(403).json({
         ok: false,
