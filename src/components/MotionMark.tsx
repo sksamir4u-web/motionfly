@@ -55,7 +55,7 @@ export function BrandLogo({
       loading="eager"
       decoding="async"
       draggable={false}
-      className={`${imgClassName || iconClassName} w-auto max-w-[180px] object-contain select-none shrink-0 mix-blend-multiply`}
+      className={`${imgClassName || iconClassName} w-auto max-w-full object-contain select-none shrink-0 mix-blend-multiply`}
     />
   );
 }

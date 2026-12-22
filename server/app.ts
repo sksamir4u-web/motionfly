@@ -39,9 +39,14 @@ import {
   getPublicEmailStatus,
   listBufferedInboundEmails,
   pushInboundEmail,
+  sendCreditsAddedEmailViaResend,
   sendEmailViaResend,
+  sendPlanPurchaseEmailViaResend,
+  sendSupportAdminAlertEmailViaResend,
+  sendSupportAutoReplyEmailViaResend,
   sendTrialCreditCongratsEmailViaResend,
   setRuntimeEmailConfig,
+  SUPPORT_EMAIL,
   verifyResendWebhookSignature,
 } from './adapters/resend.ts';
 import { store } from './store.ts';
@@ -760,6 +765,74 @@ export function createApiApp(): express.Express {
     res.json({ ok: true, emailed: true, id: sent.id });
   });
 
+  // Unified branded automation endpoint for admin credit additions, bonus trials & manual plan activations
+  app.post('/api/admin/email/credits-added', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!(await isAdminAuthorized(req))) {
+      res.status(403).json({ ok: false, message: 'Admin authorization required.' });
+      return;
+    }
+    const parsed = z
+      .object({
+        kind: z.enum(['credits', 'trial', 'plan']).default('credits'),
+        toEmail: z.string().trim().email().max(160),
+        toName: z.string().trim().max(100).default('Creator'),
+        creditsAdded: z.number().int().min(1).max(10000).default(1),
+        newBalance: z.number().int().min(0).max(100000).optional(),
+        planName: z.string().trim().max(80).optional(),
+        amountInr: z.number().min(0).max(10_000_000).optional(),
+        orderId: z.string().trim().max(120).optional(),
+        paymentId: z.string().trim().max(120).optional(),
+        appUrl: z.string().trim().max(200).optional(),
+      })
+      .safeParse(req.body);
+
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Invalid automated email payload.' });
+      return;
+    }
+
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const resolvedAppUrl =
+      parsed.data.appUrl || (rawHost ? `${proto}://${rawHost}` : 'https://motionfly-ten.vercel.app');
+
+    const sent =
+      parsed.data.kind === 'plan'
+        ? await sendPlanPurchaseEmailViaResend({
+            to: parsed.data.toEmail,
+            userName: parsed.data.toName,
+            planName: parsed.data.planName || 'Pro Plan',
+            creditsAdded: parsed.data.creditsAdded,
+            newBalance: parsed.data.newBalance,
+            amountInr: parsed.data.amountInr ?? 0,
+            orderId: parsed.data.orderId,
+            paymentId: parsed.data.paymentId,
+            appUrl: resolvedAppUrl,
+          })
+        : await sendCreditsAddedEmailViaResend({
+            to: parsed.data.toEmail,
+            userName: parsed.data.toName,
+            creditsAdded: parsed.data.creditsAdded,
+            newBalance: parsed.data.newBalance ?? parsed.data.creditsAdded,
+            planName: parsed.data.planName,
+            isBonusTrial: parsed.data.kind === 'trial',
+            appUrl: resolvedAppUrl,
+          });
+
+    if (!sent.ok) {
+      res.status(sent.notConfigured ? 503 : 502).json({
+        ok: false,
+        emailed: false,
+        notConfigured: sent.notConfigured,
+        message: sent.error || 'Could not send automated email via Resend.',
+      });
+      return;
+    }
+
+    res.json({ ok: true, emailed: true, id: sent.id });
+  });
+
   app.get('/api/admin/email/inbound', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!(await isAdminAuthorized(req))) {
@@ -864,7 +937,7 @@ export function createApiApp(): express.Express {
         resendId: emailId.slice(0, 120),
         fromEmail: fromEmail.slice(0, 160),
         fromName: fromName.slice(0, 120),
-        toEmail: (toRaw || cfg.fromEmail || 'support@motionfly.ai').slice(0, 160),
+        toEmail: (toRaw || cfg.fromEmail || SUPPORT_EMAIL).slice(0, 160),
         subject: subject.slice(0, 220),
         bodyText: (bodyText || '(Empty message body)').slice(0, 20_000),
         receivedAtIso: evt.created_at || new Date().toISOString(),
@@ -874,7 +947,83 @@ export function createApiApp(): express.Express {
     res.json({ ok: true });
   });
 
-  // Safe rate-limited support ticket confirmation (fixed template — never an open email relay)
+  // Rate-limited email-only support submission (auto-replies professionally to user + alerts support@motionflyai.com)
+  app.post('/api/support/send', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOrigin(req)) {
+      res.status(403).json({ ok: false, message: 'Same-origin request required.' });
+      return;
+    }
+    const ip = getClientIp(req);
+    const now = Date.now();
+    const recent = (supportHitsByIp.get(ip) || []).filter((ts) => now - ts < SUPPORT_WINDOW_MS);
+    if (recent.length >= SUPPORT_MAX_PER_WINDOW) {
+      res.status(429).json({ ok: false, message: 'Too many requests. Please wait a minute before sending again.' });
+      return;
+    }
+    recent.push(now);
+    supportHitsByIp.set(ip, recent);
+
+    const parsed = z
+      .object({
+        ticketId: z.string().trim().max(128).optional(),
+        userName: z.string().trim().min(1).max(100),
+        userEmail: z.string().trim().email().max(160),
+        subject: z.string().trim().min(2).max(160),
+        message: z.string().trim().min(5).max(4000),
+      })
+      .safeParse(req.body);
+
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Please enter your name, a valid email, subject, and message.' });
+      return;
+    }
+
+    const ticketId = parsed.data.ticketId?.trim() || `tkt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const ticketRef = ticketId.slice(-6).toUpperCase();
+    const cfg = getEffectiveEmailConfig();
+
+    if (!cfg.apiKey || !cfg.fromEmail) {
+      res.json({
+        ok: true,
+        emailed: false,
+        adminAlerted: false,
+        notConfigured: true,
+        ticketId,
+        ticketRef,
+        message: 'Support request recorded. Automated confirmation emails activate once Resend API key is configured.',
+      });
+      return;
+    }
+
+    const [userMail, adminMail] = await Promise.all([
+      sendSupportAutoReplyEmailViaResend({
+        to: parsed.data.userEmail,
+        userName: parsed.data.userName,
+        ticketRef,
+        subject: parsed.data.subject,
+        message: parsed.data.message,
+      }),
+      sendSupportAdminAlertEmailViaResend({
+        ticketRef,
+        userName: parsed.data.userName,
+        userEmail: parsed.data.userEmail,
+        subject: parsed.data.subject,
+        message: parsed.data.message,
+      }),
+    ]);
+
+    res.json({
+      ok: true,
+      emailed: userMail.ok,
+      adminAlerted: adminMail.ok,
+      ticketId,
+      ticketRef,
+      emailError: !userMail.ok ? userMail.error : undefined,
+    });
+  });
+
+  // Backwards-compatible support ticket confirmation (fixed branded template)
   app.post('/api/support/notify', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!isSameOrigin(req)) {
@@ -896,8 +1045,9 @@ export function createApiApp(): express.Express {
         ticketId: z.string().trim().min(1).max(128),
         userEmail: z.string().trim().email().max(120),
         userName: z.string().trim().min(1).max(100),
-        category: z.string().trim().min(1).max(60),
+        category: z.string().trim().max(60).optional(),
         subject: z.string().trim().min(2).max(160),
+        message: z.string().trim().max(4000).optional(),
       })
       .safeParse(req.body);
 
@@ -907,19 +1057,20 @@ export function createApiApp(): express.Express {
     }
 
     const cfg = getEffectiveEmailConfig();
-    if (!cfg.apiKey || !cfg.fromEmail || !cfg.outboundEnabled) {
-      res.json({ ok: true, emailed: false, reason: 'Email gateway inactive' });
+    if (!cfg.apiKey || !cfg.fromEmail) {
+      res.json({ ok: true, emailed: false, reason: 'Resend API key not configured yet' });
       return;
     }
 
-    const userMail = await sendEmailViaResend({
+    const ticketRef = parsed.data.ticketId.slice(-6).toUpperCase();
+    const userMail = await sendSupportAutoReplyEmailViaResend({
       to: parsed.data.userEmail,
-      subject: `[Ticket Received] ${parsed.data.subject}`,
-      bodyText:
-        `Hi ${parsed.data.userName},\n\n` +
-        `We received your support ticket (#${parsed.data.ticketId.slice(-8).toUpperCase()}) under "${parsed.data.category}".\n` +
-        `Our team will reply directly inside the Support tab in MotionFly AI and send you an email notification as well.`,
-      attachSignature: true,
+      userName: parsed.data.userName,
+      ticketRef,
+      subject: parsed.data.subject,
+      message:
+        parsed.data.message ||
+        `We have received your support request under "${parsed.data.category || 'Support'}".`,
     });
 
     res.json({ ok: true, emailed: userMail.ok });
@@ -1019,20 +1170,21 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    // Best-effort payment receipt email via Resend
+    // Best-effort branded order confirmation email via Resend (active automatically once API key is configured)
     const emailCfg = getEffectiveEmailConfig();
-    if (userCheck.email && emailCfg.apiKey && emailCfg.fromEmail && emailCfg.outboundEnabled) {
-      void sendEmailViaResend({
+    if (userCheck.email && emailCfg.apiKey && emailCfg.fromEmail) {
+      const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+      const appUrl = rawHost ? `${proto}://${rawHost}` : 'https://motionfly-ten.vercel.app';
+      void sendPlanPurchaseEmailViaResend({
         to: userCheck.email,
-        subject: `Plan Activated — ${verified.plan.name} (${verified.plan.videoCredits} videos)`,
-        bodyText:
-          `Hi ${userCheck.name || 'Creator'},\n\n` +
-          `Your payment of ₹${verified.plan.priceInr} is verified and your ${verified.plan.name} plan is now ACTIVE!\n` +
-          `Credits added: +${verified.plan.videoCredits} Full HD videos\n` +
-          `Payment ID: ${verified.paymentId}\n` +
-          `Order ID: ${verified.orderId}\n\n` +
-          `Open MotionFly AI Studio to start creating right away.`,
-        attachSignature: true,
+        userName: userCheck.name || 'Creator',
+        planName: verified.plan.name,
+        creditsAdded: verified.plan.videoCredits,
+        amountInr: verified.plan.priceInr,
+        paymentId: verified.paymentId,
+        orderId: verified.orderId,
+        appUrl,
       }).catch(() => {});
     }
 

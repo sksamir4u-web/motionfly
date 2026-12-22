@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { AlertCircle, CheckCircle2, Mail, Send, Shield, Sparkles, Video } from 'lucide-react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase.ts';
-import type { NavPage } from '../lib/defaults.ts';
+import { SUPPORT_EMAIL, type NavPage } from '../lib/defaults.ts';
 
 export function AboutPage({ onNavigate }: { onNavigate: (page: NavPage) => void }) {
   return (
@@ -105,6 +105,18 @@ export function ContactPage() {
         message: trimmedMsg.slice(0, 1200),
         createdAt: serverTimestamp(),
       });
+      void fetch('/api/support/send', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ticketId: msgId,
+          userName: trimmedName.slice(0, 80),
+          userEmail: trimmedEmail.slice(0, 120),
+          subject: 'Contact Form Inquiry',
+          message: trimmedMsg.slice(0, 1200),
+        }),
+      }).catch(() => {});
       setSent(true);
       setName('');
       setEmail('');
@@ -205,9 +217,14 @@ export function ContactPage() {
         </form>
       )}
 
-      <div className="flex items-center gap-2 text-xs text-[#4E5369]">
+      <div className="flex flex-wrap items-center gap-2 text-xs text-[#4E5369]">
         <Mail className="h-4 w-4 text-[#3730A3]" />
-        <span>Support inquiries are reviewed daily inside the MotionFly AI admin desk.</span>
+        <span>
+          Direct support email:{' '}
+          <a href={`mailto:${SUPPORT_EMAIL}`} className="font-bold text-[#3730A3] hover:underline">
+            {SUPPORT_EMAIL}
+          </a>
+        </span>
       </div>
     </div>
   );

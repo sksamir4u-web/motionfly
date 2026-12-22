@@ -15,7 +15,6 @@ import {
   LifeBuoy,
   Lock,
   Mail,
-  MessageCircle,
   Plus,
   Settings2,
   ShieldCheck,
@@ -56,7 +55,6 @@ import {
   type UserProfile,
 } from '../lib/defaults.ts';
 import type { StylePreset } from '../shared/sceneSchema.ts';
-import { playNotificationChime, showBrowserNotification } from '../lib/notify.ts';
 import { AdminFaqsTab, AdminMailboxTab, AdminTicketsTab } from './AdminMailAndSupport.tsx';
 
 function toCloudinaryFramePoster(url: string | undefined | null): string {
@@ -104,14 +102,6 @@ export function AdminPanel() {
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [ticketsError, setTicketsError] = useState<string | null>(null);
   const [focusTicketId, setFocusTicketId] = useState<string | null>(null);
-  const [adminChatAlert, setAdminChatAlert] = useState<{
-    ticketId: string;
-    userName: string;
-    subject: string;
-    preview: string;
-  } | null>(null);
-  const ticketsHydratedRef = useRef(false);
-  const seenTicketTsRef = useRef<Record<string, number>>({});
   const [busyTrialId, setBusyTrialId] = useState<string | null>(null);
   const emailHydratedRef = useRef(false);
 
@@ -256,49 +246,16 @@ export function AdminPanel() {
           rows.sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
           setTickets(rows);
           setTicketsError(null);
-
-          const prevTs = seenTicketTsRef.current;
-          let newestUserMsg: SupportTicket | null = null;
-          let newestMs = 0;
-
-          for (const t of rows) {
-            const ms = toMillis(t.updatedAt) || toMillis(t.createdAt) || Date.now();
-            const prev = prevTs[t.id] ?? 0;
-            if (ticketsHydratedRef.current && t.unreadForAdmin && t.lastSender === 'user' && ms > prev) {
-              if (ms >= newestMs) {
-                newestMs = ms;
-                newestUserMsg = t;
-              }
-            }
-            prevTs[t.id] = Math.max(prev, ms);
-          }
-
-          if (newestUserMsg) {
-            setAdminChatAlert({
-              ticketId: newestUserMsg.id,
-              userName: newestUserMsg.userName || 'Creator',
-              subject: newestUserMsg.subject || 'New Support Chat',
-              preview: newestUserMsg.lastMessagePreview || 'Sent you a message.',
-            });
-            playNotificationChime();
-            showBrowserNotification(
-              `New Chat · ${newestUserMsg.userName || 'Creator'}`,
-              newestUserMsg.lastMessagePreview || newestUserMsg.subject || 'New support message received.',
-              `admin-ticket-${newestUserMsg.id}`
-            );
-          }
-          ticketsHydratedRef.current = true;
         },
         (err) => {
           console.error('Admin supportTickets error:', err);
-          setTicketsError(`Could not load live support tickets: ${err.message}`);
+          setTicketsError(`Could not load support emails: ${err.message}`);
         }
       ),
     ];
 
     return () => {
       for (const u of unsubs) u();
-      ticketsHydratedRef.current = false;
     };
   }, [authReady, isAdmin]);
 
@@ -509,6 +466,7 @@ export function AdminPanel() {
       return;
     }
     try {
+      const nextBalance = (targetUser.creditsRemaining || 0) + order.creditsGranted;
       const batch = writeBatch(db);
       batch.update(doc(db, 'subscriptions', order.id), {
         status: 'active',
@@ -516,11 +474,28 @@ export function AdminPanel() {
       });
       batch.update(doc(db, 'users', targetUser.uid), {
         planId: order.planId,
-        creditsRemaining: (targetUser.creditsRemaining || 0) + order.creditsGranted,
+        creditsRemaining: nextBalance,
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
-      flash('ok', `Approved ${order.planName} for ${order.userEmail} (+${order.creditsGranted} credits).`);
+
+      const emailResult = await sendCongratsEmailWithHydration({
+        kind: 'plan',
+        toEmail: order.userEmail || targetUser.email,
+        toName: targetUser.displayName || 'Creator',
+        creditsAdded: order.creditsGranted,
+        newBalance: nextBalance,
+        planName: order.planName,
+        amountInr: order.priceInr,
+        orderId: order.id,
+      });
+
+      flash(
+        'ok',
+        emailResult.emailed
+          ? `Approved ${order.planName} for ${order.userEmail} (+${order.creditsGranted} credits) & sent branded confirmation email!`
+          : `Approved ${order.planName} for ${order.userEmail} (+${order.creditsGranted} credits).`
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `subscriptions/${order.id}`);
     }
@@ -539,10 +514,15 @@ export function AdminPanel() {
   };
 
   const sendCongratsEmailWithHydration = async (params: {
+    kind?: 'credits' | 'trial' | 'plan';
     toEmail: string;
     toName: string;
     creditsAdded: number;
     newBalance: number;
+    planName?: string;
+    amountInr?: number;
+    orderId?: string;
+    paymentId?: string;
   }): Promise<{ emailed: boolean; message?: string }> => {
     try {
       const idToken = await getIdToken(false);
@@ -572,10 +552,10 @@ export function AdminPanel() {
             apiKey: String(sec.resendApiKey || ''),
             webhookSecret: String(sec.resendWebhookSecret || ''),
             fromName: pub.fromName,
-            fromEmail: pub.fromEmail,
-            replyTo: pub.replyTo,
+            fromEmail: pub.fromEmail || 'support@motionflyai.com',
+            replyTo: pub.replyTo || 'support@motionflyai.com',
             inboundEnabled: pub.inboundEnabled,
-            outboundEnabled: pub.outboundEnabled,
+            outboundEnabled: Boolean(pub.outboundEnabled || sec.resendApiKey),
             signature: {
               enabled: pub.signatureEnabled,
               layout:
@@ -587,7 +567,7 @@ export function AdminPanel() {
               businessName: pub.signatureBusinessName,
               tagline: pub.signatureTagline,
               phone: pub.signaturePhone,
-              email: pub.signatureEmail,
+              email: pub.signatureEmail || 'support@motionflyai.com',
               website: pub.signatureWebsite,
               address: pub.signatureAddress,
             },
@@ -596,22 +576,27 @@ export function AdminPanel() {
         emailHydratedRef.current = true;
       }
 
-      const res = await fetch('/api/admin/email/trial-congrats', {
+      const res = await fetch('/api/admin/email/credits-added', {
         method: 'POST',
         credentials: 'same-origin',
         headers,
         body: JSON.stringify({
+          kind: params.kind || 'credits',
           toEmail: params.toEmail,
           toName: params.toName,
           creditsAdded: params.creditsAdded,
           newBalance: params.newBalance,
+          planName: params.planName,
+          amountInr: params.amountInr,
+          orderId: params.orderId,
+          paymentId: params.paymentId,
           appUrl: typeof window !== 'undefined' ? window.location.origin : 'https://motionfly-ten.vercel.app',
         }),
       });
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; emailed?: boolean; message?: string };
       return { emailed: Boolean(res.ok && data.emailed), message: data.message };
     } catch {
-      return { emailed: false, message: 'Network error sending congratulation email.' };
+      return { emailed: false, message: 'Network error sending automated email.' };
     }
   };
 
@@ -637,6 +622,7 @@ export function AdminPanel() {
       await batch.commit();
 
       const emailResult = await sendCongratsEmailWithHydration({
+        kind: 'trial',
         toEmail: targetUser.email,
         toName: targetUser.displayName || reqItem.userName || 'Creator',
         creditsAdded: 1,
@@ -702,10 +688,12 @@ export function AdminPanel() {
       // Auto-send branded congratulation email whenever admin adds credits (+1 or more)
       if (added > 0) {
         const emailResult = await sendCongratsEmailWithHydration({
+          kind: pendingTrial ? 'trial' : 'credits',
           toEmail: u.email,
           toName: u.displayName || 'Creator',
           creditsAdded: added,
           newBalance: credits,
+          planName: safePlan,
         });
         if (emailResult.emailed && pendingTrial) {
           await updateDoc(doc(db, 'trialRequests', pendingTrial.id), {
@@ -1042,44 +1030,9 @@ export function AdminPanel() {
         </div>
       </div>
 
-      {adminChatAlert && (
-        <div className="rounded-2xl bg-[#EEF2FF] border border-[#3730A3]/25 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-sm">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <MessageCircle className="h-4 w-4 text-[#3730A3] shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <p className="text-xs font-extrabold text-[#1E1B4B] truncate">
-                New Support Chat from {adminChatAlert.userName}: {adminChatAlert.subject}
-              </p>
-              <p className="text-xs text-[#3730A3] truncate">{adminChatAlert.preview}</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setFocusTicketId(adminChatAlert.ticketId);
-                setTab('tickets');
-                setAdminChatAlert(null);
-              }}
-              className="min-h-[34px] px-3 rounded-lg bg-[#3730A3] hover:bg-[#312E81] text-white text-xs font-bold cursor-pointer"
-            >
-              Open Chat
-            </button>
-            <button
-              type="button"
-              onClick={() => setAdminChatAlert(null)}
-              aria-label="Dismiss notification"
-              className="h-8 w-8 rounded-lg flex items-center justify-center text-[#3730A3] hover:bg-[#3730A3]/10 cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
       {!isAdmin && (
         <div className="rounded-xl bg-[#FFFBEB] border border-[#FCD34D]/60 px-4 py-3 text-xs text-[#92400E] leading-relaxed">
-          PIN unlocked. Database actions (viewing users, live support chats, editing plans, saving Razorpay/PayU secrets, and uploading to Cloudinary) require your main browser session to be signed in as <strong className="font-semibold">motionflyai@gmail.com</strong>{user ? ` (currently: ${user.email})` : ' via the sidebar menu'}.
+          PIN unlocked. Database actions (viewing users, support emails, editing plans, saving Razorpay/PayU secrets, and uploading to Cloudinary) require your main browser session to be signed in as <strong className="font-semibold">motionflyai@gmail.com</strong>{user ? ` (currently: ${user.email})` : ' via the sidebar menu'}.
         </div>
       )}
 

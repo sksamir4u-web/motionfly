@@ -434,60 +434,12 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     };
   }, [ensureUserProfile]);
 
-  // Lightweight live listener for signed-in user's own support tickets (alerts user when admin replies)
+  // Support is now email-only (zero idle Firestore reads for regular users)
   useEffect(() => {
-    if (!authReady || !user || !user.emailVerified) {
-      setUnreadSupportCount(0);
-      setSupportReplyNotice(null);
-      ticketUpdatesRef.current.clear();
-      ticketsInitializedRef.current = false;
-      return;
-    }
-
-    const q = query(
-      collection(db, 'supportTickets'),
-      where('userId', '==', user.uid),
-      limit(20)
-    );
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const rows = snap.docs.map((d) => d.data() as SupportTicket);
-        setUnreadSupportCount(rows.filter((t) => Boolean(t.unreadForUser)).length);
-
-        const nextMap = new Map<string, number>();
-        for (const t of rows) {
-          const ts =
-            t.updatedAt && typeof t.updatedAt.toMillis === 'function' ? t.updatedAt.toMillis() : 0;
-          nextMap.set(t.id, ts);
-
-          if (ticketsInitializedRef.current && t.unreadForUser && t.lastSender === 'admin') {
-            const prevTs = ticketUpdatesRef.current.get(t.id);
-            if (prevTs === undefined || ts > prevTs) {
-              const preview = (t.lastMessagePreview || 'Admin replied to your support chat.').slice(0, 140);
-              setSupportReplyNotice({
-                ticketId: t.id,
-                subject: t.subject || 'Support Reply',
-                preview,
-              });
-              playNotificationChime();
-              showBrowserNotification(
-                `Support Reply: ${t.subject}`,
-                preview,
-                `mf_reply_${t.id}`
-              );
-            }
-          }
-        }
-        ticketUpdatesRef.current = nextMap;
-        ticketsInitializedRef.current = true;
-      },
-      () => {
-        // Ignore transient permission/network hiccups silently
-      }
-    );
-
-    return () => unsub();
+    setUnreadSupportCount(0);
+    setSupportReplyNotice(null);
+    ticketUpdatesRef.current.clear();
+    ticketsInitializedRef.current = false;
   }, [authReady, user]);
 
   const isAdmin = useMemo(() => {

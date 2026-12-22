@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Gift, LogIn, Menu, MessageCircle, X } from 'lucide-react';
+import { Gift, LogIn, Menu, X } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { FirebaseProvider, useFirebase } from './lib/firebaseContext.tsx';
 import type { NavPage } from './lib/defaults.ts';
@@ -65,8 +65,6 @@ function AppShell() {
     clearAuthError,
     creditBonusNotice,
     dismissCreditBonusNotice,
-    supportReplyNotice,
-    dismissSupportReplyNotice,
     plans,
     samples,
     signInWithGoogle,
@@ -153,9 +151,9 @@ function AppShell() {
 
       {/* Main Content Area offset for Desktop Sidebar */}
       <div className="flex-1 min-w-0 w-full flex flex-col lg:pl-[240px]">
-        {/* Mobile & Tablet compact top header (<= 64px height) */}
-        <header className="lg:hidden sticky top-0 z-30 h-14 px-3 bg-white/95 backdrop-blur-md border-b border-[#141624]/8 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+        {/* Mobile & Tablet compact top header */}
+        <header className="lg:hidden sticky top-0 z-30 h-16 px-3 bg-white/95 backdrop-blur-md border-b border-[#141624]/8 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
@@ -169,7 +167,7 @@ function AppShell() {
               onClick={() => navigate('home')}
               className="flex items-center cursor-pointer whitespace-nowrap shrink-0"
             >
-              <BrandLogo imgClassName="h-7 sm:h-8 max-w-[165px]" />
+              <BrandLogo imgClassName="h-12 sm:h-[52px] w-auto max-w-[178px] sm:max-w-[198px]" />
             </button>
           </div>
 
@@ -232,42 +230,6 @@ function AppShell() {
                 type="button"
                 onClick={dismissCreditBonusNotice}
                 aria-label="Dismiss notification"
-                className="h-8 w-8 rounded-lg hover:bg-white/15 flex items-center justify-center cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {supportReplyNotice && activePage !== 'support' && (
-          <div className="mx-3 mt-3 lg:mx-8 rounded-2xl bg-[#141624] text-white px-4 py-3 shadow-[0_12px_30px_rgba(20,22,36,0.22)] flex flex-wrap items-center justify-between gap-3 animate-fade-up">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="h-9 w-9 rounded-xl bg-[#0D9488] flex items-center justify-center shrink-0">
-                <MessageCircle className="h-4.5 w-4.5" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-sm font-extrabold leading-tight truncate">
-                  New reply: {supportReplyNotice.subject}
-                </p>
-                <p className="text-xs text-white/80 truncate">{supportReplyNotice.preview}</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  dismissSupportReplyNotice();
-                  navigate('support');
-                }}
-                className="min-h-[36px] px-3.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-bold cursor-pointer whitespace-nowrap"
-              >
-                Open Chat
-              </button>
-              <button
-                type="button"
-                onClick={dismissSupportReplyNotice}
-                aria-label="Dismiss reply alert"
                 className="h-8 w-8 rounded-lg hover:bg-white/15 flex items-center justify-center cursor-pointer"
               >
                 <X className="h-4 w-4" />
@@ -351,7 +313,7 @@ function AppShell() {
           <footer className="border-t border-[#141624]/8 bg-white">
             <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 grid sm:grid-cols-3 gap-8 items-start">
               <div className="space-y-2.5">
-                <BrandLogo imgClassName="h-8 max-w-[180px]" />
+                <BrandLogo imgClassName="h-16 sm:h-14 w-auto max-w-[228px] sm:max-w-[204px]" />
                 <p className="text-xs text-[#4E5369] leading-relaxed max-w-xs">
                   Turn Hindi, Hinglish, or English voice recordings and scripts into 40-second watermark-free vertical videos.
                 </p>

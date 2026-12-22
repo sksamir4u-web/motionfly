@@ -219,7 +219,7 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
   const [webhookUrl, setWebhookUrl] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
-  const [testToEmail, setTestToEmail] = useState('motionflyai@gmail.com');
+  const [testToEmail, setTestToEmail] = useState('support@motionflyai.com');
   const [sendingTest, setSendingTest] = useState(false);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -399,7 +399,17 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
   };
 
   const handleSaveSettings = async (override?: Partial<Omit<EmailSettingsPublic, 'updatedAt'>>) => {
-    const merged = { ...settings, ...(override || {}) };
+    const baseMerged = { ...settings, ...(override || {}) };
+    const autoOutbound =
+      override?.outboundEnabled === undefined && resendApiKey.trim().length > 0
+        ? true
+        : baseMerged.outboundEnabled;
+    const merged = {
+      ...baseMerged,
+      fromEmail: (baseMerged.fromEmail || 'support@motionflyai.com').trim(),
+      replyTo: (baseMerged.replyTo || 'support@motionflyai.com').trim(),
+      outboundEnabled: autoOutbound,
+    };
     setSavingSettings(true);
     try {
       const headers = await authHeaders();
@@ -464,7 +474,12 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
       }
 
       setSettings(merged);
-      flash('ok', 'Email settings & branded signature saved!');
+      flash(
+        'ok',
+        resendApiKey.trim()
+          ? 'Email settings saved — all branded email templates & automations are now active!'
+          : 'Email settings & branded signature saved!'
+      );
     } catch (err) {
       flash('err', err instanceof Error ? err.message : 'Could not save email settings.');
     } finally {
@@ -503,7 +518,7 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
           id: emailId,
           direction: 'outbound',
           folder: 'sent',
-          fromEmail: (settings.fromEmail || 'support@motionfly.ai').slice(0, 160),
+          fromEmail: (settings.fromEmail || 'support@motionflyai.com').slice(0, 160),
           fromName: (settings.fromName || 'MotionFly AI Support').slice(0, 120),
           toEmail: params.to.trim().slice(0, 160),
           subject: params.subject.trim().slice(0, 220),
@@ -874,8 +889,15 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
                   Resend Email Integration
                 </h2>
                 <p className="text-xs text-[#4E5369] mt-0.5">
-                  Paste your Resend API Key, copy the Webhook URL into Resend, then add the Webhook Secret to enable live inbound &amp; outbound mail.
+                  Paste your Resend API Key and click Save — all branded email templates and automations turn on immediately.
                 </p>
+              </div>
+              <div className="w-full rounded-xl bg-[#F0FDFA] border border-[#0D9488]/25 px-4 py-3 text-xs text-[#0F766E] flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                <strong className="font-extrabold">Auto-Emails Wired ({resendApiKey.trim() ? 'Ready / Active' : 'Waiting for API Key'}):</strong>
+                <span>✓ Plan Purchase Confirmation</span>
+                <span>✓ Credits Added by Admin</span>
+                <span>✓ Bonus Trial Congratulations</span>
+                <span>✓ Support Auto-Reply + Alert to support@motionflyai.com</span>
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -961,7 +983,7 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
                 <input
                   type="email"
                   maxLength={120}
-                  placeholder="support@yourdomain.com"
+                  placeholder="support@motionflyai.com"
                   value={settings.fromEmail}
                   onChange={(e) => setSettings((s) => ({ ...s, fromEmail: e.target.value }))}
                   className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
@@ -973,7 +995,7 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
                 <input
                   type="email"
                   maxLength={120}
-                  placeholder="motionflyai@gmail.com"
+                  placeholder="support@motionflyai.com"
                   value={settings.replyTo}
                   onChange={(e) => setSettings((s) => ({ ...s, replyTo: e.target.value }))}
                   className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
@@ -1118,7 +1140,7 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
                         ...s,
                         signatureBusinessName: 'MotionFly AI',
                         signatureTagline: 'All-in-One AI Video Studio',
-                        signatureEmail: 'motionflyai@gmail.com',
+                        signatureEmail: 'support@motionflyai.com',
                         signatureWebsite: 'https://motionfly-ten.vercel.app',
                         signatureLogoUrl: '',
                       }))
@@ -1371,7 +1393,8 @@ export function AdminTicketsTab({
           bodyText:
             `Hi ${selectedTicket.userName},\n\n` +
             `${body}\n\n` +
-            `— View & reply anytime in MotionFly AI → Support (#${selectedTicket.id.slice(-8).toUpperCase()})`,
+            `Reference ID: #${selectedTicket.id.slice(-6).toUpperCase()}\n` +
+            `If you need further help, simply reply to this email or write to support@motionflyai.com.`,
           attachSignature: true,
         }),
       });
@@ -1384,7 +1407,7 @@ export function AdminTicketsTab({
           id: mailId,
           direction: 'outbound',
           folder: 'sent',
-          fromEmail: 'motionflyai@gmail.com',
+          fromEmail: 'support@motionflyai.com',
           fromName: 'MotionFly AI Support',
           toEmail: selectedTicket.userEmail,
           subject: `[Support Reply] ${selectedTicket.subject}`.slice(0, 220),
@@ -1401,7 +1424,7 @@ export function AdminTicketsTab({
         id: msgId,
         ticketId: selectedTicket.id,
         senderRole: 'admin',
-        senderEmail: (user?.email || 'motionflyai@gmail.com').slice(0, 120),
+        senderEmail: 'support@motionflyai.com',
         senderName: 'MotionFly AI Support',
         body,
         emailed,
@@ -1420,8 +1443,8 @@ export function AdminTicketsTab({
       flash(
         'ok',
         emailed
-          ? `Reply sent in ticket chat & emailed to ${selectedTicket.userEmail}!`
-          : 'Reply posted in ticket chat! (Configure Resend in Email tab to also email users.)'
+          ? `Email reply sent to ${selectedTicket.userEmail} from support@motionflyai.com!`
+          : 'Reply saved to ticket log. (Add Resend API key in Mailbox → Email Settings to deliver emails automatically.)'
       );
     } catch (err) {
       flash('err', err instanceof Error ? err.message : 'Could not send reply.');
@@ -1532,7 +1555,7 @@ export function AdminTicketsTab({
           {!selectedTicket ? (
             <div className="flex-1 flex flex-col items-center justify-center text-sm text-[#737890] py-14">
               <MessageSquare className="h-8 w-8 mb-2 opacity-50" />
-              Select a support ticket to view the live chat and reply.
+              Select a support email request to view details and send an email reply.
             </div>
           ) : (
             <div className="flex flex-col h-full space-y-4">
@@ -1593,7 +1616,7 @@ export function AdminTicketsTab({
                 <form onSubmit={(e) => void handleReply(e)} className="border-t border-[#141624]/8 pt-3 space-y-2.5">
                   <textarea
                     rows={3}
-                    placeholder="Type reply (appears in user's Support chat & sends via Resend email)…"
+                    placeholder="Type your reply (sent directly via Resend email from support@motionflyai.com)…"
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
                     className="w-full rounded-xl border border-[#141624]/14 bg-[#F8F9FC] p-3 text-sm resize-none"

@@ -1,51 +1,26 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
-  Bell,
   Check,
   CheckCircle2,
   ChevronDown,
+  Clock,
   Copy,
   ExternalLink,
   HelpCircle,
-  LifeBuoy,
-  LogIn,
   Mail,
-  MessageCircle,
-  MessageSquare,
-  Plus,
   Search,
   Send,
+  ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
-import {
-  collection,
-  doc,
-  getDocs,
-  limit,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  updateDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
+import { collection, doc, getDocs, limit, query, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
 import { db } from '../lib/firebase.ts';
 import { useFirebase } from '../lib/firebaseContext.tsx';
-import {
-  DEFAULT_FAQS,
-  formatTimestamp,
-  type FaqItem,
-  type SupportTicket,
-  type TicketMessage,
-} from '../lib/defaults.ts';
+import { DEFAULT_FAQS, SUPPORT_EMAIL, type FaqItem } from '../lib/defaults.ts';
 
 const FAQ_CACHE_KEY = 'mf_faqs_cache_v1';
 const FAQ_CACHE_TTL_MS = 30 * 60 * 1000;
-const SUPPORT_EMAIL = 'motionflyai@gmail.com';
-
-function toMillis(ts: { toMillis?: () => number } | null | undefined): number {
-  return ts && typeof ts.toMillis === 'function' ? ts.toMillis() : 0;
-}
 
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
@@ -74,39 +49,22 @@ function writeCachedFaqs(items: FaqItem[]): void {
 }
 
 export function SupportPage() {
-  const {
-    user,
-    profile,
-    authReady,
-    authBusy,
-    signInWithGoogle,
-    unreadSupportCount,
-    notificationPermission,
-    enableNotifications,
-    dismissSupportReplyNotice,
-  } = useFirebase();
+  const { user, profile } = useFirebase();
 
-  const [activeTab, setActiveTab] = useState<'chat' | 'faqs'>('chat');
+  const [activeTab, setActiveTab] = useState<'email' | 'faqs'>('email');
 
-  // Inline new ticket form (no popup!)
-  const [composerMode, setComposerMode] = useState<'new' | 'thread'>('new');
+  // Email-only support form state
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
-
-  // User tickets list + inline live chat thread (no popup!)
-  const [tickets, setTickets] = useState<SupportTicket[]>([]);
-  const [ticketsLoading, setTicketsLoading] = useState(false);
-  const [openTicketId, setOpenTicketId] = useState<string | null>(null);
-  const [chatMessages, setChatMessages] = useState<TicketMessage[]>([]);
-  const [chatInput, setChatInput] = useState('');
-  const [sendingReply, setSendingReply] = useState(false);
-  const chatEndRef = useRef<HTMLDivElement | null>(null);
-
-  // Direct Escalation Mail card (Gmail & Outlook compose links)
-  const [escSubject, setEscSubject] = useState('');
-  const [escBody, setEscBody] = useState('');
+  const [sentResult, setSentResult] = useState<{
+    ticketRef: string;
+    userEmail: string;
+    emailed: boolean;
+  } | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedEmail, setCopiedEmail] = useState(false);
 
   // Bilingual FAQs
@@ -116,6 +74,14 @@ export function SupportPage() {
   const [faqLang, setFaqLang] = useState<'hinglish' | 'en'>('hinglish');
   const [faqSearch, setFaqSearch] = useState('');
   const [openFaqId, setOpenFaqId] = useState<string | null>(DEFAULT_FAQS[0]?.id || null);
+
+  // Pre-fill signed-in user's name and email
+  useEffect(() => {
+    if (user) {
+      setName((prev) => prev || profile?.displayName || user.displayName || user.email?.split('@')[0] || '');
+      setEmail((prev) => prev || user.email || '');
+    }
+  }, [user, profile?.displayName]);
 
   useEffect(() => {
     const cached = readCachedFaqs();
@@ -148,216 +114,115 @@ export function SupportPage() {
     };
   }, []);
 
-  // Load user's own ticket history live
-  useEffect(() => {
-    if (!authReady || !user) {
-      setTickets([]);
-      setOpenTicketId(null);
-      setTicketsLoading(false);
-      return;
-    }
-    setTicketsLoading(true);
-    const q = query(
-      collection(db, 'supportTickets'),
-      where('userId', '==', user.uid),
-      limit(30)
-    );
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const rows = snap.docs.map((d) => d.data() as SupportTicket);
-        rows.sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
-        setTickets(rows);
-        setTicketsLoading(false);
-        // Auto-select latest ticket on first load if user already has chats
-        setOpenTicketId((prev) => {
-          if (prev && rows.some((r) => r.id === prev)) return prev;
-          return prev;
-        });
-      },
-      (err) => {
-        console.error('User tickets listener error:', err);
-        setTicketsLoading(false);
-      }
-    );
-    return () => unsub();
-  }, [authReady, user]);
-
-  // Live messages listener for the currently selected inline ticket
-  useEffect(() => {
-    if (!user || !openTicketId) {
-      setChatMessages([]);
-      return;
-    }
-    const q = query(
-      collection(db, 'supportTickets', openTicketId, 'messages'),
-      limit(100)
-    );
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const rows = snap.docs.map((d) => d.data() as TicketMessage);
-        rows.sort((a, b) => toMillis(a.createdAt) - toMillis(b.createdAt));
-        setChatMessages(rows);
-      },
-      (err) => console.error('Ticket chat error:', err)
-    );
-    return () => unsub();
-  }, [user, openTicketId]);
-
-  useEffect(() => {
-    if (composerMode === 'thread' && openTicketId && chatMessages.length > 0) {
-      chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
-  }, [composerMode, openTicketId, chatMessages.length]);
-
-  const openTicket = tickets.find((t) => t.id === openTicketId) || null;
-
-  const handleCreateTicket = async (e: React.FormEvent) => {
+  const handleSubmitEmail = async (e: React.FormEvent) => {
     e.preventDefault();
-    setNotice(null);
-    if (!user) {
-      await signInWithGoogle();
+    setErrorMsg(null);
+    setSentResult(null);
+
+    const cleanName = name.trim();
+    const cleanEmail = email.trim();
+    const cleanSubject = subject.trim();
+    const cleanMessage = message.trim();
+
+    if (cleanName.length < 2) {
+      setErrorMsg('Please enter your name.');
       return;
     }
-    const cleanSubject = subject.trim();
-    const cleanMsg = message.trim();
-    if (cleanSubject.length < 2 || cleanMsg.length < 2) {
-      setNotice({ kind: 'err', text: 'Please enter both a subject and a message.' });
+    if (!cleanEmail.includes('@') || !cleanEmail.includes('.')) {
+      setErrorMsg('Please enter a valid email address so we can reply to you.');
+      return;
+    }
+    if (cleanSubject.length < 2) {
+      setErrorMsg('Please enter a short subject.');
+      return;
+    }
+    if (cleanMessage.length < 5) {
+      setErrorMsg('Please describe your question or issue (at least 5 characters).');
       return;
     }
 
     setSubmitting(true);
     const ticketId = makeId('tkt');
-    const msgId = makeId('tmsg');
-    const userName =
-      (profile?.displayName || user.displayName || user.email?.split('@')[0] || 'Creator')
-        .trim()
-        .slice(0, 100) || 'Creator';
-    const userEmail = (user.email || '').trim().slice(0, 120);
+    const ticketRef = ticketId.slice(-6).toUpperCase();
 
     try {
-      // Prompt notification permission opportunistically if not decided yet so user gets admin reply alerts
-      if (notificationPermission === 'default') {
-        void enableNotifications();
+      // Save record in Firestore so admin always sees it inside /arman even before Resend is connected
+      if (user && user.emailVerified) {
+        const msgId = makeId('tmsg');
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'supportTickets', ticketId), {
+          id: ticketId,
+          userId: user.uid,
+          userEmail: cleanEmail.slice(0, 120),
+          userName: cleanName.slice(0, 100),
+          category: 'Email Support',
+          subject: cleanSubject.slice(0, 160),
+          status: 'open',
+          lastMessagePreview: cleanMessage.slice(0, 220),
+          lastSender: 'user',
+          unreadForAdmin: true,
+          unreadForUser: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'supportTickets', ticketId, 'messages', msgId), {
+          id: msgId,
+          ticketId,
+          senderRole: 'user',
+          senderEmail: cleanEmail.slice(0, 120),
+          senderName: cleanName.slice(0, 100),
+          body: cleanMessage.slice(0, 4000),
+          emailed: true,
+          createdAt: serverTimestamp(),
+        });
+        await batch.commit().catch(() => {});
+      } else {
+        const contactId = makeId('msg');
+        await setDoc(doc(db, 'contactMessages', contactId), {
+          id: contactId,
+          name: cleanName.slice(0, 80),
+          email: cleanEmail.slice(0, 120),
+          message: `[${cleanSubject}] ${cleanMessage}`.slice(0, 1200),
+          createdAt: serverTimestamp(),
+        }).catch(() => {});
       }
 
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'supportTickets', ticketId), {
-        id: ticketId,
-        userId: user.uid,
-        userEmail,
-        userName,
-        category: 'Support',
-        subject: cleanSubject.slice(0, 160),
-        status: 'open',
-        lastMessagePreview: cleanMsg.slice(0, 220),
-        lastSender: 'user',
-        unreadForAdmin: true,
-        unreadForUser: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'supportTickets', ticketId, 'messages', msgId), {
-        id: msgId,
-        ticketId,
-        senderRole: 'user',
-        senderEmail: userEmail,
-        senderName: userName,
-        body: cleanMsg.slice(0, 4000),
-        emailed: false,
-        createdAt: serverTimestamp(),
-      });
-      await batch.commit();
-
-      // Optional non-blocking confirmation email via Resend if configured
-      void fetch('/api/support/notify', {
+      // Send automated confirmation email to user + forward alert to support@motionflyai.com
+      const res = await fetch('/api/support/send', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ticketId,
-          userEmail,
-          userName,
-          category: 'Support',
-          subject: cleanSubject.slice(0, 160),
+          userName: cleanName,
+          userEmail: cleanEmail,
+          subject: cleanSubject,
+          message: cleanMessage,
         }),
-      }).catch(() => {});
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        emailed?: boolean;
+        ticketRef?: string;
+        message?: string;
+      };
 
+      if (!res.ok) {
+        setErrorMsg(data.message || 'Could not send your email right now. Please try Gmail/Outlook on the right.');
+        return;
+      }
+
+      setSentResult({
+        ticketRef: data.ticketRef || ticketRef,
+        userEmail: cleanEmail,
+        emailed: Boolean(data.emailed),
+      });
       setSubject('');
       setMessage('');
-      setOpenTicketId(ticketId);
-      setComposerMode('thread');
-      setNotice({
-        kind: 'ok',
-        text: `Message sent! Ticket #${ticketId.slice(-6).toUpperCase()} is now live — replies appear right below.`,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
-        setNotice({
-          kind: 'err',
-          text: 'Could not send message due to a permissions issue. Please sign out and sign in with your verified Google account, then retry.',
-        });
-      } else {
-        setNotice({
-          kind: 'err',
-          text: 'Could not send your support message right now. Please check your connection and try again.',
-        });
-      }
+    } catch {
+      setErrorMsg('Network error while sending your email. Please try again or email support@motionflyai.com directly.');
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const handleSelectTicket = (t: SupportTicket) => {
-    setOpenTicketId(t.id);
-    setComposerMode('thread');
-    dismissSupportReplyNotice();
-    if (t.unreadForUser && user) {
-      void updateDoc(doc(db, 'supportTickets', t.id), {
-        unreadForUser: false,
-        updatedAt: serverTimestamp(),
-      }).catch(() => {});
-    }
-  };
-
-  const handleSendFollowUp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user || !openTicket || openTicket.status === 'closed' || !chatInput.trim()) return;
-    setSendingReply(true);
-    const body = chatInput.trim().slice(0, 4000);
-    const msgId = makeId('tmsg');
-    const userName =
-      (profile?.displayName || user.displayName || user.email?.split('@')[0] || 'Creator')
-        .trim()
-        .slice(0, 100) || 'Creator';
-    try {
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'supportTickets', openTicket.id, 'messages', msgId), {
-        id: msgId,
-        ticketId: openTicket.id,
-        senderRole: 'user',
-        senderEmail: (user.email || '').trim().slice(0, 120),
-        senderName: userName,
-        body,
-        emailed: false,
-        createdAt: serverTimestamp(),
-      });
-      batch.update(doc(db, 'supportTickets', openTicket.id), {
-        status: 'open',
-        lastMessagePreview: body.slice(0, 220),
-        lastSender: 'user',
-        unreadForAdmin: true,
-        unreadForUser: false,
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
-      setChatInput('');
-    } catch {
-      setNotice({ kind: 'err', text: 'Could not send your reply. Please try again.' });
-    } finally {
-      setSendingReply(false);
     }
   };
 
@@ -374,55 +239,52 @@ export function SupportPage() {
     );
   }, [faqs, faqSearch]);
 
-  // Direct Gmail & Outlook escalation compose URLs (safe external <a> links, zero window.open)
-  const finalEscSubject = escSubject.trim() || 'Escalation Request — MotionFly AI';
-  const finalEscBody =
-    escBody.trim() ||
-    `Hi MotionFly AI Team,\n\nI need urgent help with:\n\nAccount Email: ${user?.email || '(not signed in)'}`;
+  const composeSubject = subject.trim() || 'Support Request — MotionFly AI';
+  const composeBody =
+    message.trim() ||
+    `Hi MotionFly AI Support Team,\n\nI need help with:\n\nAccount Email: ${email || user?.email || '(enter your email)'}`;
   const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
     SUPPORT_EMAIL
-  )}&su=${encodeURIComponent(finalEscSubject)}&body=${encodeURIComponent(finalEscBody)}`;
+  )}&su=${encodeURIComponent(composeSubject)}&body=${encodeURIComponent(composeBody)}`;
   const outlookUrl = `https://outlook.live.com/mail/0/deeplink/compose?to=${encodeURIComponent(
     SUPPORT_EMAIL
-  )}&subject=${encodeURIComponent(finalEscSubject)}&body=${encodeURIComponent(finalEscBody)}`;
+  )}&subject=${encodeURIComponent(composeSubject)}&body=${encodeURIComponent(composeBody)}`;
   const mailtoUrl = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(
-    finalEscSubject
-  )}&body=${encodeURIComponent(finalEscBody)}`;
+    composeSubject
+  )}&body=${encodeURIComponent(composeBody)}`;
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-7 sm:py-9 space-y-6 animate-fade-up">
-      {/* Header + Alert Enable Button */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="space-y-1">
-          <p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#0D9488]">
-            <LifeBuoy className="h-3.5 w-3.5" />
-            Help &amp; Support
-          </p>
-          <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-[#141624] tracking-tight">
-            How can we help you?
-          </h1>
-          <p className="text-sm text-[#4E5369]">
-            Live chat seedha yahin inline karein — ya side card se direct Gmail / Outlook par escalation email bhejein.
-          </p>
-        </div>
-
-        {notificationPermission !== 'unsupported' && (
-          <button
-            type="button"
-            onClick={() => void enableNotifications()}
-            className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 ${
-              notificationPermission === 'granted'
-                ? 'bg-[#F0FDFA] text-[#0F766E] border border-[#0D9488]/25'
-                : 'bg-[#3730A3] hover:bg-[#312E81] text-white'
-            }`}
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-7 sm:py-10 space-y-6 animate-fade-up">
+      {/* Clean Hero Header */}
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#141624] via-[#3730A3] to-[#0D9488] p-6 sm:p-8 text-white shadow-[0_18px_45px_rgba(55,48,163,0.22)]">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-20 -right-16 h-64 w-64 rounded-full bg-white/10 blur-3xl"
+        />
+        <div className="relative z-10 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div className="space-y-2 max-w-xl">
+            <p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-white/85">
+              <Sparkles className="h-3.5 w-3.5" />
+              Email Support Desk
+            </p>
+            <h1 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight leading-tight">
+              Need help? Send us an email.
+            </h1>
+            <p className="text-sm text-white/85 leading-relaxed">
+              Write to our team anytime. You will receive an instant automated confirmation email with your reference ID, and we will reply with a solution shortly.
+            </p>
+          </div>
+          <a
+            href={`mailto:${SUPPORT_EMAIL}`}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs sm:text-sm font-bold transition-colors whitespace-nowrap self-start sm:self-auto"
           >
-            <Bell className="h-3.5 w-3.5" />
-            {notificationPermission === 'granted' ? 'Chat Alerts ON' : 'Enable Reply Alerts'}
-          </button>
-        )}
+            <Mail className="h-4 w-4" />
+            {SUPPORT_EMAIL}
+          </a>
+        </div>
       </div>
 
-      {/* 2 Clean Tabs: Support Chat vs FAQs */}
+      {/* 2 Clean Tabs: Email Support vs FAQs */}
       <div
         role="tablist"
         aria-label="Support sections"
@@ -431,21 +293,16 @@ export function SupportPage() {
         <button
           type="button"
           role="tab"
-          aria-selected={activeTab === 'chat'}
-          onClick={() => setActiveTab('chat')}
+          aria-selected={activeTab === 'email'}
+          onClick={() => setActiveTab('email')}
           className={`flex-1 sm:flex-none min-h-[42px] px-5 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors ${
-            activeTab === 'chat'
+            activeTab === 'email'
               ? 'bg-[#141624] text-white'
               : 'text-[#4E5369] hover:text-[#141624] hover:bg-[#F8F9FC]'
           }`}
         >
-          <MessageCircle className="h-4 w-4" />
-          <span>Support Chat</span>
-          {unreadSupportCount > 0 && (
-            <span className="h-5 min-w-5 px-1.5 rounded-full bg-[#0D9488] text-white text-[11px] font-bold inline-flex items-center justify-center">
-              {unreadSupportCount}
-            </span>
-          )}
+          <Mail className="h-4 w-4" />
+          <span>Email Support</span>
         </button>
 
         <button
@@ -464,304 +321,186 @@ export function SupportPage() {
         </button>
       </div>
 
-      {notice && (
-        <div
-          className={`rounded-2xl px-4 py-3 text-xs sm:text-sm flex items-start gap-2.5 border ${
-            notice.kind === 'ok'
-              ? 'bg-[#F0FDFA] border-[#0D9488]/25 text-[#0F766E]'
-              : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
-          }`}
-        >
-          {notice.kind === 'ok' ? (
-            <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
-          ) : (
-            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-          )}
-          <span>{notice.text}</span>
-        </div>
-      )}
-
-      {/* TAB 1: Inline Live Chat Workspace (NO popup!) + Right Side Escalation Mail Card */}
-      {activeTab === 'chat' && (
+      {/* TAB 1: Attractive Email-Only Form + Direct Escalation Card */}
+      {activeTab === 'email' && (
         <div className="grid lg:grid-cols-12 gap-5 items-start">
-          {/* LEFT 8 COLS: Normal Inline Live Support Chat + Ticket History */}
-          <div className="lg:col-span-8 space-y-5">
-            {/* Inline Chat Panel */}
-            <div className="bg-white rounded-3xl border border-[#141624]/10 shadow-[0_10px_32px_rgba(20,22,36,0.05)] overflow-hidden">
-              <div className="px-5 py-4 border-b border-[#141624]/8 bg-gradient-to-r from-[#3730A3] to-[#0D9488] text-white flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <h2 className="font-display text-lg font-extrabold leading-tight">
-                    {composerMode === 'thread' && openTicket ? openTicket.subject : 'Live Support Chat'}
-                  </h2>
-                  <p className="text-xs text-white/85 mt-0.5">
-                    {composerMode === 'thread' && openTicket
-                      ? `Ticket #${openTicket.id.slice(-6).toUpperCase()} · Status: ${openTicket.status}`
-                      : 'Subject aur message likhkar bhejein — admin ka reply seedha yahin milega.'}
+          {/* LEFT 8 COLS: Email Support Form */}
+          <div className="lg:col-span-8 bg-white rounded-3xl border border-[#141624]/10 shadow-[0_12px_36px_rgba(20,22,36,0.05)] overflow-hidden">
+            <div className="px-6 py-4 border-b border-[#141624]/8 flex flex-wrap items-center justify-between gap-2 bg-[#F8F9FC]/70">
+              <div>
+                <h2 className="font-display text-lg font-extrabold text-[#141624]">
+                  Send a Support Email
+                </h2>
+                <p className="text-xs text-[#4E5369]">
+                  Direct delivery to <strong className="text-[#141624]">{SUPPORT_EMAIL}</strong>
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#0F766E] bg-[#F0FDFA] border border-[#0D9488]/20 px-2.5 py-1 rounded-full">
+                <Clock className="h-3 w-3" />
+                Instant auto-confirmation
+              </span>
+            </div>
+
+            {sentResult ? (
+              <div className="p-8 sm:p-10 text-center space-y-4">
+                <div className="h-14 w-14 rounded-2xl bg-[#F0FDFA] border border-[#0D9488]/25 text-[#0D9488] flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="h-8 w-8" />
+                </div>
+                <div className="space-y-1.5 max-w-md mx-auto">
+                  <h3 className="font-display text-2xl font-extrabold text-[#141624]">
+                    Email Sent Successfully!
+                  </h3>
+                  <p className="text-sm text-[#4E5369] leading-relaxed">
+                    Reference ID:{' '}
+                    <span className="font-mono font-bold text-[#3730A3]">
+                      #{sentResult.ticketRef}
+                    </span>
+                  </p>
+                  <p className="text-sm text-[#4E5369] leading-relaxed">
+                    {sentResult.emailed
+                      ? `An automated confirmation email has been sent to ${sentResult.userEmail}. Our support team will reply with a solution shortly.`
+                      : `Your request has been logged for ${SUPPORT_EMAIL}. Our team will review it and reply to ${sentResult.userEmail} shortly.`}
                   </p>
                 </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  {composerMode === 'thread' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setComposerMode('new');
-                        setNotice(null);
-                      }}
-                      className="min-h-[36px] px-3.5 rounded-xl bg-white text-[#3730A3] hover:bg-[#F8F9FC] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      New Chat
-                    </button>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setSentResult(null)}
+                  className="min-h-[44px] px-6 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Mail className="h-4 w-4" />
+                  Send Another Email
+                </button>
               </div>
+            ) : (
+              <form onSubmit={(e) => void handleSubmitEmail(e)} className="p-6 sm:p-7 space-y-4">
+                {errorMsg && (
+                  <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-4 py-3 text-xs sm:text-sm text-[#991B1B] flex items-start gap-2">
+                    <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>{errorMsg}</span>
+                  </div>
+                )}
 
-              {composerMode === 'new' || !openTicket ? (
-                <form onSubmit={(e) => void handleCreateTicket(e)} className="p-5 sm:p-6 space-y-4">
-                  <div className="space-y-1">
-                    <label htmlFor="support-subject" className="block text-xs font-bold text-[#141624]">
-                      Subject
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label htmlFor="support-name" className="block text-xs font-bold text-[#141624]">
+                      Your Name
                     </label>
                     <input
-                      id="support-subject"
+                      id="support-name"
                       type="text"
                       required
-                      minLength={2}
-                      maxLength={160}
-                      placeholder="e.g. Video export issue or Pro plan help"
-                      value={subject}
-                      onChange={(e) => setSubject(e.target.value)}
-                      className="w-full min-h-[44px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm text-[#141624]"
+                      maxLength={100}
+                      placeholder="Enter your full name"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      className="w-full min-h-[46px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm text-[#141624] focus:bg-white focus:border-[#3730A3] outline-none transition-colors"
                     />
                   </div>
-
-                  <div className="space-y-1">
-                    <label htmlFor="support-message" className="block text-xs font-bold text-[#141624]">
-                      Message
+                  <div className="space-y-1.5">
+                    <label htmlFor="support-email" className="block text-xs font-bold text-[#141624]">
+                      Your Email Address
                     </label>
-                    <textarea
-                      id="support-message"
-                      rows={4}
+                    <input
+                      id="support-email"
+                      type="email"
                       required
-                      minLength={2}
-                      maxLength={4000}
-                      placeholder="Apni problem Hindi, Hinglish ya English me likhein…"
-                      value={message}
-                      onChange={(e) => setMessage(e.target.value)}
-                      className="w-full rounded-xl border border-[#141624]/14 bg-[#F8F9FC] p-3.5 text-sm text-[#141624] resize-none"
+                      maxLength={160}
+                      placeholder="you@example.com"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      className="w-full min-h-[46px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm text-[#141624] focus:bg-white focus:border-[#3730A3] outline-none transition-colors"
                     />
                   </div>
+                </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                    <span className="text-[11px] text-[#737890]">
-                      {user
-                        ? `Signed in as ${user.email}`
-                        : 'Google sign-in required to track live replies'}
-                    </span>
-                    <button
-                      type="submit"
-                      disabled={submitting || authBusy}
-                      className="min-h-[44px] px-5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
-                    >
-                      {!user && authReady ? <LogIn className="h-4 w-4" /> : <Send className="h-4 w-4" />}
-                      {!user && authReady
-                        ? 'Sign in & Send'
-                        : submitting
-                        ? 'Sending…'
-                        : 'Send Message'}
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <div className="flex flex-col">
-                  {/* Inline Live Messages List */}
-                  <div className="p-4 sm:p-5 bg-[#F8F9FC] space-y-3 min-h-[260px] max-h-[420px] overflow-y-auto thin-scroll">
-                    {chatMessages.length === 0 ? (
-                      <p className="text-center text-xs text-[#737890] py-10">Loading conversation…</p>
-                    ) : (
-                      chatMessages.map((m) => (
-                        <div
-                          key={m.id}
-                          className={`rounded-2xl px-4 py-2.5 text-sm max-w-[86%] shadow-xs ${
-                            m.senderRole === 'user'
-                              ? 'ml-auto bg-[#3730A3] text-white'
-                              : 'bg-white border border-[#141624]/10 text-[#141624]'
-                          }`}
-                        >
-                          <p className="whitespace-pre-wrap leading-relaxed break-words">{m.body}</p>
-                          <p
-                            className={`text-[10px] mt-1 ${
-                              m.senderRole === 'user' ? 'text-white/75' : 'text-[#737890]'
-                            }`}
-                          >
-                            {m.senderRole === 'admin' ? 'Support Team' : 'You'} · {formatTimestamp(m.createdAt)}
-                          </p>
-                        </div>
-                      ))
-                    )}
-                    <div ref={chatEndRef} />
-                  </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="support-subject" className="block text-xs font-bold text-[#141624]">
+                    Subject
+                  </label>
+                  <input
+                    id="support-subject"
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={160}
+                    placeholder="e.g. Payment issue, credits inquiry, or video export help"
+                    value={subject}
+                    onChange={(e) => setSubject(e.target.value)}
+                    className="w-full min-h-[46px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm text-[#141624] focus:bg-white focus:border-[#3730A3] outline-none transition-colors"
+                  />
+                </div>
 
-                  {/* Inline Reply Bar */}
-                  <div className="p-4 border-t border-[#141624]/8 bg-white">
-                    {openTicket.status !== 'closed' ? (
-                      <form onSubmit={(e) => void handleSendFollowUp(e)} className="flex gap-2">
-                        <input
-                          type="text"
-                          placeholder="Type your reply…"
-                          value={chatInput}
-                          onChange={(e) => setChatInput(e.target.value)}
-                          className="flex-1 min-h-[44px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
-                        />
-                        <button
-                          type="submit"
-                          disabled={sendingReply || !chatInput.trim()}
-                          className="min-h-[44px] px-4 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-                        >
-                          <Send className="h-3.5 w-3.5" />
-                          {sendingReply ? 'Sending…' : 'Send'}
-                        </button>
-                      </form>
-                    ) : (
-                      <p className="text-xs text-[#64748B] text-center py-1">
-                        This ticket is closed. Click <strong>New Chat</strong> above if you need more help.
-                      </p>
-                    )}
-                  </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="support-message" className="block text-xs font-bold text-[#141624]">
+                    Message
+                  </label>
+                  <textarea
+                    id="support-message"
+                    rows={6}
+                    required
+                    minLength={5}
+                    maxLength={4000}
+                    placeholder="Describe your issue or question in detail (include order/payment ID if related to billing)…"
+                    value={message}
+                    onChange={(e) => setMessage(e.target.value)}
+                    className="w-full rounded-xl border border-[#141624]/14 bg-[#F8F9FC] p-3.5 text-sm text-[#141624] resize-none focus:bg-white focus:border-[#3730A3] outline-none transition-colors"
+                  />
                 </div>
-              )}
-            </div>
 
-            {/* Inline Ticket History List */}
-            <div className="bg-white rounded-3xl border border-[#141624]/10 overflow-hidden shadow-[0_8px_28px_rgba(20,22,36,0.04)]">
-              <div className="px-5 py-3.5 border-b border-[#141624]/8 flex items-center justify-between gap-3">
-                <h3 className="font-display text-base font-extrabold text-[#141624]">
-                  Your Conversations
-                </h3>
-                <span className="text-xs font-semibold text-[#737890] tabular-nums">
-                  {tickets.length} ticket{tickets.length === 1 ? '' : 's'}
-                </span>
-              </div>
-
-              {!user ? (
-                <div className="p-8 text-center space-y-2">
-                  <MessageSquare className="h-7 w-7 text-[#3730A3] mx-auto" />
-                  <p className="text-sm font-bold text-[#141624]">Sign in to see your chat history</p>
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs text-[#64748B]">
+                    <ShieldCheck className="h-4 w-4 text-[#0D9488]" />
+                    Auto-reply sent immediately to your inbox
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="w-full sm:w-auto min-h-[48px] px-7 rounded-xl bg-gradient-to-r from-[#3730A3] to-[#0D9488] hover:opacity-95 disabled:opacity-60 text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-[0_10px_24px_rgba(55,48,163,0.22)] transition-opacity"
+                  >
+                    <Send className="h-4 w-4" />
+                    {submitting ? 'Sending Email…' : 'Send Support Email'}
+                  </button>
                 </div>
-              ) : ticketsLoading ? (
-                <div className="p-5 space-y-2.5">
-                  {[1, 2].map((i) => (
-                    <div key={i} className="h-14 rounded-xl bg-[#F8F9FC] animate-pulse" />
-                  ))}
-                </div>
-              ) : tickets.length === 0 ? (
-                <div className="p-8 text-center space-y-1.5 text-sm text-[#4E5369]">
-                  <p className="font-semibold text-[#141624]">No conversations yet</p>
-                  <p className="text-xs">Send a message above to start a live chat with support.</p>
-                </div>
-              ) : (
-                <div className="divide-y divide-[#141624]/8">
-                  {tickets.map((t) => {
-                    const active = composerMode === 'thread' && openTicketId === t.id;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => handleSelectTicket(t)}
-                        className={`w-full px-5 py-3.5 transition-colors flex items-center justify-between gap-4 text-left cursor-pointer ${
-                          active ? 'bg-[#EEF2FF]/70 border-l-3 border-l-[#3730A3]' : 'hover:bg-[#F8F9FC]'
-                        }`}
-                      >
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-display text-sm font-bold text-[#141624] truncate max-w-[260px] sm:max-w-md">
-                              {t.subject}
-                            </span>
-                            {t.unreadForUser && (
-                              <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#0D9488] text-white">
-                                New Reply
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-[#4E5369] truncate">{t.lastMessagePreview}</p>
-                          <div className="flex items-center gap-2 text-[11px] text-[#737890]">
-                            <span className="font-mono tabular-nums">#{t.id.slice(-6).toUpperCase()}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>{formatTimestamp(t.updatedAt || t.createdAt)}</span>
-                          </div>
-                        </div>
-                        <span
-                          className={`text-xs font-bold capitalize px-2.5 py-1 rounded-full shrink-0 ${
-                            t.status === 'closed'
-                              ? 'bg-[#F1F5F9] text-[#64748B]'
-                              : t.status === 'replied'
-                              ? 'bg-[#F0FDFA] text-[#0F766E]'
-                              : 'bg-[#FFFBEB] text-[#B45309]'
-                          }`}
-                        >
-                          {t.status}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+              </form>
+            )}
           </div>
 
-          {/* RIGHT 4 COLS: Direct Escalation Email Card (Gmail & Outlook) */}
-          <aside className="lg:col-span-4 bg-white rounded-3xl border border-[#141624]/10 shadow-[0_10px_32px_rgba(20,22,36,0.05)] p-5 space-y-4 lg:sticky lg:top-6">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-[#EF4444]/15 to-[#3730A3]/15 text-[#3730A3] flex items-center justify-center shrink-0">
-                  <Mail className="h-4.5 w-4.5" />
+          {/* RIGHT 4 COLS: Direct Escalation Mail (Gmail / Outlook / Copy) */}
+          <aside className="lg:col-span-4 space-y-4 lg:sticky lg:top-6">
+            <div className="bg-white rounded-3xl border border-[#141624]/10 shadow-[0_12px_36px_rgba(20,22,36,0.05)] p-5 space-y-4">
+              <div className="flex items-center gap-2.5">
+                <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-[#3730A3]/15 to-[#0D9488]/15 text-[#3730A3] flex items-center justify-center shrink-0">
+                  <Mail className="h-5 w-5" />
                 </div>
                 <div>
                   <h3 className="font-display text-base font-extrabold text-[#141624] leading-tight">
-                    Escalation Mail
+                    Direct &amp; Escalation Mail
                   </h3>
-                  <p className="text-[11px] text-[#737890]">Direct via Gmail or Outlook</p>
+                  <p className="text-[11px] text-[#737890]">Open in Gmail or Outlook</p>
                 </div>
               </div>
-              <p className="text-xs text-[#4E5369] leading-relaxed pt-1">
-                Urgent issue hai? Subject aur body likhein aur seedha apni Gmail ya Outlook app se{' '}
-                <strong className="text-[#141624]">{SUPPORT_EMAIL}</strong> par email bhej dein.
+
+              <div className="rounded-xl bg-[#F8F9FC] border border-[#141624]/10 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#141624] truncate">{SUPPORT_EMAIL}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(SUPPORT_EMAIL);
+                    setCopiedEmail(true);
+                    window.setTimeout(() => setCopiedEmail(false), 2000);
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-[#3730A3] hover:text-[#312E81] cursor-pointer shrink-0"
+                >
+                  {copiedEmail ? <Check className="h-3.5 w-3.5 text-[#0D9488]" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedEmail ? 'Copied!' : 'Copy'}
+                </button>
+              </div>
+
+              <p className="text-xs text-[#4E5369] leading-relaxed">
+                Prefer sending from your own mailbox? Whatever subject and message you typed on the left will pre-fill automatically:
               </p>
-            </div>
 
-            <div className="space-y-3">
-              <div className="space-y-1">
-                <label htmlFor="esc-subject" className="block text-xs font-bold text-[#141624]">
-                  Subject
-                </label>
-                <input
-                  id="esc-subject"
-                  type="text"
-                  maxLength={180}
-                  placeholder="e.g. Urgent payment / credit escalation"
-                  value={escSubject}
-                  onChange={(e) => setEscSubject(e.target.value)}
-                  className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3 text-sm text-[#141624]"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label htmlFor="esc-body" className="block text-xs font-bold text-[#141624]">
-                  Email Body
-                </label>
-                <textarea
-                  id="esc-body"
-                  rows={5}
-                  maxLength={3000}
-                  placeholder="Describe your issue clearly with your account email or payment ID…"
-                  value={escBody}
-                  onChange={(e) => setEscBody(e.target.value)}
-                  className="w-full rounded-xl border border-[#141624]/14 bg-[#F8F9FC] p-3 text-sm text-[#141624] resize-none"
-                />
-              </div>
-
-              <div className="space-y-2 pt-1">
+              <div className="space-y-2">
                 <a
                   href={gmailUrl}
                   target="_blank"
@@ -784,27 +523,24 @@ export function SupportPage() {
                   <ExternalLink className="h-3.5 w-3.5 opacity-85" />
                 </a>
 
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <a
-                    href={mailtoUrl}
-                    className="text-xs font-semibold text-[#3730A3] hover:underline"
-                  >
-                    Open default mail app
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(SUPPORT_EMAIL);
-                      setCopiedEmail(true);
-                      window.setTimeout(() => setCopiedEmail(false), 2000);
-                    }}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#4E5369] hover:text-[#141624] cursor-pointer"
-                  >
-                    {copiedEmail ? <Check className="h-3.5 w-3.5 text-[#0D9488]" /> : <Copy className="h-3.5 w-3.5" />}
-                    {copiedEmail ? 'Copied!' : 'Copy email'}
-                  </button>
-                </div>
+                <a
+                  href={mailtoUrl}
+                  className="w-full min-h-[40px] px-4 rounded-xl border border-[#141624]/12 bg-[#F8F9FC] hover:bg-[#EEF2FF] text-[#141624] text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                >
+                  Open default mail app
+                </a>
               </div>
+            </div>
+
+            <div className="rounded-2xl bg-[#F0FDFA] border border-[#0D9488]/20 p-4 space-y-2">
+              <p className="text-xs font-extrabold text-[#0F766E] uppercase tracking-wider">
+                What happens next?
+              </p>
+              <ul className="space-y-1.5 text-xs text-[#334155] leading-relaxed">
+                <li>1. You get an instant automated confirmation email with your Ticket ID.</li>
+                <li>2. Our team reviews your message at {SUPPORT_EMAIL}.</li>
+                <li>3. We reply directly to your email with a clear solution.</li>
+              </ul>
             </div>
           </aside>
         </div>
@@ -857,8 +593,8 @@ export function SupportPage() {
             {filteredFaqs.length === 0 ? (
               <div className="bg-white rounded-2xl border border-[#141624]/10 p-8 text-center text-sm text-[#4E5369]">
                 {faqLang === 'hinglish'
-                  ? 'Is search se koi sawaal nahi mila. Support Chat tab me message bhejein!'
-                  : 'No matching FAQs found. Switch to Support Chat to message our team!'}
+                  ? 'Is search se koi sawaal nahi mila. Email Support tab se hume email bhejein!'
+                  : 'No matching FAQs found. Switch to Email Support to reach our team!'}
               </div>
             ) : (
               filteredFaqs.map((faq) => {

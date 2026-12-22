@@ -154,12 +154,14 @@ export interface EmailSettingsPublic {
   updatedAt?: Timestamp | null;
 }
 
+export const SUPPORT_EMAIL = 'support@motionflyai.com';
+
 export const DEFAULT_EMAIL_SETTINGS: Omit<EmailSettingsPublic, 'updatedAt'> = {
   fromName: 'MotionFly AI Support',
-  fromEmail: '',
-  replyTo: 'motionflyai@gmail.com',
+  fromEmail: SUPPORT_EMAIL,
+  replyTo: SUPPORT_EMAIL,
   inboundEnabled: false,
-  outboundEnabled: false,
+  outboundEnabled: true,
   signatureEnabled: true,
   signatureLayout: 'side-by-side',
   signatureColor: '#0D9488',
@@ -167,7 +169,7 @@ export const DEFAULT_EMAIL_SETTINGS: Omit<EmailSettingsPublic, 'updatedAt'> = {
   signatureBusinessName: 'MotionFly AI',
   signatureTagline: 'All-in-One AI Video Studio',
   signaturePhone: '',
-  signatureEmail: 'motionflyai@gmail.com',
+  signatureEmail: SUPPORT_EMAIL,
   signatureWebsite: 'https://motionfly-ten.vercel.app',
   signatureAddress: '',
 };
