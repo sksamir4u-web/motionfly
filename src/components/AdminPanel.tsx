@@ -9,7 +9,6 @@ import {
   Eye,
   EyeOff,
   Film,
-  KeyRound,
   Lock,
   Mail,
   Plus,
@@ -65,11 +64,8 @@ export function AdminPanel() {
   const [statusBanner, setStatusBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   // Server-verified PIN lock state for /arman (token kept only in React memory)
-  const [pinChecked, setPinChecked] = useState(false);
-  const [pinConfigured, setPinConfigured] = useState(true);
   const [pinToken, setPinToken] = useState<string | null>(null);
   const [pinInput, setPinInput] = useState('');
-  const [pinConfirm, setPinConfirm] = useState('');
   const [pinBusy, setPinBusy] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
 
@@ -196,55 +192,28 @@ export function AdminPanel() {
     };
   }, [authReady, isAdmin, paymentLoaded]);
 
-  // Check whether server ADMIN_PANEL_PIN or first-run PIN is already configured
-  useEffect(() => {
-    let active = true;
-    void (async () => {
-      try {
-        const res = await fetch('/api/admin/pin-status', { cache: 'no-store' });
-        const data = (await res.json().catch(() => ({}))) as { configured?: boolean };
-        if (active) setPinConfigured(Boolean(data.configured));
-      } catch {
-        if (active) setPinConfigured(true);
-      } finally {
-        if (active) setPinChecked(true);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, []);
-
   const handlePinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setPinError(null);
     const trimmed = pinInput.trim();
-    if (trimmed.length < 4) {
-      setPinError('Please enter at least a 4-digit PIN.');
-      return;
-    }
-    if (!pinConfigured && pinConfirm.trim() !== trimmed) {
-      setPinError('Both PIN fields must match.');
+    if (!trimmed) {
+      setPinError('Please enter your Admin PIN.');
       return;
     }
     setPinBusy(true);
     try {
-      const endpoint = pinConfigured ? '/api/admin/pin-verify' : '/api/admin/pin-setup';
-      const res = await fetch(endpoint, {
+      const res = await fetch('/api/admin/pin-verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pin: trimmed }),
       });
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; token?: string; message?: string };
       if (!res.ok || !data.ok || !data.token) {
-        if (res.status === 409) setPinConfigured(true);
-        setPinError(data.message || 'Could not verify Admin PIN.');
+        setPinError(data.message || 'Incorrect Admin PIN.');
         return;
       }
-      setPinConfigured(true);
       setPinToken(data.token);
       setPinInput('');
-      setPinConfirm('');
     } catch {
       setPinError('Network error verifying PIN. Please try again.');
     } finally {
@@ -252,11 +221,7 @@ export function AdminPanel() {
     }
   };
 
-  if (!pinChecked) {
-    return <div className="max-w-5xl mx-auto px-4 py-16 text-sm text-[#4E5369]">Loading admin access…</div>;
-  }
-
-  // PIN Lock Screen — NO Google Sign-In button inside /arman
+  // Direct PIN Lock Screen — no setup option and no Google Sign-In button inside /arman
   if (!pinToken) {
     return (
       <div className="max-w-sm mx-auto px-4 py-16 animate-fade-up">
@@ -265,44 +230,28 @@ export function AdminPanel() {
           className="bg-white rounded-3xl border border-[#141624]/10 p-7 shadow-[0_18px_45px_rgba(20,22,36,0.08)] space-y-5 text-center"
         >
           <div className="h-12 w-12 rounded-2xl bg-[#EEF2FF] text-[#3730A3] flex items-center justify-center mx-auto">
-            {pinConfigured ? <Lock className="h-6 w-6" /> : <KeyRound className="h-6 w-6" />}
+            <Lock className="h-6 w-6" />
           </div>
           <div className="space-y-1">
             <h1 className="font-display text-2xl font-extrabold text-[#141624]">
-              {pinConfigured ? 'Admin PIN Lock' : 'Set Admin PIN'}
+              Admin PIN Lock
             </h1>
             <p className="text-xs text-[#4E5369] leading-relaxed">
-              {pinConfigured
-                ? 'Enter your PIN to open the MotionFly AI management panel.'
-                : 'First-time setup: choose your Admin PIN (minimum 4 digits). For permanent production use, also set ADMIN_PANEL_PIN in server/Vercel secrets.'}
+              Enter your PIN to open the MotionFly AI management panel.
             </p>
           </div>
 
-          <div className="space-y-3 text-left">
-            <input
-              type="password"
-              inputMode="numeric"
-              autoFocus
-              required
-              maxLength={32}
-              placeholder={pinConfigured ? 'Enter PIN' : 'Create PIN (min 4 digits)'}
-              value={pinInput}
-              onChange={(e) => setPinInput(e.target.value)}
-              className="w-full min-h-[48px] rounded-xl border border-[#141624]/15 bg-[#F8F9FC] px-4 text-center text-lg font-mono tracking-[0.25em] text-[#141624]"
-            />
-            {!pinConfigured && (
-              <input
-                type="password"
-                inputMode="numeric"
-                required
-                maxLength={32}
-                placeholder="Confirm PIN"
-                value={pinConfirm}
-                onChange={(e) => setPinConfirm(e.target.value)}
-                className="w-full min-h-[48px] rounded-xl border border-[#141624]/15 bg-[#F8F9FC] px-4 text-center text-lg font-mono tracking-[0.25em] text-[#141624]"
-              />
-            )}
-          </div>
+          <input
+            type="password"
+            inputMode="numeric"
+            autoFocus
+            required
+            maxLength={32}
+            placeholder="Enter PIN"
+            value={pinInput}
+            onChange={(e) => setPinInput(e.target.value)}
+            className="w-full min-h-[48px] rounded-xl border border-[#141624]/15 bg-[#F8F9FC] px-4 text-center text-lg font-mono tracking-[0.25em] text-[#141624]"
+          />
 
           {pinError && (
             <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-3 py-2 text-xs text-[#991B1B]">
@@ -315,7 +264,7 @@ export function AdminPanel() {
             disabled={pinBusy}
             className="w-full min-h-[46px] rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-sm font-bold cursor-pointer"
           >
-            {pinBusy ? 'Verifying…' : pinConfigured ? 'Unlock Panel' : 'Save PIN & Unlock'}
+            {pinBusy ? 'Verifying…' : 'Unlock Panel'}
           </button>
         </form>
       </div>

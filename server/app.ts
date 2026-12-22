@@ -42,10 +42,9 @@ const pinHitsByIp = new Map<string, number[]>();
 const PIN_WINDOW_MS = 60_000;
 const PIN_MAX_PER_WINDOW = 8;
 
-// Ephemeral fallback secret for local/first-run claimed PIN; when ADMIN_PANEL_PIN is set
-// derive a stable key so Vercel serverless instances verify tokens consistently.
+// Ephemeral fallback signing secret used only when ADMIN_PANEL_PIN is unset.
+// When ADMIN_PANEL_PIN is set, derive a stable key so Vercel serverless instances verify tokens consistently.
 const EPHEMERAL_PIN_TOKEN_SECRET = crypto.randomBytes(32);
-let claimedAdminPinHash: { salt: string; hashHex: string } | null = null;
 
 function getPinSigningSecret(): Buffer {
   const envPin = getEnvAdminPin();
@@ -53,12 +52,6 @@ function getPinSigningSecret(): Buffer {
     return crypto.createHash('sha256').update(`motionfly-arman-pin:${envPin}`).digest();
   }
   return EPHEMERAL_PIN_TOKEN_SECRET;
-}
-
-function hashPin(pin: string, saltHex?: string): { salt: string; hashHex: string } {
-  const salt = saltHex || crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(pin, salt, 32).toString('hex');
-  return { salt, hashHex: derived };
 }
 
 function timingSafeMatch(a: string, b: string): boolean {
@@ -443,40 +436,10 @@ export function createApiApp(): express.Express {
     res.json({ ok: true, configured: true, ...signed });
   });
 
-  // Server-verified Admin Panel PIN gate for /arman (no hardcoded PIN; env var overrides first-run setup)
+  // Server-verified Admin Panel PIN gate for /arman (strictly backed by process.env.ADMIN_PANEL_PIN)
   app.get('/api/admin/pin-status', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const envConfigured = Boolean(getEnvAdminPin());
-    res.json({
-      configured: envConfigured || Boolean(claimedAdminPinHash),
-      source: envConfigured ? 'env' : claimedAdminPinHash ? 'claimed' : 'unset',
-    });
-  });
-
-  app.post('/api/admin/pin-setup', (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    if (!isSameOrigin(req)) {
-      res.status(403).json({ ok: false, message: 'Same-origin request required.' });
-      return;
-    }
-    if (!checkPinRateLimit(getClientIp(req))) {
-      res.setHeader('Retry-After', '60');
-      res.status(429).json({ ok: false, message: 'Too many attempts. Wait a minute and try again.' });
-      return;
-    }
-    if (getEnvAdminPin() || claimedAdminPinHash) {
-      res.status(409).json({ ok: false, message: 'Admin PIN is already configured. Please enter it to unlock.' });
-      return;
-    }
-    const parsed = z
-      .object({ pin: z.string().trim().min(4).max(32) })
-      .safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ ok: false, message: 'Please choose a PIN between 4 and 32 characters.' });
-      return;
-    }
-    claimedAdminPinHash = hashPin(parsed.data.pin);
-    res.json({ ok: true, token: signAdminPinToken(), source: 'claimed' });
+    res.json({ configured: Boolean(getEnvAdminPin()) });
   });
 
   app.post('/api/admin/pin-verify', (req, res) => {
@@ -490,6 +453,14 @@ export function createApiApp(): express.Express {
       res.status(429).json({ ok: false, message: 'Too many wrong attempts. Wait a minute and try again.' });
       return;
     }
+    const envPin = getEnvAdminPin();
+    if (!envPin) {
+      res.status(503).json({
+        ok: false,
+        message: 'ADMIN_PANEL_PIN is not set on the server yet. Add ADMIN_PANEL_PIN in Settings -> Secrets or Vercel Environment Variables.',
+      });
+      return;
+    }
     const parsed = z
       .object({ pin: z.string().trim().min(1).max(32) })
       .safeParse(req.body);
@@ -497,21 +468,7 @@ export function createApiApp(): express.Express {
       res.status(400).json({ ok: false, message: 'Please enter your Admin PIN.' });
       return;
     }
-    const envPin = getEnvAdminPin();
-    if (envPin) {
-      if (!timingSafeMatch(parsed.data.pin, envPin)) {
-        res.status(401).json({ ok: false, message: 'Incorrect Admin PIN.' });
-        return;
-      }
-      res.json({ ok: true, token: signAdminPinToken() });
-      return;
-    }
-    if (!claimedAdminPinHash) {
-      res.status(412).json({ ok: false, message: 'Admin PIN has not been set yet. Create one first.' });
-      return;
-    }
-    const check = hashPin(parsed.data.pin, claimedAdminPinHash.salt);
-    if (!timingSafeMatch(check.hashHex, claimedAdminPinHash.hashHex)) {
+    if (!timingSafeMatch(parsed.data.pin, envPin)) {
       res.status(401).json({ ok: false, message: 'Incorrect Admin PIN.' });
       return;
     }
