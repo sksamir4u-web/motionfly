@@ -173,7 +173,7 @@ function AppShell() {
               onClick={() => navigate('home')}
               className="flex items-center cursor-pointer whitespace-nowrap shrink-0"
             >
-              <BrandLogo iconClassName="h-6 w-7 shrink-0" textClassName="text-[16px]" />
+              <BrandLogo imgClassName="h-7 sm:h-8 max-w-[165px]" />
             </button>
           </div>
 
@@ -275,47 +275,49 @@ function AppShell() {
           {activePage === 'privacy' && <PrivacyPage />}
         </main>
 
-        {/* Footer with PWA App Install button & legal links */}
-        <footer className="border-t border-[#141624]/8 bg-white">
-          <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 grid sm:grid-cols-3 gap-8 items-start">
-            <div className="space-y-2.5">
-              <BrandLogo iconClassName="h-7 w-8 shrink-0" textClassName="text-[19px]" animated={false} />
-              <p className="text-xs text-[#4E5369] leading-relaxed max-w-xs">
-                Turn Hindi, Hinglish, or English voice recordings and scripts into 40-second watermark-free vertical videos.
-              </p>
-            </div>
+        {/* Footer with PWA App Install button & legal links (hidden inside /arman Admin Panel) */}
+        {activePage !== 'admin' && (
+          <footer className="border-t border-[#141624]/8 bg-white">
+            <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 grid sm:grid-cols-3 gap-8 items-start">
+              <div className="space-y-2.5">
+                <BrandLogo imgClassName="h-8 max-w-[180px]" />
+                <p className="text-xs text-[#4E5369] leading-relaxed max-w-xs">
+                  Turn Hindi, Hinglish, or English voice recordings and scripts into 40-second watermark-free vertical videos.
+                </p>
+              </div>
 
-            <div className="space-y-2.5">
-              <p className="text-xs font-bold uppercase tracking-wider text-[#141624]">Company</p>
-              <div className="flex flex-col items-start gap-1.5 text-sm text-[#4E5369]">
-                <button type="button" onClick={() => navigate('about')} className="hover:text-[#3730A3] cursor-pointer">
-                  About Us
-                </button>
-                <button type="button" onClick={() => navigate('contact')} className="hover:text-[#3730A3] cursor-pointer">
-                  Contact Us
-                </button>
-                <button type="button" onClick={() => navigate('terms')} className="hover:text-[#3730A3] cursor-pointer">
-                  Terms &amp; Conditions
-                </button>
-                <button type="button" onClick={() => navigate('privacy')} className="hover:text-[#3730A3] cursor-pointer">
-                  Privacy Policy
-                </button>
+              <div className="space-y-2.5">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#141624]">Company</p>
+                <div className="flex flex-col items-start gap-1.5 text-sm text-[#4E5369]">
+                  <button type="button" onClick={() => navigate('about')} className="hover:text-[#3730A3] cursor-pointer">
+                    About Us
+                  </button>
+                  <button type="button" onClick={() => navigate('contact')} className="hover:text-[#3730A3] cursor-pointer">
+                    Contact Us
+                  </button>
+                  <button type="button" onClick={() => navigate('terms')} className="hover:text-[#3730A3] cursor-pointer">
+                    Terms &amp; Conditions
+                  </button>
+                  <button type="button" onClick={() => navigate('privacy')} className="hover:text-[#3730A3] cursor-pointer">
+                    Privacy Policy
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#141624]">Get the App</p>
+                <p className="text-xs text-[#4E5369]">
+                  Install MotionFly AI on your phone or desktop for quick access with no app store download.
+                </p>
+                <PWAInstallFooterButton onShowGuide={() => setForceInstallPopup(true)} />
               </div>
             </div>
 
-            <div className="space-y-2.5">
-              <p className="text-xs font-bold uppercase tracking-wider text-[#141624]">Get the App</p>
-              <p className="text-xs text-[#4E5369]">
-                Install MotionFly AI on your phone or desktop for quick access with no app store download.
-              </p>
-              <PWAInstallFooterButton onShowGuide={() => setForceInstallPopup(true)} />
+            <div className="border-t border-[#141624]/6 py-4 px-4 sm:px-6 text-center text-xs text-[#737890]">
+              © {new Date().getFullYear()} MotionFly AI. Powered by OpenAI. All rights reserved.
             </div>
-          </div>
-
-          <div className="border-t border-[#141624]/6 py-4 px-4 sm:px-6 text-center text-xs text-[#737890]">
-            © {new Date().getFullYear()} MotionFly AI. Powered by OpenAI. All rights reserved.
-          </div>
-        </footer>
+          </footer>
+        )}
       </div>
 
       <UpgradeModal

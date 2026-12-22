@@ -1,3 +1,7 @@
+import { useId } from 'react';
+
+export const ORIGINAL_LOGO_SRC = '/assets/aistudio/motionfly_AI_711089de.png';
+
 export function MotionMark({
   className = 'h-7 w-9',
   animated = true,
@@ -5,6 +9,7 @@ export function MotionMark({
   className?: string;
   animated?: boolean;
 }) {
+  const gradId = useId().replace(/:/g, '');
   return (
     <svg
       viewBox="0 0 88 64"
@@ -13,7 +18,7 @@ export function MotionMark({
       className={className}
     >
       <defs>
-        <linearGradient id="mfExactWing" x1="2" y1="6" x2="84" y2="58" gradientUnits="userSpaceOnUse">
+        <linearGradient id={`mfWing-${gradId}`} x1="2" y1="6" x2="84" y2="58" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor="#3B2FF2" />
           <stop offset="100%" stopColor="#3622DB" />
         </linearGradient>
@@ -22,7 +27,7 @@ export function MotionMark({
       <g className={animated ? 'animate-logo-play' : undefined} style={{ transformOrigin: '44px 32px' }}>
         <path
           d="M2 2C14.5 7.2 26.5 10.6 46 11.4C67.5 12.2 84 19.6 84 32C84 44.4 67.5 51.8 46 52.6C26.5 53.4 14.5 56.8 2 62C11.5 51.2 19.2 44.5 31.8 40.4C37.2 38.6 43 37.5 49 36.8L46.5 43.2C46.2 44 47 44.7 47.8 44.3L70.2 33.4C71.4 32.8 71.4 31.2 70.2 30.6L47.8 19.7C47 19.3 46.2 20 46.5 20.8L49 27.2C43 26.5 37.2 25.4 31.8 23.6C19.2 19.5 11.5 12.8 2 2Z"
-          fill="url(#mfExactWing)"
+          fill={`url(#mfWing-${gradId})`}
         />
         {/* Clean white forward arrow cutout matching user logo */}
         <path
@@ -35,21 +40,22 @@ export function MotionMark({
 }
 
 export function BrandLogo({
-  iconClassName = 'h-7 w-9',
-  textClassName = 'text-[18px]',
-  animated = true,
+  imgClassName,
+  iconClassName = 'h-7 w-8',
 }: {
+  imgClassName?: string;
   iconClassName?: string;
   textClassName?: string;
   animated?: boolean;
 }) {
   return (
-    <span className="inline-flex items-center gap-2 whitespace-nowrap shrink-0">
-      <MotionMark className={iconClassName} animated={animated} />
-      <span className={`font-display font-extrabold tracking-[-0.035em] leading-none ${textClassName}`}>
-        <span className="text-[#050C24]">MotionFly</span>{' '}
-        <span className="text-[#3B2FF2]">AI</span>
-      </span>
-    </span>
+    <img
+      src={ORIGINAL_LOGO_SRC}
+      alt="MotionFly AI"
+      loading="eager"
+      decoding="async"
+      draggable={false}
+      className={`${imgClassName || iconClassName} w-auto max-w-[180px] object-contain select-none shrink-0 mix-blend-multiply`}
+    />
   );
 }

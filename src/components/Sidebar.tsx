@@ -63,7 +63,7 @@ export function Sidebar({
           onClick={() => go('home')}
           className="flex items-center cursor-pointer whitespace-nowrap shrink-0 rounded-lg py-1"
         >
-          <BrandLogo iconClassName="h-7 w-8 shrink-0" textClassName="text-[18px]" />
+          <BrandLogo imgClassName="h-8 max-w-[175px]" />
         </button>
 
         {isMobileDrawer && (
