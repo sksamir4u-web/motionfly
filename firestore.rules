@@ -35,7 +35,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerified() && (
-        request.auth.token.email == 'getfixfly@gmail.com' ||
+        request.auth.token.email == 'motionflyai@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -168,6 +168,32 @@ service cloud.firestore {
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
         && data.message is string && data.message.size() >= 5 && data.message.size() <= 1200
         && data.createdAt is timestamp;
+    }
+
+    function isValidPaymentSettingsPublic(data) {
+      return data.keys().hasAll([
+          'activeGateway', 'razorpayEnabled', 'razorpayKeyId',
+          'payuEnabled', 'payuMerchantKey', 'payuMode', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'activeGateway', 'razorpayEnabled', 'razorpayKeyId',
+          'payuEnabled', 'payuMerchantKey', 'payuMode', 'updatedAt'
+        ])
+        && data.activeGateway in ['none', 'razorpay', 'payu']
+        && data.razorpayEnabled is bool
+        && data.razorpayKeyId is string && data.razorpayKeyId.size() <= 120
+        && data.payuEnabled is bool
+        && data.payuMerchantKey is string && data.payuMerchantKey.size() <= 120
+        && data.payuMode in ['test', 'live']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentSecretsAdmin(data) {
+      return data.keys().hasAll(['razorpayKeySecret', 'payuMerchantSalt', 'updatedAt'])
+        && data.keys().hasOnly(['razorpayKeySecret', 'payuMerchantSalt', 'updatedAt'])
+        && data.razorpayKeySecret is string && data.razorpayKeySecret.size() <= 160
+        && data.payuMerchantSalt is string && data.payuMerchantSalt.size() <= 160
+        && data.updatedAt is timestamp;
     }
 
     // ---- Startup Connectivity Probe ----
@@ -316,6 +342,27 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow get, list, delete: if isAdmin();
       allow update: if false;
+    }
+
+    // ---- Public Payment Gateway Settings (non-secret keys & active toggle) ----
+    match /settings/{settingId} {
+      allow get: if settingId == 'paymentPublic';
+      allow list: if false;
+      allow create, update: if settingId == 'paymentPublic'
+        && isAdmin()
+        && isValidPaymentSettingsPublic(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if settingId == 'paymentPublic' && isAdmin();
+    }
+
+    // ---- Admin-Only Payment Secrets (strictly isolated from non-admins) ----
+    match /adminSecrets/{secretId} {
+      allow get, list: if isAdmin();
+      allow create, update: if secretId == 'payment'
+        && isAdmin()
+        && isValidPaymentSecretsAdmin(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if secretId == 'payment' && isAdmin();
     }
   }
 }

@@ -9,7 +9,8 @@ import {
   Eye,
   EyeOff,
   Film,
-  LogIn,
+  KeyRound,
+  Lock,
   Mail,
   Plus,
   Settings2,
@@ -59,9 +60,18 @@ function slugifyId(input: string, fallbackPrefix: string): string {
 }
 
 export function AdminPanel() {
-  const { user, isAdmin, authReady, authBusy, signInWithGoogle, getIdToken, paymentSettings } = useFirebase();
+  const { user, isAdmin, authReady, getIdToken, paymentSettings } = useFirebase();
   const [tab, setTab] = useState<AdminTab>('overview');
   const [statusBanner, setStatusBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  // Server-verified PIN lock state for /arman (token kept only in React memory)
+  const [pinChecked, setPinChecked] = useState(false);
+  const [pinConfigured, setPinConfigured] = useState(true);
+  const [pinToken, setPinToken] = useState<string | null>(null);
+  const [pinInput, setPinInput] = useState('');
+  const [pinConfirm, setPinConfirm] = useState('');
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
 
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [orders, setOrders] = useState<SubscriptionOrder[]>([]);
@@ -186,33 +196,128 @@ export function AdminPanel() {
     };
   }, [authReady, isAdmin, paymentLoaded]);
 
-  if (!authReady) {
-    return <div className="max-w-5xl mx-auto px-4 py-16 text-sm text-[#4E5369]">Checking permissions…</div>;
+  // Check whether server ADMIN_PANEL_PIN or first-run PIN is already configured
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const res = await fetch('/api/admin/pin-status', { cache: 'no-store' });
+        const data = (await res.json().catch(() => ({}))) as { configured?: boolean };
+        if (active) setPinConfigured(Boolean(data.configured));
+      } catch {
+        if (active) setPinConfigured(true);
+      } finally {
+        if (active) setPinChecked(true);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handlePinSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPinError(null);
+    const trimmed = pinInput.trim();
+    if (trimmed.length < 4) {
+      setPinError('Please enter at least a 4-digit PIN.');
+      return;
+    }
+    if (!pinConfigured && pinConfirm.trim() !== trimmed) {
+      setPinError('Both PIN fields must match.');
+      return;
+    }
+    setPinBusy(true);
+    try {
+      const endpoint = pinConfigured ? '/api/admin/pin-verify' : '/api/admin/pin-setup';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: trimmed }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; token?: string; message?: string };
+      if (!res.ok || !data.ok || !data.token) {
+        if (res.status === 409) setPinConfigured(true);
+        setPinError(data.message || 'Could not verify Admin PIN.');
+        return;
+      }
+      setPinConfigured(true);
+      setPinToken(data.token);
+      setPinInput('');
+      setPinConfirm('');
+    } catch {
+      setPinError('Network error verifying PIN. Please try again.');
+    } finally {
+      setPinBusy(false);
+    }
+  };
+
+  if (!pinChecked) {
+    return <div className="max-w-5xl mx-auto px-4 py-16 text-sm text-[#4E5369]">Loading admin access…</div>;
   }
 
-  if (!user || !isAdmin) {
+  // PIN Lock Screen — NO Google Sign-In button inside /arman
+  if (!pinToken) {
     return (
-      <div className="max-w-lg mx-auto px-4 py-16 text-center space-y-4">
-        <ShieldCheck className="h-11 w-11 text-[#3730A3] mx-auto" />
-        <h1 className="font-display text-2xl font-extrabold text-[#141624]">
-          {user ? 'Admin Access Required' : 'Sign in to Open Admin Panel'}
-        </h1>
-        <p className="text-sm text-[#4E5369] leading-relaxed">
-          {user
-            ? `Currently signed in as ${user.email}. Please sign in with the authorized administrator Google account (getfixfly@gmail.com) to manage users, plans, payment gateways, and sample videos.`
-            : 'Sign in with your administrator Google account to manage users, plans, Razorpay / PayU settings, orders, and Cloudinary sample videos.'}
-        </p>
-        {!user && (
+      <div className="max-w-sm mx-auto px-4 py-16 animate-fade-up">
+        <form
+          onSubmit={(e) => void handlePinSubmit(e)}
+          className="bg-white rounded-3xl border border-[#141624]/10 p-7 shadow-[0_18px_45px_rgba(20,22,36,0.08)] space-y-5 text-center"
+        >
+          <div className="h-12 w-12 rounded-2xl bg-[#EEF2FF] text-[#3730A3] flex items-center justify-center mx-auto">
+            {pinConfigured ? <Lock className="h-6 w-6" /> : <KeyRound className="h-6 w-6" />}
+          </div>
+          <div className="space-y-1">
+            <h1 className="font-display text-2xl font-extrabold text-[#141624]">
+              {pinConfigured ? 'Admin PIN Lock' : 'Set Admin PIN'}
+            </h1>
+            <p className="text-xs text-[#4E5369] leading-relaxed">
+              {pinConfigured
+                ? 'Enter your PIN to open the MotionFly AI management panel.'
+                : 'First-time setup: choose your Admin PIN (minimum 4 digits). For permanent production use, also set ADMIN_PANEL_PIN in server/Vercel secrets.'}
+            </p>
+          </div>
+
+          <div className="space-y-3 text-left">
+            <input
+              type="password"
+              inputMode="numeric"
+              autoFocus
+              required
+              maxLength={32}
+              placeholder={pinConfigured ? 'Enter PIN' : 'Create PIN (min 4 digits)'}
+              value={pinInput}
+              onChange={(e) => setPinInput(e.target.value)}
+              className="w-full min-h-[48px] rounded-xl border border-[#141624]/15 bg-[#F8F9FC] px-4 text-center text-lg font-mono tracking-[0.25em] text-[#141624]"
+            />
+            {!pinConfigured && (
+              <input
+                type="password"
+                inputMode="numeric"
+                required
+                maxLength={32}
+                placeholder="Confirm PIN"
+                value={pinConfirm}
+                onChange={(e) => setPinConfirm(e.target.value)}
+                className="w-full min-h-[48px] rounded-xl border border-[#141624]/15 bg-[#F8F9FC] px-4 text-center text-lg font-mono tracking-[0.25em] text-[#141624]"
+              />
+            )}
+          </div>
+
+          {pinError && (
+            <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-3 py-2 text-xs text-[#991B1B]">
+              {pinError}
+            </div>
+          )}
+
           <button
-            type="button"
-            disabled={authBusy}
-            onClick={() => void signInWithGoogle()}
-            className="min-h-[46px] px-6 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+            type="submit"
+            disabled={pinBusy}
+            className="w-full min-h-[46px] rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-sm font-bold cursor-pointer"
           >
-            <LogIn className="h-4 w-4" />
-            {authBusy ? 'Signing in…' : 'Sign in with Google'}
+            {pinBusy ? 'Verifying…' : pinConfigured ? 'Unlock Panel' : 'Save PIN & Unlock'}
           </button>
-        )}
+        </form>
       </div>
     );
   }
@@ -521,16 +626,32 @@ export function AdminPanel() {
           <p className="text-xs font-bold uppercase tracking-wider text-[#0D9488]">Admin Console</p>
           <h1 className="font-display text-3xl font-extrabold text-[#141624]">MotionFly AI Management</h1>
         </div>
-        <button
-          type="button"
-          disabled={seeding}
-          onClick={() => void handleSeedDefaults()}
-          className="min-h-[42px] px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
-        >
-          <Database className="h-4 w-4" />
-          {seeding ? 'Syncing…' : 'Sync Plans (5 / 25 / 60) & Samples'}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPinToken(null)}
+            className="min-h-[42px] px-3.5 rounded-xl border border-[#141624]/12 bg-white hover:bg-[#F8F9FC] text-[#141624] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Lock className="h-3.5 w-3.5" />
+            Lock
+          </button>
+          <button
+            type="button"
+            disabled={seeding || !isAdmin}
+            onClick={() => void handleSeedDefaults()}
+            className="min-h-[42px] px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+          >
+            <Database className="h-4 w-4" />
+            {seeding ? 'Syncing…' : 'Sync Plans (5 / 25 / 60) & Samples'}
+          </button>
+        </div>
       </div>
+
+      {!isAdmin && (
+        <div className="rounded-xl bg-[#FFFBEB] border border-[#FCD34D]/60 px-4 py-3 text-xs text-[#92400E] leading-relaxed">
+          PIN unlocked. Database actions (viewing users, editing plans, saving Razorpay/PayU secrets, and uploading to Cloudinary) require your main browser session to be signed in as <strong className="font-semibold">motionflyai@gmail.com</strong>{user ? ` (currently: ${user.email})` : ' via the sidebar menu'}.
+        </div>
+      )}
 
       {statusBanner && (
         <div

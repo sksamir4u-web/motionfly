@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const ADMIN_EMAIL = 'getfixfly@gmail.com';
+const ADMIN_EMAIL = 'motionflyai@gmail.com';
 const SAMPLE_FOLDER = 'aimotionfly/samples';
 const GOOGLE_CERTS_URL = 'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 

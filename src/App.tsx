@@ -21,7 +21,7 @@ import {
 
 const PATH_TO_PAGE: Record<string, NavPage> = {
   '/': 'home',
-  '/admin': 'admin',
+  '/arman': 'admin',
   '/videos': 'videos',
   '/profile': 'profile',
   '/about': 'about',
@@ -34,7 +34,7 @@ const PATH_TO_PAGE: Record<string, NavPage> = {
 
 const PAGE_TO_PATH: Record<NavPage, string> = {
   home: '/',
-  admin: '/admin',
+  admin: '/arman',
   videos: '/videos',
   profile: '/profile',
   about: '/about',

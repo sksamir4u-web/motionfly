@@ -14,7 +14,7 @@
 
 ## Key Invariants
 - Global default-deny rule at `/databases/{database}/documents/{document=**}`.
-- Admin bootstrap email `getfixfly@gmail.com` requires `email_verified == true`.
+- Admin bootstrap email `motionflyai@gmail.com` requires `email_verified == true`.
 - Users cannot mint credits, change their role, reset `freeVideoUsed`, or spoof subscription `priceInr` / `creditsGranted`.
 - Subscription activation and credit grants are performed exclusively by admins in a Firestore `writeBatch`.
 - Deleting a video record does not reset `freeVideoUsed` or restore credits.

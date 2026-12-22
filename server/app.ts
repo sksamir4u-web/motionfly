@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import multer from 'multer';
 import { z } from 'zod';
@@ -32,10 +33,55 @@ const IS_VERCEL = Boolean(process.env.VERCEL);
 const MAX_SERVER_UPLOAD_BYTES = IS_VERCEL ? Math.floor(4.2 * 1024 * 1024) : APP_CONFIG.maxAudioBytes;
 const MAX_VERCEL_RESPONSE_BYTES = Math.floor(4.2 * 1024 * 1024);
 
-// In-memory sliding-window rate limiter for forced live diagnostics (no extra external services)
+// In-memory sliding-window rate limiter for forced live diagnostics & admin PIN attempts
 const diagHitsByIp = new Map<string, number[]>();
 const DIAG_WINDOW_MS = 60_000;
 const DIAG_MAX_PER_WINDOW = 5;
+
+const pinHitsByIp = new Map<string, number[]>();
+const PIN_WINDOW_MS = 60_000;
+const PIN_MAX_PER_WINDOW = 8;
+
+// Ephemeral in-memory HMAC signing secret & claimed first-run scrypt PIN hash
+// (always overridden by process.env.ADMIN_PANEL_PIN when configured)
+const PIN_TOKEN_SECRET = crypto.randomBytes(32);
+let claimedAdminPinHash: { salt: string; hashHex: string } | null = null;
+
+function hashPin(pin: string, saltHex?: string): { salt: string; hashHex: string } {
+  const salt = saltHex || crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(pin, salt, 32).toString('hex');
+  return { salt, hashHex: derived };
+}
+
+function timingSafeMatch(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function signAdminPinToken(): string {
+  const exp = Math.floor(Date.now() / 1000) + 4 * 60 * 60; // 4 hours
+  const payload = Buffer.from(JSON.stringify({ scope: 'arman_admin_pin', exp })).toString('base64url');
+  const sig = crypto.createHmac('sha256', PIN_TOKEN_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function checkPinRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const recent = (pinHitsByIp.get(ip) || []).filter((ts) => now - ts < PIN_WINDOW_MS);
+  if (recent.length >= PIN_MAX_PER_WINDOW) {
+    pinHitsByIp.set(ip, recent);
+    return false;
+  }
+  recent.push(now);
+  pinHitsByIp.set(ip, recent);
+  return true;
+}
+
+function getEnvAdminPin(): string {
+  return String(process.env.ADMIN_PANEL_PIN || '').trim();
+}
 
 function getClientIp(req: express.Request): string {
   const fwd = req.headers['x-forwarded-for'];
@@ -362,6 +408,81 @@ export function createApiApp(): express.Express {
     }
 
     res.json({ ok: true, configured: true, ...signed });
+  });
+
+  // Server-verified Admin Panel PIN gate for /arman (no hardcoded PIN; env var overrides first-run setup)
+  app.get('/api/admin/pin-status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const envConfigured = Boolean(getEnvAdminPin());
+    res.json({
+      configured: envConfigured || Boolean(claimedAdminPinHash),
+      source: envConfigured ? 'env' : claimedAdminPinHash ? 'claimed' : 'unset',
+    });
+  });
+
+  app.post('/api/admin/pin-setup', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOrigin(req)) {
+      res.status(403).json({ ok: false, message: 'Same-origin request required.' });
+      return;
+    }
+    if (!checkPinRateLimit(getClientIp(req))) {
+      res.setHeader('Retry-After', '60');
+      res.status(429).json({ ok: false, message: 'Too many attempts. Wait a minute and try again.' });
+      return;
+    }
+    if (getEnvAdminPin() || claimedAdminPinHash) {
+      res.status(409).json({ ok: false, message: 'Admin PIN is already configured. Please enter it to unlock.' });
+      return;
+    }
+    const parsed = z
+      .object({ pin: z.string().trim().min(4).max(32) })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Please choose a PIN between 4 and 32 characters.' });
+      return;
+    }
+    claimedAdminPinHash = hashPin(parsed.data.pin);
+    res.json({ ok: true, token: signAdminPinToken(), source: 'claimed' });
+  });
+
+  app.post('/api/admin/pin-verify', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOrigin(req)) {
+      res.status(403).json({ ok: false, message: 'Same-origin request required.' });
+      return;
+    }
+    if (!checkPinRateLimit(getClientIp(req))) {
+      res.setHeader('Retry-After', '60');
+      res.status(429).json({ ok: false, message: 'Too many wrong attempts. Wait a minute and try again.' });
+      return;
+    }
+    const parsed = z
+      .object({ pin: z.string().trim().min(1).max(32) })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Please enter your Admin PIN.' });
+      return;
+    }
+    const envPin = getEnvAdminPin();
+    if (envPin) {
+      if (!timingSafeMatch(parsed.data.pin, envPin)) {
+        res.status(401).json({ ok: false, message: 'Incorrect Admin PIN.' });
+        return;
+      }
+      res.json({ ok: true, token: signAdminPinToken() });
+      return;
+    }
+    if (!claimedAdminPinHash) {
+      res.status(412).json({ ok: false, message: 'Admin PIN has not been set yet. Create one first.' });
+      return;
+    }
+    const check = hashPin(parsed.data.pin, claimedAdminPinHash.salt);
+    if (!timingSafeMatch(check.hashHex, claimedAdminPinHash.hashHex)) {
+      res.status(401).json({ ok: false, message: 'Incorrect Admin PIN.' });
+      return;
+    }
+    res.json({ ok: true, token: signAdminPinToken() });
   });
 
   app.post('/api/jobs/:jobId/complete', (req, res) => {
