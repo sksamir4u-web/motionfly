@@ -6,9 +6,13 @@ import {
   CloudUpload,
   CreditCard,
   Database,
+  Eye,
+  EyeOff,
   Film,
+  LogIn,
   Mail,
   Plus,
+  Settings2,
   ShieldCheck,
   Trash2,
   Users,
@@ -18,6 +22,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   onSnapshot,
   orderBy,
   query,
@@ -29,10 +34,12 @@ import {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
 import { useFirebase } from '../lib/firebaseContext.tsx';
 import {
+  DEFAULT_PAYMENT_SETTINGS,
   DEFAULT_PLANS,
   DEFAULT_SAMPLES,
   formatTimestamp,
   type ContactMessage,
+  type PaymentGatewayMode,
   type SampleVideo,
   type SubscriptionOrder,
   type SubscriptionPlan,
@@ -40,7 +47,7 @@ import {
 } from '../lib/defaults.ts';
 import type { StylePreset } from '../shared/sceneSchema.ts';
 
-type AdminTab = 'overview' | 'users' | 'subscriptions' | 'plans' | 'samples' | 'messages';
+type AdminTab = 'overview' | 'users' | 'subscriptions' | 'payments' | 'plans' | 'samples' | 'messages';
 
 function slugifyId(input: string, fallbackPrefix: string): string {
   const clean = input
@@ -52,7 +59,7 @@ function slugifyId(input: string, fallbackPrefix: string): string {
 }
 
 export function AdminPanel() {
-  const { user, isAdmin, authReady, getIdToken } = useFirebase();
+  const { user, isAdmin, authReady, authBusy, signInWithGoogle, getIdToken, paymentSettings } = useFirebase();
   const [tab, setTab] = useState<AdminTab>('overview');
   const [statusBanner, setStatusBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
@@ -88,6 +95,20 @@ export function AdminPanel() {
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
   const videoFileRef = useRef<HTMLInputElement | null>(null);
   const [seeding, setSeeding] = useState(false);
+
+  // Payment gateway configuration state (Razorpay / PayU)
+  const [activeGateway, setActiveGateway] = useState<PaymentGatewayMode>(DEFAULT_PAYMENT_SETTINGS.activeGateway);
+  const [razorpayEnabled, setRazorpayEnabled] = useState(false);
+  const [razorpayKeyId, setRazorpayKeyId] = useState('');
+  const [razorpayKeySecret, setRazorpayKeySecret] = useState('');
+  const [payuEnabled, setPayuEnabled] = useState(false);
+  const [payuMerchantKey, setPayuMerchantKey] = useState('');
+  const [payuMerchantSalt, setPayuMerchantSalt] = useState('');
+  const [payuMode, setPayuMode] = useState<'test' | 'live'>('test');
+  const [showRzpSecret, setShowRzpSecret] = useState(false);
+  const [showPayuSalt, setShowPayuSalt] = useState(false);
+  const [savingPayments, setSavingPayments] = useState(false);
+  const [paymentLoaded, setPaymentLoaded] = useState(false);
 
   const flash = (kind: 'ok' | 'err', text: string) => {
     setStatusBanner({ kind, text });
@@ -130,18 +151,68 @@ export function AdminPanel() {
     };
   }, [authReady, isAdmin]);
 
+  // Load public payment gateway settings + admin-only private secrets once when admin enters
+  useEffect(() => {
+    if (!authReady || !isAdmin || paymentLoaded) return;
+    let active = true;
+    void (async () => {
+      try {
+        const [pubSnap, secSnap] = await Promise.all([
+          getDoc(doc(db, 'settings', 'paymentPublic')).catch(() => null),
+          getDoc(doc(db, 'adminSecrets', 'payment')).catch(() => null),
+        ]);
+        if (!active) return;
+        if (pubSnap?.exists()) {
+          const data = pubSnap.data();
+          const gw = data.activeGateway === 'razorpay' || data.activeGateway === 'payu' ? data.activeGateway : 'none';
+          setActiveGateway(gw);
+          setRazorpayEnabled(Boolean(data.razorpayEnabled));
+          setRazorpayKeyId(String(data.razorpayKeyId || ''));
+          setPayuEnabled(Boolean(data.payuEnabled));
+          setPayuMerchantKey(String(data.payuMerchantKey || ''));
+          setPayuMode(data.payuMode === 'live' ? 'live' : 'test');
+        }
+        if (secSnap?.exists()) {
+          const sec = secSnap.data();
+          setRazorpayKeySecret(String(sec.razorpayKeySecret || ''));
+          setPayuMerchantSalt(String(sec.payuMerchantSalt || ''));
+        }
+      } finally {
+        if (active) setPaymentLoaded(true);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [authReady, isAdmin, paymentLoaded]);
+
   if (!authReady) {
     return <div className="max-w-5xl mx-auto px-4 py-16 text-sm text-[#4E5369]">Checking permissions…</div>;
   }
 
   if (!user || !isAdmin) {
     return (
-      <div className="max-w-lg mx-auto px-4 py-16 text-center space-y-3">
-        <ShieldCheck className="h-10 w-10 text-[#B91C1C] mx-auto" />
-        <h1 className="font-display text-2xl font-extrabold text-[#141624]">Admin Access Required</h1>
-        <p className="text-sm text-[#4E5369]">
-          Sign in with the authorized administrator Google account to manage users, plans, orders, and Cloudinary sample videos.
+      <div className="max-w-lg mx-auto px-4 py-16 text-center space-y-4">
+        <ShieldCheck className="h-11 w-11 text-[#3730A3] mx-auto" />
+        <h1 className="font-display text-2xl font-extrabold text-[#141624]">
+          {user ? 'Admin Access Required' : 'Sign in to Open Admin Panel'}
+        </h1>
+        <p className="text-sm text-[#4E5369] leading-relaxed">
+          {user
+            ? `Currently signed in as ${user.email}. Please sign in with the authorized administrator Google account (getfixfly@gmail.com) to manage users, plans, payment gateways, and sample videos.`
+            : 'Sign in with your administrator Google account to manage users, plans, Razorpay / PayU settings, orders, and Cloudinary sample videos.'}
         </p>
+        {!user && (
+          <button
+            type="button"
+            disabled={authBusy}
+            onClick={() => void signInWithGoogle()}
+            className="min-h-[46px] px-6 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+          >
+            <LogIn className="h-4 w-4" />
+            {authBusy ? 'Signing in…' : 'Sign in with Google'}
+          </button>
+        )}
       </div>
     );
   }
@@ -252,6 +323,55 @@ export function AdminPanel() {
       flash('ok', `Plan "${trimmed}" saved.`);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `plans/${id}`);
+    }
+  };
+
+  const handleSavePaymentSettings = async (overrideGateway?: PaymentGatewayMode) => {
+    const nextActive = overrideGateway ?? activeGateway;
+    const cleanRzpId = razorpayKeyId.trim().slice(0, 120);
+    const cleanRzpSecret = razorpayKeySecret.trim().slice(0, 160);
+    const cleanPayuKey = payuMerchantKey.trim().slice(0, 120);
+    const cleanPayuSalt = payuMerchantSalt.trim().slice(0, 160);
+
+    const nextRzpOn = nextActive === 'razorpay' ? true : razorpayEnabled && nextActive !== 'payu';
+    const nextPayuOn = nextActive === 'payu' ? true : payuEnabled && nextActive !== 'razorpay';
+
+    setSavingPayments(true);
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'settings', 'paymentPublic'), {
+        activeGateway: nextActive,
+        razorpayEnabled: nextActive === 'razorpay' ? true : nextRzpOn,
+        razorpayKeyId: cleanRzpId,
+        payuEnabled: nextActive === 'payu' ? true : nextPayuOn,
+        payuMerchantKey: cleanPayuKey,
+        payuMode,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'adminSecrets', 'payment'), {
+        razorpayKeySecret: cleanRzpSecret,
+        payuMerchantSalt: cleanPayuSalt,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      setActiveGateway(nextActive);
+      setRazorpayEnabled(nextActive === 'razorpay' ? true : nextRzpOn);
+      setPayuEnabled(nextActive === 'payu' ? true : nextPayuOn);
+      const label =
+        nextActive === 'razorpay'
+          ? 'Razorpay is now ON for checkout.'
+          : nextActive === 'payu'
+          ? 'PayU is now ON for checkout.'
+          : 'Online gateways turned off (Manual UPI request active).';
+      flash('ok', `Payment settings saved — ${label}`);
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.WRITE, 'settings/paymentPublic');
+      } catch {
+        flash('err', 'Could not save payment settings. Make sure latest Firestore rules are deployed.');
+      }
+    } finally {
+      setSavingPayments(false);
     }
   };
 
@@ -388,6 +508,7 @@ export function AdminPanel() {
     { id: 'overview', label: 'Overview', icon: Database },
     { id: 'users', label: `Users (${users.length})`, icon: Users },
     { id: 'subscriptions', label: `Orders (${pendingOrdersCount})`, icon: CreditCard },
+    { id: 'payments', label: 'Payments', icon: Settings2 },
     { id: 'plans', label: `Plans (${plans.length})`, icon: ShieldCheck },
     { id: 'samples', label: `Samples (${samples.length})`, icon: Film },
     { id: 'messages', label: `Inbox (${messages.length})`, icon: Mail },
@@ -624,6 +745,255 @@ export function AdminPanel() {
               )}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {tab === 'payments' && (
+        <div className="space-y-6">
+          {/* Active Gateway Switcher */}
+          <div className="bg-white rounded-2xl border border-[#141624]/10 p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-extrabold text-[#141624]">
+                  Active Payment Gateway
+                </h2>
+                <p className="text-xs text-[#4E5369] mt-0.5">
+                  Turn ON either Razorpay or PayU (or switch back to manual UPI request anytime).
+                </p>
+              </div>
+              <span className="text-xs font-bold text-[#0D9488] uppercase tracking-wider">
+                Live: {(paymentSettings.activeGateway === 'none' ? 'Manual / UPI' : paymentSettings.activeGateway)}
+              </span>
+            </div>
+
+            <div className="grid sm:grid-cols-3 gap-3">
+              {[
+                {
+                  id: 'razorpay' as PaymentGatewayMode,
+                  title: 'Razorpay',
+                  desc: 'UPI, Cards, Netbanking popup checkout',
+                },
+                {
+                  id: 'payu' as PaymentGatewayMode,
+                  title: 'PayU',
+                  desc: 'PayU India hosted checkout (Test / Live)',
+                },
+                {
+                  id: 'none' as PaymentGatewayMode,
+                  title: 'Manual / UPI Note',
+                  desc: 'Users submit UPI ref for admin approval',
+                },
+              ].map((opt) => {
+                const isOn = activeGateway === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveGateway(opt.id);
+                      if (opt.id === 'razorpay') {
+                        setRazorpayEnabled(true);
+                        setPayuEnabled(false);
+                      } else if (opt.id === 'payu') {
+                        setPayuEnabled(true);
+                        setRazorpayEnabled(false);
+                      } else {
+                        setRazorpayEnabled(false);
+                        setPayuEnabled(false);
+                      }
+                    }}
+                    className={`rounded-2xl p-4 text-left border transition-all cursor-pointer space-y-1.5 ${
+                      isOn
+                        ? 'border-[#3730A3] bg-[#3730A3]/[0.05] ring-2 ring-[#3730A3]/20'
+                        : 'border-[#141624]/12 bg-[#F8F9FC]/60 hover:border-[#3730A3]/35'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-display text-sm font-extrabold text-[#141624]">
+                        {opt.title}
+                      </span>
+                      <span
+                        className={`text-[11px] font-bold uppercase tracking-wider ${
+                          isOn ? 'text-[#0D9488]' : 'text-[#737890]'
+                        }`}
+                      >
+                        {isOn ? 'ON' : 'OFF'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#4E5369] leading-relaxed">{opt.desc}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Razorpay & PayU Credential Cards */}
+          <div className="grid lg:grid-cols-2 gap-6">
+            {/* Razorpay Config */}
+            <div className="bg-white rounded-2xl border border-[#141624]/10 p-5 sm:p-6 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-base font-extrabold text-[#141624]">
+                    Razorpay Settings
+                  </h3>
+                  <p className="text-xs text-[#4E5369]">
+                    Add your Key ID &amp; Key Secret from Razorpay Dashboard
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingPayments}
+                  onClick={() => void handleSavePaymentSettings(activeGateway === 'razorpay' ? 'none' : 'razorpay')}
+                  className={`min-h-[36px] px-3 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
+                    activeGateway === 'razorpay'
+                      ? 'bg-[#0D9488] text-white'
+                      : 'bg-[#F8F9FC] border border-[#141624]/12 text-[#141624] hover:border-[#3730A3]'
+                  }`}
+                >
+                  {activeGateway === 'razorpay' ? 'Active (ON)' : 'Turn ON'}
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <label htmlFor="rzp-key-id" className="block text-xs font-semibold text-[#141624]">
+                    Razorpay Key ID (public)
+                  </label>
+                  <input
+                    id="rzp-key-id"
+                    type="text"
+                    maxLength={120}
+                    placeholder="rzp_live_xxxxxxxx or rzp_test_xxxxxxxx"
+                    value={razorpayKeyId}
+                    onChange={(e) => setRazorpayKeyId(e.target.value)}
+                    className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm font-mono"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="rzp-key-secret" className="block text-xs font-semibold text-[#141624]">
+                    Razorpay Key Secret (admin-only)
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="rzp-key-secret"
+                      type={showRzpSecret ? 'text' : 'password'}
+                      maxLength={160}
+                      placeholder="Stored in admin-only collection"
+                      value={razorpayKeySecret}
+                      onChange={(e) => setRazorpayKeySecret(e.target.value)}
+                      className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] pl-3.5 pr-10 text-sm font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowRzpSecret((v) => !v)}
+                      aria-label={showRzpSecret ? 'Hide Razorpay secret' : 'Show Razorpay secret'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#737890] hover:text-[#141624] cursor-pointer"
+                    >
+                      {showRzpSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* PayU Config */}
+            <div className="bg-white rounded-2xl border border-[#141624]/10 p-5 sm:p-6 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-base font-extrabold text-[#141624]">
+                    PayU Settings
+                  </h3>
+                  <p className="text-xs text-[#4E5369]">
+                    Add Merchant Key &amp; Salt from PayU Dashboard
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingPayments}
+                  onClick={() => void handleSavePaymentSettings(activeGateway === 'payu' ? 'none' : 'payu')}
+                  className={`min-h-[36px] px-3 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
+                    activeGateway === 'payu'
+                      ? 'bg-[#0D9488] text-white'
+                      : 'bg-[#F8F9FC] border border-[#141624]/12 text-[#141624] hover:border-[#3730A3]'
+                  }`}
+                >
+                  {activeGateway === 'payu' ? 'Active (ON)' : 'Turn ON'}
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <label htmlFor="payu-key" className="block text-xs font-semibold text-[#141624]">
+                    PayU Merchant Key (public)
+                  </label>
+                  <input
+                    id="payu-key"
+                    type="text"
+                    maxLength={120}
+                    placeholder="Enter PayU merchant key"
+                    value={payuMerchantKey}
+                    onChange={(e) => setPayuMerchantKey(e.target.value)}
+                    className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm font-mono"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="payu-salt" className="block text-xs font-semibold text-[#141624]">
+                    PayU Merchant Salt (admin-only)
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="payu-salt"
+                      type={showPayuSalt ? 'text' : 'password'}
+                      maxLength={160}
+                      placeholder="Stored in admin-only collection"
+                      value={payuMerchantSalt}
+                      onChange={(e) => setPayuMerchantSalt(e.target.value)}
+                      className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] pl-3.5 pr-10 text-sm font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPayuSalt((v) => !v)}
+                      aria-label={showPayuSalt ? 'Hide PayU salt' : 'Show PayU salt'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#737890] hover:text-[#141624] cursor-pointer"
+                    >
+                      {showPayuSalt ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="payu-mode" className="block text-xs font-semibold text-[#141624]">
+                    Environment Mode
+                  </label>
+                  <select
+                    id="payu-mode"
+                    value={payuMode}
+                    onChange={(e) => setPayuMode(e.target.value === 'live' ? 'live' : 'test')}
+                    className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
+                  >
+                    <option value="test">Test / Sandbox</option>
+                    <option value="live">Live Production</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-[#F8F9FC] rounded-2xl border border-[#141624]/10 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <p className="text-xs text-[#4E5369] leading-relaxed max-w-2xl">
+              Private secrets (<span className="font-mono">Key Secret</span> / <span className="font-mono">Merchant Salt</span>) are isolated inside an admin-only Firestore document and never exposed to users. For automated server-side webhook verification on Vercel, also set <span className="font-mono">RAZORPAY_KEY_SECRET</span> or <span className="font-mono">PAYU_MERCHANT_SALT</span> in your Vercel Environment Variables.
+            </p>
+            <button
+              type="button"
+              disabled={savingPayments}
+              onClick={() => void handleSavePaymentSettings()}
+              className="min-h-[44px] px-6 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-sm font-bold cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {savingPayments ? 'Saving…' : 'Save Payment Settings'}
+            </button>
+          </div>
         </div>
       )}
 

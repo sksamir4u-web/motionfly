@@ -19,11 +19,45 @@ import {
   PWAInstallPopup,
 } from './components/PWAInstall.tsx';
 
+const PATH_TO_PAGE: Record<string, NavPage> = {
+  '/': 'home',
+  '/admin': 'admin',
+  '/videos': 'videos',
+  '/profile': 'profile',
+  '/about': 'about',
+  '/contact': 'contact',
+  '/terms': 'terms',
+  '/privacy': 'privacy',
+  '/plans': 'plans',
+  '/samples': 'samples',
+};
+
+const PAGE_TO_PATH: Record<NavPage, string> = {
+  home: '/',
+  admin: '/admin',
+  videos: '/videos',
+  profile: '/profile',
+  about: '/about',
+  contact: '/contact',
+  terms: '/terms',
+  privacy: '/privacy',
+  plans: '/',
+  samples: '/',
+};
+
+function readInitialPageFromUrl(): NavPage {
+  if (typeof window === 'undefined') return 'home';
+  const normalized = window.location.pathname.replace(/\/+$/, '') || '/';
+  const match = PATH_TO_PAGE[normalized.toLowerCase()];
+  if (!match || match === 'plans' || match === 'samples') return 'home';
+  return match;
+}
+
 function AppShell() {
   const { user, profile, authBusy, authError, clearAuthError, plans, samples, signInWithGoogle } =
     useFirebase();
 
-  const [activePage, setActivePage] = useState<NavPage>('home');
+  const [activePage, setActivePage] = useState<NavPage>(() => readInitialPageFromUrl());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [upgradeReason, setUpgradeReason] = useState<string | undefined>(undefined);
@@ -39,6 +73,15 @@ function AppShell() {
     nonce: number;
   } | null>(null);
   const prevCreditsRef = useRef<number | null>(null);
+
+  // Sync browser Back/Forward navigation with activePage
+  useEffect(() => {
+    const onPopState = () => {
+      setActivePage(readInitialPageFromUrl());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   // Immediately open upgrade popup whenever ANY user's plan limit hits 0 (live transition)
   useEffect(() => {
@@ -59,7 +102,10 @@ function AppShell() {
   }, [user, profile?.creditsRemaining, profile?.planId]);
 
   const navigate = (page: NavPage) => {
-    setActivePage(page);
+    const targetPath = PAGE_TO_PATH[page] || '/';
+    if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
+      window.history.pushState({}, '', targetPath);
+    }
     if (page === 'plans') {
       setActivePage('home');
       window.setTimeout(() => {
@@ -74,6 +120,7 @@ function AppShell() {
       }, 60);
       return;
     }
+    setActivePage(page);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 

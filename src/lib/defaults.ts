@@ -94,6 +94,27 @@ export interface ContactMessage {
   createdAt?: Timestamp | null;
 }
 
+export type PaymentGatewayMode = 'none' | 'razorpay' | 'payu';
+
+export interface PaymentSettingsPublic {
+  activeGateway: PaymentGatewayMode;
+  razorpayEnabled: boolean;
+  razorpayKeyId: string;
+  payuEnabled: boolean;
+  payuMerchantKey: string;
+  payuMode: 'test' | 'live';
+  updatedAt?: Timestamp | null;
+}
+
+export const DEFAULT_PAYMENT_SETTINGS: Omit<PaymentSettingsPublic, 'updatedAt'> = {
+  activeGateway: 'none',
+  razorpayEnabled: false,
+  razorpayKeyId: '',
+  payuEnabled: false,
+  payuMerchantKey: '',
+  payuMode: 'test',
+};
+
 export const HERO_STUDIO_IMAGE = heroStudioImg;
 export const SAMPLE_HINDI_IMAGE = sampleHindiImg;
 export const SAMPLE_BUSINESS_IMAGE = sampleBusinessImg;
@@ -106,7 +127,7 @@ export const DEFAULT_PLANS: Array<Omit<SubscriptionPlan, 'updatedAt'>> = [
     videoCredits: 1,
     maxSeconds: 40,
     watermarkFree: true,
-    description: '1 lifetime video · Up to 40 seconds · No watermark · Free download',
+    description: '1 lifetime video · Video Edit, Text to Video & Voice to Video · Free download',
     active: true,
     sortOrder: 0,
   },
@@ -117,7 +138,7 @@ export const DEFAULT_PLANS: Array<Omit<SubscriptionPlan, 'updatedAt'>> = [
     videoCredits: 5,
     maxSeconds: 40,
     watermarkFree: true,
-    description: '5 Full HD 9:16 videos · Up to 40 seconds · Hindi, Hinglish & English',
+    description: '5 Full HD videos · Video Edit, Text to Video & Voice to Video',
     active: true,
     sortOrder: 1,
   },
@@ -128,7 +149,7 @@ export const DEFAULT_PLANS: Array<Omit<SubscriptionPlan, 'updatedAt'>> = [
     videoCredits: 25,
     maxSeconds: 40,
     watermarkFree: true,
-    description: '25 Full HD 9:16 videos · Best for regular Reels & Shorts creators',
+    description: '25 Full HD videos · Video Edit, Text to Video & Voice to Video',
     active: true,
     sortOrder: 2,
   },
@@ -139,7 +160,7 @@ export const DEFAULT_PLANS: Array<Omit<SubscriptionPlan, 'updatedAt'>> = [
     videoCredits: 60,
     maxSeconds: 40,
     watermarkFree: true,
-    description: '60 Full HD 9:16 videos · For agencies, shops & local brands',
+    description: '60 Full HD videos · Video Edit, Text to Video & Voice to Video',
     active: true,
     sortOrder: 3,
   },

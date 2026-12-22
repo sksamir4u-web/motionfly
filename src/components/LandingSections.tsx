@@ -767,7 +767,7 @@ export function LandingSections({
                             isPopular ? 'text-[#FDE68A]' : 'text-[#0D9488]'
                           }`}
                         />
-                        <span>All 3 modes · Up to {plan.maxSeconds}s</span>
+                        <span>Video Edit (raw clip up to {plan.maxSeconds}s)</span>
                       </li>
                       <li className="flex items-start gap-2">
                         <Check
@@ -775,7 +775,7 @@ export function LandingSections({
                             isPopular ? 'text-[#FDE68A]' : 'text-[#0D9488]'
                           }`}
                         />
-                        <span>No watermark · Free Full HD download</span>
+                        <span>Text to Video (Hindi &amp; English)</span>
                       </li>
                       <li className="flex items-start gap-2">
                         <Check
@@ -783,7 +783,15 @@ export function LandingSections({
                             isPopular ? 'text-[#FDE68A]' : 'text-[#0D9488]'
                           }`}
                         />
-                        <span>Hindi, Hinglish &amp; English</span>
+                        <span>Voice to Video (MP3, WAV, M4A)</span>
+                      </li>
+                      <li className="flex items-start gap-2">
+                        <Check
+                          className={`h-3.5 w-3.5 shrink-0 mt-0.5 ${
+                            isPopular ? 'text-[#FDE68A]' : 'text-[#0D9488]'
+                          }`}
+                        />
+                        <span>No watermark · Full HD download</span>
                       </li>
                     </ul>
                   </div>

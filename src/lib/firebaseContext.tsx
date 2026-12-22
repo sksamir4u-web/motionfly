@@ -36,8 +36,10 @@ import {
   testFirestoreConnection,
 } from './firebase.ts';
 import {
+  DEFAULT_PAYMENT_SETTINGS,
   DEFAULT_PLANS,
   DEFAULT_SAMPLES,
+  type PaymentSettingsPublic,
   type SampleVideo,
   type SubscriptionPlan,
   type UserProfile,
@@ -54,6 +56,7 @@ interface FirebaseContextValue {
   authError: string | null;
   plans: SubscriptionPlan[];
   samples: SampleVideo[];
+  paymentSettings: PaymentSettingsPublic;
   signInWithGoogle: () => Promise<User | null>;
   signOutUser: () => Promise<void>;
   refreshProfile: () => Promise<UserProfile | null>;
@@ -95,6 +98,10 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   const [samples, setSamples] = useState<SampleVideo[]>(
     DEFAULT_SAMPLES.map((s) => ({ ...s, createdAt: null, updatedAt: null }))
   );
+  const [paymentSettings, setPaymentSettings] = useState<PaymentSettingsPublic>({
+    ...DEFAULT_PAYMENT_SETTINGS,
+    updatedAt: null,
+  });
 
   // Startup connectivity probe
   useEffect(() => {
@@ -161,6 +168,26 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       );
     } catch {
       // Keep default sample showcases
+    }
+
+    try {
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'settings', 'paymentPublic'),
+          (snap) => {
+            if (snap.exists()) {
+              setPaymentSettings(snap.data() as PaymentSettingsPublic);
+            } else {
+              setPaymentSettings({ ...DEFAULT_PAYMENT_SETTINGS, updatedAt: null });
+            }
+          },
+          () => {
+            setPaymentSettings({ ...DEFAULT_PAYMENT_SETTINGS, updatedAt: null });
+          }
+        )
+      );
+    } catch {
+      // Keep default payment settings
     }
 
     return () => {
@@ -410,6 +437,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       authError,
       plans,
       samples,
+      paymentSettings,
       signInWithGoogle,
       signOutUser,
       refreshProfile,
@@ -428,6 +456,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       authError,
       plans,
       samples,
+      paymentSettings,
       signInWithGoogle,
       signOutUser,
       refreshProfile,

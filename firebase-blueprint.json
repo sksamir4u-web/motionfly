@@ -118,6 +118,32 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "name", "email", "message", "createdAt"]
+    },
+    "PaymentSettingsPublic": {
+      "title": "Payment Settings Public",
+      "description": "Non-secret checkout gateway selection and public merchant identifiers managed by admins.",
+      "type": "object",
+      "properties": {
+        "activeGateway": { "type": "string", "enum": ["none", "razorpay", "payu"] },
+        "razorpayEnabled": { "type": "boolean" },
+        "razorpayKeyId": { "type": "string", "maxLength": 120 },
+        "payuEnabled": { "type": "boolean" },
+        "payuMerchantKey": { "type": "string", "maxLength": 120 },
+        "payuMode": { "type": "string", "enum": ["test", "live"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["activeGateway", "razorpayEnabled", "razorpayKeyId", "payuEnabled", "payuMerchantKey", "payuMode", "updatedAt"]
+    },
+    "PaymentSecretsAdmin": {
+      "title": "Payment Secrets Admin",
+      "description": "Admin-only private payment gateway secrets isolated from public and regular user access.",
+      "type": "object",
+      "properties": {
+        "razorpayKeySecret": { "type": "string", "maxLength": 160 },
+        "payuMerchantSalt": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["razorpayKeySecret", "payuMerchantSalt", "updatedAt"]
     }
   },
   "firestore": {
@@ -148,6 +174,14 @@
     "/contactMessages/{msgId}": {
       "schema": { "$ref": "#/entities/ContactMessage" },
       "description": "Contact form submissions readable only by admins."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PaymentSettingsPublic" },
+      "description": "Public non-secret app settings (paymentPublic only)."
+    },
+    "/adminSecrets/{secretId}": {
+      "schema": { "$ref": "#/entities/PaymentSecretsAdmin" },
+      "description": "Admin-only secret configuration (payment only)."
     }
   }
 }
