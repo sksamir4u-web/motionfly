@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Eraser,
@@ -19,7 +19,8 @@ import {
 interface VideoSourcesPanelProps {
   value: VideoSourcesConfig;
   showVoiceGender: boolean;
-  onChange: (next: VideoSourcesConfig) => void;
+  onBusy: (busy: boolean) => void;
+  onChange: (next: Partial<VideoSourcesConfig>) => void;
 }
 
 const SUBTITLE_OPTIONS: Array<{ id: SubtitleLanguage; label: string; short: string }> = [
@@ -28,12 +29,16 @@ const SUBTITLE_OPTIONS: Array<{ id: SubtitleLanguage; label: string; short: stri
   { id: 'en', label: 'English', short: 'English' },
 ];
 
-export function VideoSourcesPanel({ value, showVoiceGender, onChange }: VideoSourcesPanelProps) {
+export function VideoSourcesPanel({ value, showVoiceGender, onBusy, onChange }: VideoSourcesPanelProps) {
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const productInputRef = useRef<HTMLInputElement | null>(null);
 
   const [logoBusy, setLogoBusy] = useState(false);
   const [productBusy, setProductBusy] = useState(false);
+  useEffect(() => {
+    onBusy(logoBusy || productBusy);
+    return () => onBusy(false);
+  }, [logoBusy, productBusy, onBusy]);
   const [assetError, setAssetError] = useState<string | null>(null);
 
   const handleLogoFile = async (file: File) => {
@@ -50,19 +55,17 @@ export function VideoSourcesPanel({ value, showVoiceGender, onChange }: VideoSou
       if (value.autoRemoveLogoBg) {
         const cleaned = await removeLogoBackground(resized.dataUrl, { maxDim: 640 });
         onChange({
-          ...value,
           brandLogoRawUrl: resized.dataUrl,
           brandLogoUrl: cleaned.dataUrl,
           brandLogoBgRemoved: cleaned.removedBackground || cleaned.hadTransparency,
-          dominantBrandColor: cleaned.dominantColor || resized.dominantColor || value.dominantBrandColor,
+          dominantBrandColor: cleaned.dominantColor || resized.dominantColor || null,
         });
       } else {
         onChange({
-          ...value,
           brandLogoRawUrl: resized.dataUrl,
           brandLogoUrl: resized.dataUrl,
           brandLogoBgRemoved: false,
-          dominantBrandColor: resized.dominantColor || value.dominantBrandColor,
+          dominantBrandColor: resized.dominantColor || null,
         });
       }
     } catch (err) {
@@ -76,7 +79,7 @@ export function VideoSourcesPanel({ value, showVoiceGender, onChange }: VideoSou
   const handleToggleAutoRemoveBg = async () => {
     const nextAuto = !value.autoRemoveLogoBg;
     if (!value.brandLogoRawUrl) {
-      onChange({ ...value, autoRemoveLogoBg: nextAuto });
+      onChange({ autoRemoveLogoBg: nextAuto });
       return;
     }
 
@@ -86,22 +89,20 @@ export function VideoSourcesPanel({ value, showVoiceGender, onChange }: VideoSou
       if (nextAuto) {
         const cleaned = await removeLogoBackground(value.brandLogoRawUrl, { maxDim: 640 });
         onChange({
-          ...value,
           autoRemoveLogoBg: true,
           brandLogoUrl: cleaned.dataUrl,
           brandLogoBgRemoved: cleaned.removedBackground || cleaned.hadTransparency,
-          dominantBrandColor: cleaned.dominantColor || value.dominantBrandColor,
+          dominantBrandColor: cleaned.dominantColor || null,
         });
       } else {
         onChange({
-          ...value,
           autoRemoveLogoBg: false,
           brandLogoUrl: value.brandLogoRawUrl,
           brandLogoBgRemoved: false,
         });
       }
     } catch {
-      onChange({ ...value, autoRemoveLogoBg: nextAuto });
+      setAssetError("Logo processing failed. Your previous selection was kept.");
     } finally {
       setLogoBusy(false);
     }
@@ -117,11 +118,10 @@ export function VideoSourcesPanel({ value, showVoiceGender, onChange }: VideoSou
 
     setProductBusy(true);
     try {
-      const resized = await loadAndResizeImage(file, 720, 'jpeg', 0.88);
+      const resized = await loadAndResizeImage(file, 960, 'png');
       onChange({
-        ...value,
         productImageUrl: resized.dataUrl,
-        dominantBrandColor: value.dominantBrandColor || resized.dominantColor,
+        productColor: resized.dominantColor,
       });
     } catch (err) {
       setAssetError(err instanceof Error ? err.message : 'Could not process product image.');
@@ -131,8 +131,9 @@ export function VideoSourcesPanel({ value, showVoiceGender, onChange }: VideoSou
     }
   };
 
+  const detectedColor = value.dominantBrandColor || value.productColor;
   return (
-    <section
+    <fieldset disabled={logoBusy || productBusy}
       aria-label="Video sources"
       className="mt-5 pt-4 border-t border-[#141624]/8 space-y-3.5"
     >
@@ -145,14 +146,14 @@ export function VideoSourcesPanel({ value, showVoiceGender, onChange }: VideoSou
             Add logo, product photo, voice &amp; subtitle language for pro motion editing
           </p>
         </div>
-        {value.dominantBrandColor && (
+        {detectedColor && (
           <span
             className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-[#4E5369] shrink-0"
-            title={`Detected brand color ${value.dominantBrandColor}`}
+            title={`Detected brand color ${detectedColor}`}
           >
             <span
               className="h-3 w-3 rounded-full border border-[#141624]/15"
-              style={{ backgroundColor: value.dominantBrandColor }}
+              style={{ backgroundColor: detectedColor }}
             />
             Theme matched
           </span>
@@ -224,8 +225,8 @@ export function VideoSourcesPanel({ value, showVoiceGender, onChange }: VideoSou
                     type="button"
                     onClick={() =>
                       onChange({
-                        ...value,
                         brandLogoUrl: null,
+                        dominantBrandColor: null,
                         brandLogoRawUrl: null,
                         brandLogoBgRemoved: false,
                       })
@@ -291,7 +292,7 @@ export function VideoSourcesPanel({ value, showVoiceGender, onChange }: VideoSou
                   </button>
                   <button
                     type="button"
-                    onClick={() => onChange({ ...value, productImageUrl: null })}
+                    onClick={() => onChange({ productImageUrl: null, productColor: null })}
                     className="text-[11px] font-medium text-[#B91C1C] hover:underline cursor-pointer inline-flex items-center gap-0.5"
                   >
                     <Trash2 className="h-3 w-3" />
@@ -319,7 +320,7 @@ export function VideoSourcesPanel({ value, showVoiceGender, onChange }: VideoSou
         type="text"
         value={value.brandName}
         maxLength={40}
-        onChange={(e) => onChange({ ...value, brandName: e.target.value })}
+        onChange={(e) => onChange({ brandName: e.target.value })}
         placeholder="Brand name / @handle (optional — shown on closing frame)"
         aria-label="Brand name or handle"
         className="w-full min-h-[40px] px-3 rounded-xl border border-[#141624]/12 bg-[#F8F9FC] text-xs font-medium text-[#141624] placeholder:text-[#737890]"
@@ -338,7 +339,7 @@ export function VideoSourcesPanel({ value, showVoiceGender, onChange }: VideoSou
                 <button
                   key={g}
                   type="button"
-                  onClick={() => onChange({ ...value, voiceGender: g })}
+                  onClick={() => onChange({ voiceGender: g })}
                   className={`min-h-[38px] rounded-lg text-xs font-semibold capitalize transition-colors cursor-pointer ${
                     value.voiceGender === g
                       ? 'bg-[#3730A3] text-white shadow-sm'
@@ -362,7 +363,7 @@ export function VideoSourcesPanel({ value, showVoiceGender, onChange }: VideoSou
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => onChange({ ...value, subtitleLanguage: opt.id })}
+                onClick={() => onChange({ subtitleLanguage: opt.id })}
                 className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                   value.subtitleLanguage === opt.id
                     ? 'bg-[#0D9488] text-white shadow-sm'
@@ -381,6 +382,6 @@ export function VideoSourcesPanel({ value, showVoiceGender, onChange }: VideoSou
           {assetError}
         </p>
       )}
-    </section>
+    </fieldset>
   );
 }

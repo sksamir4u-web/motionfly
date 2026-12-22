@@ -1,3 +1,5 @@
+import { drawBrandOverlay } from '../shared/sceneRenderer.ts';
+import { preloadImage } from '../lib/imageTools.ts';
 import { APP_CONFIG, type ScenePlan } from '../shared/sceneSchema.ts';
 import { DEFAULT_PALETTES, splitGraphemes } from '../shared/deterministicPlanner.ts';
 import { detectExportCodec, type BrowserExportResult } from './browserExporter.ts';
@@ -118,6 +120,9 @@ function drawRoundedRect(
  */
 export async function exportRawVideoInBrowser(params: {
   videoFile: File;
+  logoUrl?: string | null;
+  productImageUrl?: string | null;
+  brandName?: string;
   plan: ScenePlan;
   voiceBuffer?: AudioBuffer | null;
   framing: RawVideoFraming;
@@ -135,6 +140,7 @@ export async function exportRawVideoInBrowser(params: {
     await document.fonts.ready;
   }
 
+  const [logo, product] = await Promise.all([preloadImage(params.logoUrl), preloadImage(params.productImageUrl)]);
   const width = APP_CONFIG.defaultWidth; // 1080
   const height = APP_CONFIG.defaultHeight; // 1920
 
@@ -254,10 +260,10 @@ export async function exportRawVideoInBrowser(params: {
     ctx.fillStyle = accentColor;
     ctx.fillRect(0, 0, width * frac, 10);
 
-    // Hook headline card during first 3.4s
-    if (hookHeadline && timeMs < 3400) {
+    const hookEnd = Math.min(3400, durationMs*.45);
+    if (hookHeadline && timeMs < hookEnd) {
       const enter = Math.min(1, timeMs / 280);
-      const exit = timeMs > 2900 ? Math.max(0, 1 - (timeMs - 2900) / 500) : 1;
+      const exit = Math.min(1, (hookEnd - timeMs) / Math.min(500, hookEnd*.3));
       const alpha = enter * exit;
       const slideY = (1 - enter) * -28;
 
@@ -269,7 +275,7 @@ export async function exportRawVideoInBrowser(params: {
       const boxH = lines.length * lineH + 40;
       const boxW = Math.min(width - 100, Math.max(360, ...lines.map((l) => ctx.measureText(l).width)) + 72);
       const bx = (width - boxW) / 2;
-      const by = 128 + slideY;
+      const by = (logo || params.brandName ? height*.14 : 128) + slideY;
 
       ctx.fillStyle = accentColor;
       drawRoundedRect(ctx, bx, by, boxW, boxH, 24);
@@ -283,6 +289,9 @@ export async function exportRawVideoInBrowser(params: {
       });
       ctx.restore();
     }
+
+    drawBrandOverlay(ctx, palette, width, height, logo, params.brandName,
+      timeMs >= hookEnd || !hookHeadline ? product : null);
 
     // Dynamic synced captions at Reel-safe bottom area
     if (params.showCaptions) {

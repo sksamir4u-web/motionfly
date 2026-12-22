@@ -394,5 +394,5 @@ export async function makeCompactVisionThumbnail(
  */
 export function preloadImage(src: string | null | undefined): Promise<HTMLImageElement | null> {
   if (!src) return Promise.resolve(null);
-  return loadImageElement(src).catch(() => null);
+  return loadImageElement(src).catch(() => { throw new Error('Could not load your logo or product photo. Please upload it again.'); });
 }

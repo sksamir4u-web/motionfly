@@ -16,6 +16,7 @@ import { validateAudioUpload } from './audioValidator.ts';
 import {
   computeAutoTtsSpeed,
   generateScenePlanWithOpenAI,
+  finalizeSubtitles,
   synthesizeSpeechWithOpenAI,
   transcribeAudioWithOpenAI,
   verifyOpenAIConnection,
@@ -377,6 +378,7 @@ export function createApiApp(): express.Express {
           )
           .max(200)
           .optional(),
+        musicEnabled: z.boolean().optional(),
         videoSources: z
           .object({
             subtitleLanguage: z.enum(['auto', 'hi', 'hinglish', 'en']).optional(),
@@ -417,6 +419,11 @@ export function createApiApp(): express.Express {
       parsed.data.videoSources
     );
 
+    if (!await finalizeSubtitles(result, parsed.data.transcript, parsed.data.videoSources?.subtitleLanguage, parsed.data.words)) {
+      res.status(502).json({code:'SUBTITLE_FAILED', message:'Could not prepare the selected subtitle language. Please retry or change language.'});
+      return;
+    }
+
     const title = parsed.data.transcript.split(/[.!?।\n]/)[0].trim().slice(0, 48) || 'MotionFly AI video';
     const { job } = store.createJob({
       idempotencyKey: `plan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -424,7 +431,7 @@ export function createApiApp(): express.Express {
       inputType: parsed.data.words ? 'audio' : 'script',
       durationMs: result.plan.durationMs,
       style: parsed.data.style,
-      musicEnabled: true,
+      musicEnabled: parsed.data.musicEnabled ?? true,
       plan: result.plan,
     });
 
