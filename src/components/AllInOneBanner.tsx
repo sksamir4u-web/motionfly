@@ -7,7 +7,6 @@ import {
   Layers,
   Mic,
   Play,
-  SlidersHorizontal,
   Sparkles,
   Type,
 } from 'lucide-react';
@@ -17,8 +16,7 @@ export type BannerTargetTab = 'script' | 'audio' | 'raw_video';
 interface BannerSlide {
   id: string;
   tag: string;
-  title: string;
-  detail: string;
+  bullets: string[];
   cta: string;
   tab: BannerTargetTab;
   icon: typeof Layers;
@@ -33,9 +31,8 @@ interface BannerSlide {
 const SLIDES: BannerSlide[] = [
   {
     id: 'all-in-one',
-    tag: 'All-in-One Platform',
-    title: 'Text to Video · Audio to Video · AI Video Edit',
-    detail: 'Create, narrate, caption & edit Full HD 40-second Reels — 1 free video with zero watermark.',
+    tag: 'All-in-One Studio',
+    bullets: ['Text to Video', 'Voice to Video', 'AI Video Edit'],
     cta: 'Start Free',
     tab: 'script',
     icon: Layers,
@@ -49,8 +46,7 @@ const SLIDES: BannerSlide[] = [
   {
     id: 'text-to-video',
     tag: 'Text to Video',
-    title: 'Write a script, get a complete Full HD Reel',
-    detail: 'Hindi, Hinglish & English scripts turned into natural AI voice, animated scenes & synced captions.',
+    bullets: ['Hindi & English', 'AI voice + scenes', 'Full HD · 40s'],
     cta: 'Try Script',
     tab: 'script',
     icon: Type,
@@ -64,8 +60,7 @@ const SLIDES: BannerSlide[] = [
   {
     id: 'audio-to-video',
     tag: 'Voice to Video',
-    title: 'Turn MP3, WAV & M4A recordings into Reels',
-    detail: 'Your original voice stays crystal clear while AI syncs motion graphics, captions & soft music.',
+    bullets: ['MP3, WAV & M4A', 'Auto-sync captions', 'No watermark'],
     cta: 'Upload Audio',
     tab: 'audio',
     icon: Mic,
@@ -79,9 +74,8 @@ const SLIDES: BannerSlide[] = [
   {
     id: 'ai-video-edit',
     tag: 'AI Video Edit',
-    title: 'Polish raw 40-second clips in one click',
-    detail: 'Auto 9:16 smart framing, animated opening hook banner, synced captions, progress bar & BGM.',
-    cta: 'Edit Video',
+    bullets: ['Raw clip (40s)', 'Auto hook banner', 'Smart 9:16 + BGM'],
+    cta: 'Edit Clip',
     tab: 'raw_video',
     icon: Film,
     surface: 'from-[#231047] via-[#5B21B6] to-[#B45309]',
@@ -93,130 +87,65 @@ const SLIDES: BannerSlide[] = [
   },
 ];
 
-function SlideGraphic({ id }: { id: string }) {
+function MiniGlossGraphic({ id }: { id: string }) {
   if (id === 'all-in-one') {
     return (
-      <div className="relative flex items-center justify-center h-[88px] w-[184px] sm:w-[206px] select-none shrink-0" aria-hidden="true">
-        {/* Glossy stacked floating cards for the 3 core tools */}
-        <div
-          className="absolute left-0 top-3 h-14 w-14 rounded-2xl bg-gradient-to-br from-white/30 to-white/10 backdrop-blur-md border border-white/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.55),0_12px_24px_rgba(0,0,0,0.28)] flex flex-col items-center justify-center gap-0.5 animate-float-stagger"
-          style={{ animationDelay: '0s' }}
+      <div className="relative flex items-center gap-1.5 select-none shrink-0" aria-hidden="true">
+        <span className="h-9 w-9 rounded-xl bg-white/18 backdrop-blur-md border border-white/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.5)] flex items-center justify-center animate-float-stagger">
+          <Type className="h-4 w-4 text-[#BFDBFE]" />
+        </span>
+        <span
+          className="h-10 w-10 rounded-xl bg-[#FDE68A]/25 backdrop-blur-md border border-white/40 shadow-[inset_0_1px_0_rgba(255,255,255,0.65)] flex items-center justify-center animate-float-stagger"
+          style={{ animationDelay: '0.5s' }}
         >
-          <Type className="h-4.5 w-4.5 text-[#BFDBFE]" strokeWidth={2.2} />
-          <span className="text-[9px] font-bold text-white/95">Text</span>
-        </div>
-
-        <div
-          className="relative z-10 h-16 w-16 rounded-2xl bg-gradient-to-br from-[#FDE68A]/35 via-white/25 to-white/10 backdrop-blur-md border border-white/40 shadow-[inset_0_1.5px_0_rgba(255,255,255,0.7),0_16px_30px_rgba(0,0,0,0.34)] flex flex-col items-center justify-center gap-0.5 animate-float-stagger"
-          style={{ animationDelay: '0.6s' }}
+          <Play className="h-4 w-4 text-[#FDE68A] fill-[#FDE68A]" />
+        </span>
+        <span
+          className="h-9 w-9 rounded-xl bg-white/18 backdrop-blur-md border border-white/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.5)] flex items-center justify-center animate-float-stagger"
+          style={{ animationDelay: '1s' }}
         >
-          <Play className="h-5 w-5 text-[#FDE68A] fill-[#FDE68A]/80" />
-          <span className="text-[9px] font-extrabold text-white">Voice</span>
-        </div>
+          <Film className="h-4 w-4 text-[#FCD34D]" />
+        </span>
+      </div>
+    );
+  }
 
-        <div
-          className="absolute right-0 top-3 h-14 w-14 rounded-2xl bg-gradient-to-br from-white/30 to-white/10 backdrop-blur-md border border-white/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.55),0_12px_24px_rgba(0,0,0,0.28)] flex flex-col items-center justify-center gap-0.5 animate-float-stagger"
-          style={{ animationDelay: '1.2s' }}
-        >
-          <Film className="h-4.5 w-4.5 text-[#FCD34D]" strokeWidth={2.2} />
-          <span className="text-[9px] font-bold text-white/95">Edit</span>
-        </div>
-
-        <svg viewBox="0 0 180 24" className="absolute -bottom-1 w-44 h-6 opacity-60">
-          <path
-            d="M12 18 Q90 -4 168 18"
-            fill="none"
-            stroke="url(#arcGlow)"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeDasharray="4 4"
+  if (id === 'audio-to-video') {
+    const heights = [0.45, 0.95, 0.6, 1, 0.55, 0.85, 0.4];
+    return (
+      <div className="flex items-center gap-[3px] h-8 px-2.5 rounded-xl bg-white/14 backdrop-blur-md border border-white/25 shrink-0" aria-hidden="true">
+        {heights.map((h, i) => (
+          <span
+            key={i}
+            className="w-[3px] rounded-full bg-gradient-to-t from-[#2DD4BF] to-white animate-wave-bar"
+            style={{
+              height: `${Math.round(h * 100)}%`,
+              animationDelay: `${i * 0.09}s`,
+              animationDuration: `${0.85 + (i % 3) * 0.16}s`,
+            }}
           />
-          <defs>
-            <linearGradient id="arcGlow" x1="0" x2="1" y1="0" y2="0">
-              <stop offset="0%" stopColor="#93C5FD" />
-              <stop offset="50%" stopColor="#FDE68A" />
-              <stop offset="100%" stopColor="#5EEAD4" />
-            </linearGradient>
-          </defs>
-        </svg>
+        ))}
       </div>
     );
   }
 
   if (id === 'text-to-video') {
     return (
-      <div className="relative flex items-center justify-center h-[88px] w-[184px] sm:w-[206px] select-none shrink-0" aria-hidden="true">
-        <div className="w-[172px] rounded-2xl bg-gradient-to-br from-white/24 to-white/8 backdrop-blur-md border border-white/30 p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.55),0_14px_30px_rgba(0,0,0,0.3)] space-y-2 animate-float-stagger">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-1 text-[9px] font-bold text-[#BFDBFE]">
-              <Sparkles className="h-3 w-3" />
-              Script → Reel
-            </span>
-            <span className="text-[9px] font-mono text-white/75 tabular-nums">9:16</span>
-          </div>
-          <div className="space-y-1.5">
-            <div className="h-2 w-full rounded-full bg-white/30 overflow-hidden">
-              <div className="h-full w-full bg-[#93C5FD] rounded-full animate-timeline-glide" />
-            </div>
-            <div className="h-2 w-4/5 rounded-full bg-white/20" />
-          </div>
-          <div className="pt-0.5 flex items-center justify-between text-[9px] font-semibold text-white/90">
-            <span>AI Voice + Captions</span>
-            <span className="text-[#FDE68A]">40s</span>
-          </div>
+      <div className="w-24 px-2.5 py-2 rounded-xl bg-white/14 backdrop-blur-md border border-white/25 space-y-1.5 shrink-0" aria-hidden="true">
+        <div className="flex items-center justify-between text-[9px] font-bold text-[#BFDBFE]">
+          <Sparkles className="h-3 w-3" />
+          <span>9:16</span>
         </div>
-      </div>
-    );
-  }
-
-  if (id === 'audio-to-video') {
-    const heights = [0.45, 0.9, 0.6, 1, 0.55, 0.85, 0.4, 0.95, 0.65];
-    return (
-      <div className="relative flex items-center justify-center h-[88px] w-[184px] sm:w-[206px] select-none shrink-0" aria-hidden="true">
-        <div className="w-[172px] rounded-2xl bg-gradient-to-br from-white/24 to-white/8 backdrop-blur-md border border-white/30 p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.55),0_14px_30px_rgba(0,0,0,0.3)] space-y-2 animate-float-stagger">
-          <div className="flex items-center justify-between text-[9px] font-bold text-[#99F6E4]">
-            <span className="inline-flex items-center gap-1">
-              <Mic className="h-3 w-3" />
-              Live Voice Sync
-            </span>
-            <span className="text-white/75 tabular-nums">Full HD</span>
-          </div>
-          <div className="flex items-center justify-between gap-1 h-8 px-1">
-            {heights.map((h, i) => (
-              <span
-                key={i}
-                className="flex-1 rounded-full bg-gradient-to-t from-[#2DD4BF] via-[#5EEAD4] to-white animate-wave-bar"
-                style={{
-                  height: `${Math.round(h * 100)}%`,
-                  animationDelay: `${i * 0.09}s`,
-                  animationDuration: `${0.85 + (i % 3) * 0.18}s`,
-                }}
-              />
-            ))}
-          </div>
+        <div className="h-1.5 w-full rounded-full bg-white/25 overflow-hidden">
+          <div className="h-full w-full bg-[#93C5FD] rounded-full animate-timeline-glide" />
         </div>
       </div>
     );
   }
 
   return (
-    <div className="relative flex items-center justify-center h-[88px] w-[184px] sm:w-[206px] select-none shrink-0" aria-hidden="true">
-      <div className="w-[172px] rounded-2xl bg-gradient-to-br from-white/24 to-white/8 backdrop-blur-md border border-white/30 p-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.55),0_14px_30px_rgba(0,0,0,0.3)] space-y-2 animate-float-stagger">
-        <div className="rounded-lg bg-[#F59E0B] text-[#141624] px-2 py-0.5 text-[9px] font-extrabold text-center shadow animate-hook-pop">
-          Hook Banner Auto-Added
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="h-8 w-8 rounded-lg bg-gradient-to-br from-[#FDE68A]/50 to-[#7C3AED]/60 border border-white/35 flex items-center justify-center shrink-0">
-            <SlidersHorizontal className="h-4 w-4 text-white" />
-          </span>
-          <div className="flex-1 space-y-1.5">
-            <div className="h-1.5 w-full rounded-full bg-white/25 overflow-hidden">
-              <div className="h-full w-full bg-[#FCD34D] rounded-full animate-timeline-glide" />
-            </div>
-            <p className="text-[9px] font-semibold text-white/90">Smart 9:16 + BGM</p>
-          </div>
-        </div>
-      </div>
+    <div className="px-2.5 py-1.5 rounded-xl bg-[#F59E0B] text-[#141624] text-[10px] font-extrabold shadow animate-hook-pop whitespace-nowrap shrink-0" aria-hidden="true">
+      Hook + 9:16 Fit
     </div>
   );
 }
@@ -250,7 +179,7 @@ export function AllInOneBanner({ onSelectMode }: AllInOneBannerProps) {
 
   return (
     <div
-      className="w-full max-w-5xl mx-auto px-3 sm:px-6 pt-3 sm:pt-5"
+      className="w-full max-w-5xl mx-auto px-3 sm:px-6 pt-2.5 sm:pt-3.5"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       onFocus={() => setPaused(true)}
@@ -260,155 +189,141 @@ export function AllInOneBanner({ onSelectMode }: AllInOneBannerProps) {
         role="region"
         aria-roledescription="carousel"
         aria-label="MotionFly AI platform capabilities"
-        className={`relative overflow-hidden rounded-3xl bg-gradient-to-br ${slide.surface} text-white ring-1 ring-inset ring-white/25 shadow-[0_18px_48px_rgba(15,23,42,0.24)] transition-all duration-500`}
+        className={`relative overflow-hidden rounded-2xl bg-gradient-to-r ${slide.surface} text-white ring-1 ring-inset ring-white/25 shadow-[0_12px_32px_rgba(15,23,42,0.2)] transition-all duration-500`}
       >
         {/* Glossy upper glass reflection */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/16 via-white/5 to-transparent"
+          className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/18 via-white/4 to-transparent"
         />
 
-        {/* Ambient moving color glow orbs */}
+        {/* Ambient moving glow orbs */}
         <div
           aria-hidden="true"
-          className={`pointer-events-none absolute -top-14 -left-10 h-44 w-44 rounded-full ${slide.glowA} blur-3xl animate-drift-slow`}
+          className={`pointer-events-none absolute -top-10 -left-8 h-28 w-28 rounded-full ${slide.glowA} blur-2xl animate-drift-slow`}
         />
         <div
           aria-hidden="true"
-          className={`pointer-events-none absolute -bottom-16 right-8 h-48 w-56 rounded-full ${slide.glowB} blur-3xl animate-drift-slow`}
-          style={{ animationDelay: '1.8s' }}
-        />
-
-        {/* Subtle diagonal glossy sheen sweep */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/14 to-transparent animate-gloss-sweep"
+          className={`pointer-events-none absolute -bottom-10 right-6 h-28 w-36 rounded-full ${slide.glowB} blur-2xl animate-drift-slow`}
+          style={{ animationDelay: '1.6s' }}
         />
 
-        {/* Main Content Grid — full text visible with zero truncation */}
-        <div className="relative z-10 px-4 py-4 sm:px-7 sm:py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 sm:gap-6">
-          <div
+        {/* Subtle glossy sheen sweep */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 left-0 w-1/4 bg-gradient-to-r from-transparent via-white/14 to-transparent animate-gloss-sweep"
+        />
+
+        {/* Compact Slim Banner Body */}
+        <div className="relative z-10 px-3 py-2.5 sm:px-5 sm:py-3 flex items-center justify-between gap-2.5 sm:gap-4">
+          {/* Clickable Left Zone: Glossy Icon + Title + Bullet Points */}
+          <button
             key={slide.id}
-            className="flex-1 min-w-0 flex items-start sm:items-center gap-3.5 sm:gap-5 animate-slide-in-soft"
+            type="button"
+            onClick={() => onSelectMode(slide.tab)}
+            className="flex-1 min-w-0 flex items-center gap-2.5 sm:gap-3.5 text-left cursor-pointer group animate-slide-in-soft"
           >
-            {/* Glossy 3D-like Icon Tile */}
             <div
-              className={`relative h-12 w-12 sm:h-14 sm:w-14 rounded-2xl bg-gradient-to-br ${slide.iconGrad} border border-white/35 shadow-[inset_0_1.5px_0_rgba(255,255,255,0.65),0_12px_28px_rgba(0,0,0,0.3)] flex items-center justify-center shrink-0 overflow-hidden`}
+              className={`relative h-9 w-9 sm:h-11 sm:w-11 rounded-xl bg-gradient-to-br ${slide.iconGrad} border border-white/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.65),0_8px_18px_rgba(0,0,0,0.28)] flex items-center justify-center shrink-0 overflow-hidden`}
             >
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/40 to-transparent"
               />
-              <Icon className="relative z-10 h-6 w-6 sm:h-7 sm:w-7 text-white drop-shadow" strokeWidth={2.2} />
+              <Icon className="relative z-10 h-4.5 w-4.5 sm:h-5 sm:w-5 text-white drop-shadow" strokeWidth={2.2} />
             </div>
 
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-bold uppercase tracking-[0.11em]">
-                <span className={slide.accentText}>{slide.tag}</span>
-                <span className="text-white/35" aria-hidden="true">·</span>
-                <span className="text-white/80 font-semibold normal-case tracking-normal">
-                  Up to 40s · Full HD · No watermark
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex items-center gap-2">
+                <span className="font-display text-[13.5px] sm:text-[16px] font-extrabold leading-tight text-white tracking-tight truncate">
+                  {slide.tag}
+                </span>
+                <span className={`hidden sm:inline text-[10px] font-bold uppercase tracking-wider ${slide.accentText} shrink-0`}>
+                  · 1 Free Video
                 </span>
               </div>
 
-              <h2 className="font-display text-[17px] sm:text-[21px] font-extrabold leading-snug text-white tracking-tight">
-                {slide.title}
-              </h2>
+              {/* Clean short bullet points (slim on mobile & desktop) */}
+              <ul className="flex flex-wrap items-center gap-x-2.5 gap-y-0 text-[11px] sm:text-[12px] text-white/88 font-medium leading-tight">
+                {slide.bullets.map((pt, i) => (
+                  <li key={pt} className="inline-flex items-center gap-1 whitespace-nowrap">
+                    <span
+                      className={`h-1 w-1 rounded-full shrink-0 ${slide.dotActive}`}
+                      aria-hidden="true"
+                    />
+                    <span className={i === 2 ? 'hidden min-[380px]:inline' : ''}>{pt}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </button>
 
-              <p className="text-[12.5px] sm:text-[13.5px] text-white/82 leading-relaxed max-w-2xl">
-                {slide.detail}
-              </p>
+          {/* Compact Animated Graphic (tablet/desktop only) */}
+          <div className="hidden md:flex items-center">
+            <MiniGlossGraphic key={slide.id} id={slide.id} />
+          </div>
 
-              {/* Inline glossy action CTA on mobile so everything fits nicely */}
-              <div className="pt-2 flex flex-wrap items-center gap-3">
+          {/* Right Controls: Slim CTA + Dots + Arrows */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onSelectMode(slide.tab)}
+              className="hidden sm:inline-flex min-h-[34px] px-3.5 rounded-xl bg-white hover:bg-[#F8F9FC] text-[#141624] text-xs font-extrabold items-center gap-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_6px_16px_rgba(0,0,0,0.2)] transition-transform duration-200 hover:-translate-y-0.5 cursor-pointer whitespace-nowrap"
+            >
+              {slide.cta}
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+
+            <div className="flex flex-col sm:flex-row items-end sm:items-center gap-1 sm:gap-1.5">
+              <div className="flex items-center gap-1" role="tablist" aria-label="Choose slide">
+                {SLIDES.map((s, idx) => {
+                  const active = idx === index;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      aria-label={`Show ${s.tag}`}
+                      onClick={() => setIndex(idx)}
+                      className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
+                        active ? `w-4 ${slide.dotActive}` : 'w-1.5 bg-white/35 hover:bg-white/65'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+
+              <div className="hidden sm:flex items-center border-l border-white/15 pl-1">
                 <button
                   type="button"
-                  onClick={() => onSelectMode(slide.tab)}
-                  className="min-h-[38px] px-4 rounded-xl bg-white hover:bg-[#F8F9FC] text-[#141624] text-xs font-extrabold inline-flex items-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_8px_20px_rgba(0,0,0,0.22)] transition-transform duration-200 hover:-translate-y-0.5 cursor-pointer whitespace-nowrap"
+                  onClick={prev}
+                  aria-label="Previous slide"
+                  className="h-6 w-6 rounded-md flex items-center justify-center text-white/75 hover:text-white hover:bg-white/15 cursor-pointer"
                 >
-                  {slide.cta}
-                  <ArrowRight className="h-3.5 w-3.5" />
+                  <ChevronLeft className="h-3.5 w-3.5" />
                 </button>
-
-                {/* Quick mode jump links (clean text buttons, clickable) */}
-                <div className="flex items-center gap-1.5 text-[11px] text-white/75">
-                  {SLIDES.slice(1).map((s, sIdx) => {
-                    const active = index === sIdx + 1;
-                    return (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onClick={() => setIndex(sIdx + 1)}
-                        className={`px-2 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                          active
-                            ? 'bg-white/20 text-white font-bold'
-                            : 'hover:bg-white/10 hover:text-white'
-                        }`}
-                      >
-                        {s.tag.replace(' to Video', '')}
-                      </button>
-                    );
-                  })}
-                </div>
+                <button
+                  type="button"
+                  onClick={next}
+                  aria-label="Next slide"
+                  className="h-6 w-6 rounded-md flex items-center justify-center text-white/75 hover:text-white hover:bg-white/15 cursor-pointer"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
               </div>
             </div>
           </div>
-
-          {/* Right Animated Glossy Graphic Stage */}
-          <div className="hidden md:flex items-center justify-center shrink-0">
-            <SlideGraphic key={slide.id} id={slide.id} />
-          </div>
         </div>
 
-        {/* Bottom Slim Glossy Control Bar (dots + chevrons + auto-slide bar) */}
-        <div className="relative z-10 px-4 sm:px-7 py-2 border-t border-white/12 bg-black/15 backdrop-blur-sm flex items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5" role="tablist" aria-label="Choose slide">
-            {SLIDES.map((s, idx) => {
-              const active = idx === index;
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  aria-label={`Show ${s.tag}`}
-                  onClick={() => setIndex(idx)}
-                  className={`h-2 rounded-full transition-all duration-300 cursor-pointer ${
-                    active ? `w-7 ${slide.dotActive} shadow-sm` : 'w-2 bg-white/35 hover:bg-white/65'
-                  }`}
-                />
-              );
-            })}
-          </div>
-
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={prev}
-              aria-label="Previous slide"
-              className="h-7 w-7 rounded-lg flex items-center justify-center text-white/80 hover:text-white hover:bg-white/15 cursor-pointer transition-colors"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={next}
-              aria-label="Next slide"
-              className="h-7 w-7 rounded-lg flex items-center justify-center text-white/80 hover:text-white hover:bg-white/15 cursor-pointer transition-colors"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          </div>
-
-          {/* Animated bottom progress line */}
-          {!paused && (
-            <div
-              key={`${slide.id}-${index}`}
-              aria-hidden="true"
-              className={`pointer-events-none absolute left-0 right-0 bottom-0 h-[2px] ${slide.dotActive} opacity-80 animate-slide-progress`}
-            />
-          )}
-        </div>
+        {/* Hairline bottom auto-advance progress bar */}
+        {!paused && (
+          <div
+            key={`${slide.id}-${index}`}
+            aria-hidden="true"
+            className={`pointer-events-none absolute left-0 right-0 bottom-0 h-[2px] ${slide.dotActive} opacity-80 animate-slide-progress`}
+          />
+        )}
       </div>
     </div>
   );

@@ -20,6 +20,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -69,7 +70,12 @@ interface FirebaseContextValue {
     musicEnabled: boolean;
     format: 'mp4' | 'webm';
     language: 'hi' | 'hinglish' | 'en' | 'auto';
-  }) => Promise<VideoRecord | null>;
+  }) => Promise<{
+    record: VideoRecord | null;
+    creditsAfter: number | null;
+    planId: string | null;
+    error?: string;
+  }>;
   getIdToken: (forceRefresh?: boolean) => Promise<string | null>;
   clearAuthError: () => void;
 }
@@ -331,9 +337,10 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshProfile = useCallback(async (): Promise<UserProfile | null> => {
-    if (!user || !user.emailVerified) return null;
+    const activeUser = auth.currentUser || user;
+    if (!activeUser || !activeUser.emailVerified) return null;
     try {
-      const snap = await getDoc(doc(db, 'users', user.uid));
+      const snap = await getDoc(doc(db, 'users', activeUser.uid));
       if (snap.exists()) {
         const data = snap.data() as UserProfile;
         setProfile(data);
@@ -341,7 +348,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       }
       return null;
     } catch (err) {
-      handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+      handleFirestoreError(err, OperationType.GET, `users/${activeUser.uid}`);
     }
   }, [user]);
 
@@ -371,45 +378,137 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       musicEnabled: boolean;
       format: 'mp4' | 'webm';
       language: 'hi' | 'hinglish' | 'en' | 'auto';
-    }): Promise<VideoRecord | null> => {
-      if (!user || !profile) return null;
-      const clampedDuration = Math.min(41000, Math.max(1000, Math.round(input.durationMs)));
-      const videoId = makeId('vid');
-      const safeTitle = input.title.trim().slice(0, 100) || 'MotionFly AI Video';
+    }): Promise<{
+      record: VideoRecord | null;
+      creditsAfter: number | null;
+      planId: string | null;
+      error?: string;
+    }> => {
+      // Read live auth.currentUser rather than possibly-stale React closure state
+      const activeUser = auth.currentUser || user;
+      if (!activeUser || !activeUser.emailVerified) {
+        return { record: null, creditsAfter: null, planId: null, error: 'Sign in with a verified Google account to save videos.' };
+      }
 
-      // Create video metadata record and decrement 1 credit (freeVideoUsed stays true permanently)
+      const clampedDuration = Math.min(41000, Math.max(1000, Math.round(Number(input.durationMs) || 5000)));
+      const videoId = makeId('vid');
+      const safeTitle = (input.title || '').replace(/\s+/g, ' ').trim().slice(0, 100) || 'MotionFly AI Video';
+      const safeInputType: 'script' | 'audio' = input.inputType === 'audio' ? 'audio' : 'script';
+      const allowedStyles = new Set(['auto', 'clean', 'bold', 'infographic']);
+      const safeStyle = (allowedStyles.has(input.style) ? input.style : 'auto') as 'auto' | 'clean' | 'bold' | 'infographic';
+      const safeFormat: 'mp4' | 'webm' = input.format === 'mp4' ? 'mp4' : 'webm';
+      const allowedLangs = new Set(['hi', 'hinglish', 'en', 'auto']);
+      const safeLang = (allowedLangs.has(input.language) ? input.language : 'auto') as 'hi' | 'hinglish' | 'en' | 'auto';
+
+      const userRef = doc(db, 'users', activeUser.uid);
+      const videoRef = doc(db, 'videos', videoId);
+
       try {
-        await setDoc(doc(db, 'videos', videoId), {
-          id: videoId,
-          ownerId: user.uid,
-          title: safeTitle,
-          inputType: input.inputType,
-          durationMs: clampedDuration,
-          style: input.style,
-          musicEnabled: input.musicEnabled,
-          format: input.format,
-          language: input.language,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+        const txResult = await runTransaction(db, async (tx) => {
+          const userSnap = await tx.get(userRef);
+
+          let currentCredits = 1;
+          let currentTotal = 0;
+          let currentPlanId = 'free';
+          let docExists = userSnap.exists();
+
+          if (docExists) {
+            const data = userSnap.data() as Partial<UserProfile>;
+            currentCredits = typeof data.creditsRemaining === 'number' ? Math.floor(data.creditsRemaining) : 0;
+            currentTotal = typeof data.totalVideosCreated === 'number' ? Math.floor(data.totalVideosCreated) : 0;
+            currentPlanId = typeof data.planId === 'string' && data.planId ? data.planId : 'free';
+          }
+
+          if (currentCredits < 1) {
+            return {
+              saved: false,
+              creditsAfter: 0,
+              planId: currentPlanId,
+              error: 'No video credits remaining on your account.',
+            };
+          }
+
+          const nextCredits = currentCredits - 1;
+          const nextTotal = currentTotal + 1;
+
+          // Atomically create the My Videos record
+          tx.set(videoRef, {
+            id: videoId,
+            ownerId: activeUser.uid,
+            title: safeTitle,
+            inputType: safeInputType,
+            durationMs: clampedDuration,
+            style: safeStyle,
+            musicEnabled: Boolean(input.musicEnabled),
+            format: safeFormat,
+            language: safeLang,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          if (docExists) {
+            // Atomically deduct 1 credit & permanently mark freeVideoUsed = true
+            tx.update(userRef, {
+              creditsRemaining: nextCredits,
+              freeVideoUsed: true,
+              totalVideosCreated: nextTotal,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          return {
+            saved: true,
+            creditsAfter: nextCredits,
+            planId: currentPlanId,
+            docExists,
+          };
         });
 
-        if (profile.creditsRemaining >= 1) {
-          await updateDoc(doc(db, 'users', user.uid), {
-            creditsRemaining: profile.creditsRemaining - 1,
+        // If user profile doc didn't exist yet (rare race on first login), create it cleanly & deduct 1
+        if (txResult.saved && txResult.docExists === false) {
+          await ensureUserProfile(activeUser);
+          await updateDoc(userRef, {
+            creditsRemaining: 0,
             freeVideoUsed: true,
-            totalVideosCreated: profile.totalVideosCreated + 1,
+            totalVideosCreated: 1,
             updatedAt: serverTimestamp(),
           });
         }
 
-        const createdSnap = await getDoc(doc(db, 'videos', videoId));
-        return createdSnap.exists() ? (createdSnap.data() as VideoRecord) : null;
+        if (!txResult.saved) {
+          return {
+            record: null,
+            creditsAfter: txResult.creditsAfter,
+            planId: txResult.planId,
+            error: txResult.error,
+          };
+        }
+
+        // Update React state immediately so the UI & credit counters reflect 0 right away
+        setProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                creditsRemaining: txResult.creditsAfter,
+                freeVideoUsed: true,
+                totalVideosCreated: (prev.totalVideosCreated || 0) + 1,
+              }
+            : prev
+        );
+
+        const createdSnap = await getDoc(videoRef).catch(() => null);
+        return {
+          record: createdSnap?.exists() ? (createdSnap.data() as VideoRecord) : null,
+          creditsAfter: txResult.creditsAfter,
+          planId: txResult.planId,
+        };
       } catch (err) {
+        const message = err instanceof Error ? err.message : 'Could not save video record.';
         console.error('Could not record video or update credits:', err);
-        return null;
+        return { record: null, creditsAfter: null, planId: profile?.planId ?? null, error: message };
       }
     },
-    [user, profile]
+    [user, profile, ensureUserProfile]
   );
 
   const getIdToken = useCallback(

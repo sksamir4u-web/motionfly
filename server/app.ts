@@ -61,20 +61,55 @@ function timingSafeMatch(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+const ADMIN_PIN_COOKIE_NAME = 'mf_arman_pin';
+const ADMIN_PIN_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
+
+function parseCookieValue(req: express.Request, name: string): string | null {
+  const raw = req.headers.cookie;
+  if (!raw) return null;
+  for (const part of raw.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(part.slice(eq + 1).trim());
+      } catch {
+        return part.slice(eq + 1).trim();
+      }
+    }
+  }
+  return null;
+}
+
+function setAdminPinCookie(res: express.Response, token: string): void {
+  res.append(
+    'Set-Cookie',
+    `${ADMIN_PIN_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${ADMIN_PIN_TTL_SECONDS}`
+  );
+}
+
+function clearAdminPinCookie(res: express.Response): void {
+  res.append(
+    'Set-Cookie',
+    `${ADMIN_PIN_COOKIE_NAME}=; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0`
+  );
+}
+
 function signAdminPinToken(): string {
-  const exp = Math.floor(Date.now() / 1000) + 4 * 60 * 60; // 4 hours
+  const exp = Math.floor(Date.now() / 1000) + ADMIN_PIN_TTL_SECONDS;
   const payload = Buffer.from(JSON.stringify({ scope: 'arman_admin_pin', exp })).toString('base64url');
   const sig = crypto.createHmac('sha256', getPinSigningSecret()).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
-function verifyAdminPinBearer(authHeader: string | undefined): boolean {
-  if (!authHeader?.startsWith('Bearer ')) return false;
-  const token = authHeader.slice(7).trim();
-  const dot = token.indexOf('.');
-  if (dot <= 0 || dot >= token.length - 1) return false;
-  const payloadB64 = token.slice(0, dot);
-  const sigB64 = token.slice(dot + 1);
+function verifyAdminPinToken(token: string | null | undefined): boolean {
+  if (!token) return false;
+  const clean = token.trim();
+  const dot = clean.indexOf('.');
+  if (dot <= 0 || dot >= clean.length - 1) return false;
+  const payloadB64 = clean.slice(0, dot);
+  const sigB64 = clean.slice(dot + 1);
   if (sigB64.includes('.')) return false; // 2-part HMAC token only
   const expectedSig = crypto.createHmac('sha256', getPinSigningSecret()).update(payloadB64).digest('base64url');
   if (!timingSafeMatch(sigB64, expectedSig)) return false;
@@ -87,6 +122,16 @@ function verifyAdminPinBearer(authHeader: string | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+function verifyAdminPinBearer(authHeader: string | undefined): boolean {
+  if (!authHeader?.startsWith('Bearer ')) return false;
+  return verifyAdminPinToken(authHeader.slice(7));
+}
+
+function verifyAdminPinRequest(req: express.Request): boolean {
+  if (verifyAdminPinBearer(req.headers.authorization)) return true;
+  return verifyAdminPinToken(parseCookieValue(req, ADMIN_PIN_COOKIE_NAME));
 }
 
 function checkPinRateLimit(ip: string): boolean {
@@ -398,7 +443,7 @@ export function createApiApp(): express.Express {
   // Accepts either verified Firebase Admin Bearer (motionflyai@gmail.com) OR verified same-origin /arman PIN token.
   app.post('/api/cloudinary/sign', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const pinAuthorized = isSameOrigin(req) && verifyAdminPinBearer(req.headers.authorization);
+    const pinAuthorized = isSameOrigin(req) && verifyAdminPinRequest(req);
     const authCheck = pinAuthorized
       ? { ok: true }
       : await verifyFirebaseAdminBearer(req.headers.authorization);
@@ -442,6 +487,23 @@ export function createApiApp(): express.Express {
     res.json({ configured: Boolean(getEnvAdminPin()) });
   });
 
+  app.get('/api/admin/pin-session', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const envConfigured = Boolean(getEnvAdminPin());
+    const unlocked = envConfigured && verifyAdminPinRequest(req);
+    res.json({ ok: true, unlocked, configured: envConfigured });
+  });
+
+  app.post('/api/admin/pin-logout', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOrigin(req)) {
+      res.status(403).json({ ok: false, message: 'Same-origin request required.' });
+      return;
+    }
+    clearAdminPinCookie(res);
+    res.json({ ok: true });
+  });
+
   app.post('/api/admin/pin-verify', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!isSameOrigin(req)) {
@@ -472,7 +534,9 @@ export function createApiApp(): express.Express {
       res.status(401).json({ ok: false, message: 'Incorrect Admin PIN.' });
       return;
     }
-    res.json({ ok: true, token: signAdminPinToken() });
+    const token = signAdminPinToken();
+    setAdminPinCookie(res, token);
+    res.json({ ok: true, token });
   });
 
   app.post('/api/jobs/:jobId/complete', (req, res) => {

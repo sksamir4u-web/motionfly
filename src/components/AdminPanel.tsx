@@ -63,11 +63,14 @@ export function AdminPanel() {
   const [tab, setTab] = useState<AdminTab>('overview');
   const [statusBanner, setStatusBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  // Server-verified PIN lock state for /arman (token kept only in React memory)
+  // Server-verified PIN lock state for /arman (persisted across refreshes via secure HttpOnly cookie)
   const [pinToken, setPinToken] = useState<string | null>(null);
+  const [pinUnlocked, setPinUnlocked] = useState(false);
+  const [pinChecking, setPinChecking] = useState(true);
   const [pinInput, setPinInput] = useState('');
   const [pinBusy, setPinBusy] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
+  const [dbError, setDbError] = useState<string | null>(null);
 
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [orders, setOrders] = useState<SubscriptionOrder[]>([]);
@@ -121,18 +124,60 @@ export function AdminPanel() {
     window.setTimeout(() => setStatusBanner(null), 5000);
   };
 
+  // Check existing HttpOnly PIN session cookie on mount so refreshing /arman never re-prompts
   useEffect(() => {
-    if (!authReady || !isAdmin) return;
+    let active = true;
+    void (async () => {
+      try {
+        const res = await fetch('/api/admin/pin-session', {
+          method: 'GET',
+          credentials: 'same-origin',
+        });
+        const data = (await res.json().catch(() => ({}))) as { unlocked?: boolean };
+        if (active && res.ok && data.unlocked) {
+          setPinUnlocked(true);
+        }
+      } catch {
+        // Leave locked if server check fails
+      } finally {
+        if (active) setPinChecking(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !isAdmin) {
+      setDbError(null);
+      return;
+    }
+
+    const toMillis = (ts: { toMillis?: () => number } | null | undefined) =>
+      ts && typeof ts.toMillis === 'function' ? ts.toMillis() : 0;
 
     const unsubs = [
       onSnapshot(
-        query(collection(db, 'users'), orderBy('createdAt', 'desc')),
-        (snap) => setUsers(snap.docs.map((d) => d.data() as UserProfile)),
-        (err) => console.error('Admin users error:', err)
+        collection(db, 'users'),
+        (snap) => {
+          const rows = snap.docs.map((d) => d.data() as UserProfile);
+          rows.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+          setUsers(rows);
+          setDbError(null);
+        },
+        (err) => {
+          console.error('Admin users error:', err);
+          setDbError(`Could not read users from Firestore: ${err.message}`);
+        }
       ),
       onSnapshot(
-        query(collection(db, 'subscriptions'), orderBy('createdAt', 'desc')),
-        (snap) => setOrders(snap.docs.map((d) => d.data() as SubscriptionOrder)),
+        collection(db, 'subscriptions'),
+        (snap) => {
+          const rows = snap.docs.map((d) => d.data() as SubscriptionOrder);
+          rows.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+          setOrders(rows);
+        },
         (err) => console.error('Admin orders error:', err)
       ),
       onSnapshot(
@@ -141,13 +186,21 @@ export function AdminPanel() {
         (err) => console.error('Admin plans error:', err)
       ),
       onSnapshot(
-        query(collection(db, 'samples'), orderBy('createdAt', 'desc')),
-        (snap) => setSamples(snap.docs.map((d) => d.data() as SampleVideo)),
+        collection(db, 'samples'),
+        (snap) => {
+          const rows = snap.docs.map((d) => d.data() as SampleVideo);
+          rows.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+          setSamples(rows);
+        },
         (err) => console.error('Admin samples error:', err)
       ),
       onSnapshot(
-        query(collection(db, 'contactMessages'), orderBy('createdAt', 'desc')),
-        (snap) => setMessages(snap.docs.map((d) => d.data() as ContactMessage)),
+        collection(db, 'contactMessages'),
+        (snap) => {
+          const rows = snap.docs.map((d) => d.data() as ContactMessage);
+          rows.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+          setMessages(rows);
+        },
         (err) => console.error('Admin messages error:', err)
       ),
     ];
@@ -204,15 +257,17 @@ export function AdminPanel() {
     try {
       const res = await fetch('/api/admin/pin-verify', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pin: trimmed }),
       });
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; token?: string; message?: string };
-      if (!res.ok || !data.ok || !data.token) {
+      if (!res.ok || !data.ok) {
         setPinError(data.message || 'Incorrect Admin PIN.');
         return;
       }
-      setPinToken(data.token);
+      if (data.token) setPinToken(data.token);
+      setPinUnlocked(true);
       setPinInput('');
     } catch {
       setPinError('Network error verifying PIN. Please try again.');
@@ -221,8 +276,25 @@ export function AdminPanel() {
     }
   };
 
+  const handleLock = async () => {
+    setPinUnlocked(false);
+    setPinToken(null);
+    await fetch('/api/admin/pin-logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+    }).catch(() => {});
+  };
+
+  if (pinChecking) {
+    return (
+      <div className="max-w-sm mx-auto px-4 py-20 text-center text-sm text-[#4E5369]">
+        Checking admin session…
+      </div>
+    );
+  }
+
   // Direct PIN Lock Screen — no setup option and no Google Sign-In button inside /arman
-  if (!pinToken) {
+  if (!pinUnlocked) {
     return (
       <div className="max-w-sm mx-auto px-4 py-16 animate-fade-up">
         <form
@@ -446,17 +518,14 @@ export function AdminPanel() {
     setUploadingVideo(true);
     setUploadProgress(0);
     try {
-      // Use Firebase Admin token when signed in as motionflyai@gmail.com; otherwise use the verified /arman PIN token
+      // Use Firebase Admin token when signed in as motionflyai@gmail.com; otherwise rely on the verified /arman PIN cookie/token
       const idToken = isAdmin ? await getIdToken(true) : null;
       const bearerToken = idToken || pinToken;
-      if (!bearerToken) {
-        setUploadNotice('Please unlock the panel with your Admin PIN (or sign in as motionflyai@gmail.com in the sidebar).');
-        return;
-      }
 
       const signRes = await fetch('/api/cloudinary/sign', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${bearerToken}` },
+        credentials: 'same-origin',
+        headers: bearerToken ? { Authorization: `Bearer ${bearerToken}` } : undefined,
       });
       const signData = (await signRes.json().catch(() => ({}))) as {
         ok?: boolean;
@@ -592,7 +661,7 @@ export function AdminPanel() {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setPinToken(null)}
+            onClick={() => void handleLock()}
             className="min-h-[42px] px-3.5 rounded-xl border border-[#141624]/12 bg-white hover:bg-[#F8F9FC] text-[#141624] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Lock className="h-3.5 w-3.5" />
@@ -613,6 +682,12 @@ export function AdminPanel() {
       {!isAdmin && (
         <div className="rounded-xl bg-[#FFFBEB] border border-[#FCD34D]/60 px-4 py-3 text-xs text-[#92400E] leading-relaxed">
           PIN unlocked. Database actions (viewing users, editing plans, saving Razorpay/PayU secrets, and uploading to Cloudinary) require your main browser session to be signed in as <strong className="font-semibold">motionflyai@gmail.com</strong>{user ? ` (currently: ${user.email})` : ' via the sidebar menu'}.
+        </div>
+      )}
+
+      {dbError && (
+        <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-4 py-3 text-xs text-[#991B1B] leading-relaxed">
+          {dbError}
         </div>
       )}
 
@@ -653,9 +728,14 @@ export function AdminPanel() {
       </div>
 
       {tab === 'overview' && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
           {[
             { label: 'Total Users', value: users.length, color: 'text-[#141624]' },
+            {
+              label: 'Free Videos Claimed',
+              value: users.filter((u) => Boolean(u.freeVideoUsed)).length,
+              color: 'text-[#0D9488]',
+            },
             { label: 'Pending Orders', value: pendingOrdersCount, color: 'text-[#B45309]' },
             { label: 'Active Plans', value: plans.length, color: 'text-[#3730A3]' },
             { label: 'Sample Reels', value: samples.length, color: 'text-[#0D9488]' },
@@ -672,86 +752,127 @@ export function AdminPanel() {
 
       {tab === 'users' && (
         <div className="bg-white rounded-2xl border border-[#141624]/10 overflow-x-auto">
-          <table className="w-full text-sm text-left min-w-[640px]">
+          <table className="w-full text-sm text-left min-w-[780px]">
             <thead>
               <tr className="border-b border-[#141624]/8 text-xs text-[#737890]">
                 <th className="py-3 px-4 font-medium">User</th>
+                <th className="py-3 px-4 font-medium">Free Video</th>
                 <th className="py-3 px-4 font-medium">Plan</th>
                 <th className="py-3 px-4 font-medium">Credits</th>
                 <th className="py-3 px-4 font-medium">Videos Made</th>
+                <th className="py-3 px-4 font-medium">Joined</th>
                 <th className="py-3 px-4 font-medium">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#141624]/6">
-              {users.map((u) => {
-                const isEditing = editingUserId === u.uid;
-                return (
-                  <tr key={u.uid}>
-                    <td className="py-3 px-4">
-                      <p className="font-semibold text-[#141624]">{u.displayName}</p>
-                      <p className="text-xs text-[#737890]">{u.email}</p>
-                    </td>
-                    <td className="py-3 px-4">
-                      {isEditing ? (
-                        <input
-                          type="text"
-                          value={editPlanId}
-                          onChange={(e) => setEditPlanId(e.target.value)}
-                          className="w-24 min-h-[36px] rounded-lg border border-[#141624]/15 px-2 text-xs"
-                        />
-                      ) : (
-                        <span className="capitalize font-medium">{u.planId}</span>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 tabular-nums">
-                      {isEditing ? (
-                        <input
-                          type="number"
-                          min={0}
-                          value={editCredits}
-                          onChange={(e) => setEditCredits(e.target.value)}
-                          className="w-20 min-h-[36px] rounded-lg border border-[#141624]/15 px-2 text-xs"
-                        />
-                      ) : (
-                        u.creditsRemaining
-                      )}
-                    </td>
-                    <td className="py-3 px-4 tabular-nums text-[#4E5369]">{u.totalVideosCreated}</td>
-                    <td className="py-3 px-4">
-                      {isEditing ? (
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => void handleSaveUserEdit(u)}
-                            className="min-h-[34px] px-3 rounded-lg bg-[#0D9488] text-white text-xs font-semibold cursor-pointer"
-                          >
-                            Save
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingUserId(null)}
-                            className="min-h-[34px] px-2 rounded-lg text-[#737890] cursor-pointer"
-                          >
-                            <X className="h-4 w-4" />
-                          </button>
+              {users.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 text-center text-sm text-[#4E5369]">
+                    {isAdmin
+                      ? 'No user records yet.'
+                      : 'Sign in as motionflyai@gmail.com in the bottom-left sidebar to load registered users.'}
+                  </td>
+                </tr>
+              ) : (
+                users.map((u) => {
+                  const isEditing = editingUserId === u.uid;
+                  const claimed = Boolean(u.freeVideoUsed) || (u.totalVideosCreated || 0) > 0;
+                  return (
+                    <tr key={u.uid}>
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-2.5">
+                          {u.photoURL ? (
+                            <img
+                              src={u.photoURL}
+                              alt={u.displayName}
+                              referrerPolicy="no-referrer"
+                              className="h-8 w-8 rounded-full object-cover border border-[#141624]/10 shrink-0"
+                            />
+                          ) : (
+                            <div className="h-8 w-8 rounded-full bg-[#EEF2FF] text-[#3730A3] text-xs font-bold flex items-center justify-center shrink-0">
+                              {(u.displayName || u.email || 'U')[0].toUpperCase()}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="font-semibold text-[#141624] truncate">{u.displayName}</p>
+                            <p className="text-xs text-[#737890] truncate">{u.email}</p>
+                          </div>
                         </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingUserId(u.uid);
-                            setEditCredits(String(u.creditsRemaining));
-                            setEditPlanId(u.planId);
-                          }}
-                          className="text-xs font-semibold text-[#3730A3] hover:underline cursor-pointer"
+                      </td>
+                      <td className="py-3 px-4">
+                        <span
+                          className={`text-xs font-bold ${
+                            claimed ? 'text-[#B45309]' : 'text-[#0D9488]'
+                          }`}
                         >
-                          Edit Credits
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
+                          {claimed ? 'Claimed' : 'Available'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4">
+                        {isEditing ? (
+                          <input
+                            type="text"
+                            value={editPlanId}
+                            onChange={(e) => setEditPlanId(e.target.value)}
+                            className="w-24 min-h-[36px] rounded-lg border border-[#141624]/15 px-2 text-xs"
+                          />
+                        ) : (
+                          <span className="capitalize font-medium">{u.planId}</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 tabular-nums">
+                        {isEditing ? (
+                          <input
+                            type="number"
+                            min={0}
+                            value={editCredits}
+                            onChange={(e) => setEditCredits(e.target.value)}
+                            className="w-20 min-h-[36px] rounded-lg border border-[#141624]/15 px-2 text-xs"
+                          />
+                        ) : (
+                          u.creditsRemaining
+                        )}
+                      </td>
+                      <td className="py-3 px-4 tabular-nums text-[#4E5369]">{u.totalVideosCreated}</td>
+                      <td className="py-3 px-4 text-xs text-[#737890] whitespace-nowrap">
+                        {formatTimestamp(u.createdAt)}
+                      </td>
+                      <td className="py-3 px-4">
+                        {isEditing ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveUserEdit(u)}
+                              className="min-h-[34px] px-3 rounded-lg bg-[#0D9488] text-white text-xs font-semibold cursor-pointer"
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingUserId(null)}
+                              className="min-h-[34px] px-2 rounded-lg text-[#737890] cursor-pointer"
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingUserId(u.uid);
+                              setEditCredits(String(u.creditsRemaining));
+                              setEditPlanId(u.planId);
+                            }}
+                            className="text-xs font-semibold text-[#3730A3] hover:underline cursor-pointer whitespace-nowrap"
+                          >
+                            Edit Credits
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertCircle, Check, CheckCircle2, CreditCard, LogIn, ShieldCheck, X } from 'lucide-react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
@@ -52,6 +52,14 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
     credits: number;
     gatewayLabel: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (open && initialPlanId) {
+      setSelectedId(initialPlanId);
+      setError(null);
+      setSubmittedOrder(null);
+    }
+  }, [open, initialPlanId]);
 
   if (!open) return null;
 

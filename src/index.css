@@ -169,6 +169,42 @@ body {
   animation: slide-progress 5.2s linear forwards;
 }
 
+@keyframes spin-orbit {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes spin-orbit-reverse {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+
+@keyframes processing-ring {
+  0%, 100% { transform: scale(0.94); opacity: 0.45; }
+  50% { transform: scale(1.1); opacity: 0.85; }
+}
+
+@keyframes processing-sheen {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(220%); }
+}
+
+.animate-spin-orbit {
+  animation: spin-orbit 2.4s linear infinite;
+}
+
+.animate-spin-orbit-reverse {
+  animation: spin-orbit-reverse 3.6s linear infinite;
+}
+
+.animate-processing-ring {
+  animation: processing-ring 2s ease-in-out infinite;
+}
+
+.animate-processing-sheen {
+  animation: processing-sheen 1.8s ease-in-out infinite;
+}
+
 /* Respect reduced motion preferences */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

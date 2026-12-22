@@ -6,6 +6,7 @@ import {
   Download,
   FileAudio,
   Film,
+  Loader2,
   LogIn,
   Pause,
   Play,
@@ -106,7 +107,7 @@ export function StudioComposer({
   onOpenUpgrade,
   onOpenVideos,
 }: StudioComposerProps) {
-  const { user, profile, authReady, authBusy, signInWithGoogle, recordGeneratedVideo } = useFirebase();
+  const { user, profile, authReady, authBusy, signInWithGoogle, refreshProfile, recordGeneratedVideo } = useFirebase();
 
   const [view, setView] = useState<ViewMode>('create');
   const [activeTab, setActiveTab] = useState<InputTab>('script');
@@ -158,11 +159,34 @@ export function StudioComposer({
   const [resultExport, setResultExport] = useState<{ url: string; extension: 'mp4' | 'webm' } | null>(null);
   const [resultIsRawVideo, setResultIsRawVideo] = useState(false);
   const [savedToAccount, setSavedToAccount] = useState(false);
+  const [saveWarning, setSaveWarning] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const codecInfo = useMemo(() => detectExportCodec(), []);
   const estScriptMs = useMemo(() => estimateSpeakingDurationMs(script), [script]);
   const scriptTooLong = estScriptMs > APP_CONFIG.maxDurationMs;
+
+  // Keep viewport strictly locked on the processing screen on both mobile and desktop
+  useEffect(() => {
+    if (view !== 'progress') return;
+    const prevOverflow = document.body.style.overflow;
+    const prevOverscroll = document.body.style.overscrollBehavior;
+    document.body.style.overflow = 'hidden';
+    document.body.style.overscrollBehavior = 'none';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.body.style.overscrollBehavior = prevOverscroll;
+    };
+  }, [view]);
+
+  // Smoothly focus the finished video when switching to the result view
+  useEffect(() => {
+    if (view !== 'result') return;
+    const t = window.setTimeout(() => {
+      document.getElementById('studio')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+    return () => window.clearTimeout(t);
+  }, [view]);
 
   useEffect(() => {
     if (prefillScript && prefillScript.text) {
@@ -492,19 +516,24 @@ export function StudioComposer({
   const handleGenerate = async () => {
     setGenError(null);
     setSavedToAccount(false);
+    setSaveWarning(null);
 
     // Require Google login so 1 free lifetime credit is enforced per account
+    let liveProfile = profile;
     if (authReady && !user) {
       const signedIn = await signInWithGoogle();
       if (!signedIn) {
         setGenError({ message: 'Sign in with Google to claim your 1 free watermark-free video (up to 40s).' });
         return;
       }
+      liveProfile = await refreshProfile();
+    } else if (!liveProfile && user) {
+      liveProfile = await refreshProfile();
     }
 
     // Check remaining credits; prompt upgrade popup immediately if exhausted
-    if (profile && profile.creditsRemaining <= 0) {
-      const planLabel = profile.planId === 'free' ? 'free video' : `${profile.planId.toUpperCase()} plan`;
+    if (liveProfile && liveProfile.creditsRemaining <= 0) {
+      const planLabel = liveProfile.planId === 'free' ? 'free video' : `${liveProfile.planId.toUpperCase()} plan`;
       onOpenUpgrade(
         `Your ${planLabel} limit is finished (0 videos remaining). Upgrade now to keep creating 40-second watermark-free videos.`
       );
@@ -616,8 +645,7 @@ export function StudioComposer({
           }).catch(() => {});
         }
 
-        const previousCredits = profile?.creditsRemaining ?? null;
-        const recorded = await recordGeneratedVideo({
+        const saveOutcome = await recordGeneratedVideo({
           title: rawPlan.scenes[0]?.headline || rawVideoFile.name.slice(0, 60) || 'Edited Reel',
           inputType: 'audio',
           durationMs: exported.durationMs,
@@ -626,11 +654,16 @@ export function StudioComposer({
           format: exported.extension,
           language: rawPlan.language || 'auto',
         });
-        if (recorded) setSavedToAccount(true);
+        if (saveOutcome.record || saveOutcome.creditsAfter !== null) {
+          setSavedToAccount(true);
+        } else if (saveOutcome.error) {
+          setSaveWarning(`Video rendered successfully, but could not sync history: ${saveOutcome.error}`);
+        }
 
         setView('result');
-        if (previousCredits !== null && previousCredits - 1 <= 0) {
-          const planLabel = !profile || profile.planId === 'free' ? 'free video' : `${profile.planId.toUpperCase()} plan`;
+        if (saveOutcome.creditsAfter !== null && saveOutcome.creditsAfter <= 0) {
+          const planIdUsed = saveOutcome.planId || liveProfile?.planId || 'free';
+          const planLabel = planIdUsed === 'free' ? 'free video' : `${planIdUsed.toUpperCase()} plan`;
           onOpenUpgrade(
             `Your ${planLabel} limit is complete (0 videos left). Your Full HD video is ready to download below — upgrade anytime to create more!`
           );
@@ -766,9 +799,8 @@ export function StudioComposer({
         }).catch(() => {});
       }
 
-      // Persist video record and consume 1 credit in Firestore (keeps freeVideoUsed=true)
-      const previousCredits = profile?.creditsRemaining ?? null;
-      const recorded = await recordGeneratedVideo({
+      // Persist video record and consume 1 credit atomically in Firestore (keeps freeVideoUsed=true)
+      const saveOutcome = await recordGeneratedVideo({
         title: plan.scenes[0]?.headline || activeText.slice(0, 60) || 'MotionFly AI Video',
         inputType: activeTab === 'script' ? 'script' : 'audio',
         durationMs: exported.durationMs,
@@ -777,13 +809,18 @@ export function StudioComposer({
         format: exported.extension,
         language: plan.language || 'auto',
       });
-      if (recorded) setSavedToAccount(true);
+      if (saveOutcome.record || saveOutcome.creditsAfter !== null) {
+        setSavedToAccount(true);
+      } else if (saveOutcome.error) {
+        setSaveWarning(`Video rendered successfully, but could not sync history: ${saveOutcome.error}`);
+      }
 
       setView('result');
 
       // Pop upgrade modal immediately when the user's very last credit hits 0
-      if (previousCredits !== null && previousCredits - 1 <= 0) {
-        const planLabel = !profile || profile.planId === 'free' ? 'free video' : `${profile.planId.toUpperCase()} plan`;
+      if (saveOutcome.creditsAfter !== null && saveOutcome.creditsAfter <= 0) {
+        const planIdUsed = saveOutcome.planId || liveProfile?.planId || 'free';
+        const planLabel = planIdUsed === 'free' ? 'free video' : `${planIdUsed.toUpperCase()} plan`;
         onOpenUpgrade(
           `Your ${planLabel} limit is complete (0 videos left). Your video is ready to download below — upgrade anytime to create more!`
         );
@@ -1354,23 +1391,96 @@ export function StudioComposer({
       )}
 
       {view === 'progress' && (
-        <div className="max-w-[460px] mx-auto py-8">
-          <div className="bg-white rounded-3xl border border-[#141624]/10 p-6 sm:p-8 shadow-[0_8px_30px_rgba(20,22,36,0.06)]">
-            <h2 className="font-display text-2xl font-bold text-[#141624] mb-1">
-              {resultIsRawVideo ? 'Editing your raw video' : 'Creating your video'}
-            </h2>
-            <p className="text-xs text-[#4E5369] mb-6 tabular-nums">
-              {stage === 'rendering'
-                ? `Rendering Full HD 1080×1920 (${Math.round(renderFraction * 100)}%)`
-                : 'Keep this tab open while rendering completes.'}
-            </p>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Processing your video"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0B1026]/82 backdrop-blur-md overscroll-none"
+        >
+          <div className="relative w-full max-w-[440px] rounded-3xl bg-white border border-white/20 p-6 sm:p-7 shadow-[0_28px_80px_rgba(7,10,28,0.5)] overflow-hidden animate-fade-up">
+            {/* Soft animated header aura */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-16 left-1/2 -translate-x-1/2 w-[300px] h-[140px] rounded-full bg-gradient-to-r from-[#4F46E5]/20 via-[#0D9488]/20 to-[#F59E0B]/15 blur-2xl"
+            />
 
-            <ol className="space-y-3.5 mb-6">
+            {/* Animated central processing orb */}
+            <div className="relative mx-auto mb-5 h-20 w-20 flex items-center justify-center">
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 rounded-full bg-gradient-to-tr from-[#3730A3]/20 via-[#0D9488]/20 to-[#F59E0B]/20 animate-processing-ring"
+              />
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 rounded-full border-2 border-transparent border-t-[#3730A3] border-r-[#0D9488] animate-spin-orbit"
+              />
+              <div
+                aria-hidden="true"
+                className="absolute inset-2 rounded-full border-2 border-transparent border-b-[#F59E0B] border-l-[#4F46E5]/70 animate-spin-orbit-reverse"
+              />
+              <div className="relative h-12 w-12 rounded-2xl bg-gradient-to-br from-[#3730A3] to-[#0D9488] text-white flex items-center justify-center shadow-[0_10px_24px_rgba(55,48,163,0.35)]">
+                <Film className="h-5 w-5" />
+              </div>
+            </div>
+
+            <div className="relative text-center space-y-1 mb-5">
+              <h2 className="font-display text-2xl font-extrabold text-[#141624]">
+                {resultIsRawVideo ? 'Editing your video' : 'Creating your video'}
+              </h2>
+              <p className="text-xs font-medium text-[#4E5369] tabular-nums">
+                {stage === 'rendering'
+                  ? `Rendering Full HD 1080×1920 · ${Math.round(renderFraction * 100)}%`
+                  : STAGES[Math.max(0, stageIndex)]?.label + '… Please keep this screen open'}
+              </p>
+
+              {/* Animated mini waveform */}
+              <div aria-hidden="true" className="pt-2 flex items-center justify-center gap-1 h-5">
+                {[0, 1, 2, 3, 4, 5, 6].map((bar) => (
+                  <span
+                    key={bar}
+                    className="w-1 rounded-full bg-gradient-to-t from-[#3730A3] to-[#0D9488] animate-wave-bar"
+                    style={{
+                      height: `${bar % 2 === 0 ? 16 : 11}px`,
+                      animationDelay: `${bar * 120}ms`,
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            {/* Live animated progress bar */}
+            <div className="relative h-2.5 w-full rounded-full bg-[#EEF2FF] overflow-hidden mb-5">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-[#3730A3] via-[#0D9488] to-[#F59E0B] transition-all duration-300 relative overflow-hidden"
+                style={{
+                  width: `${Math.max(
+                    10,
+                    stage === 'rendering'
+                      ? Math.round(45 + renderFraction * 50)
+                      : stage === 'checking_video'
+                      ? 98
+                      : Math.round(((stageIndex + 1) / STAGES.length) * 45)
+                  )}%`,
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-white/45 to-transparent animate-processing-sheen"
+                />
+              </div>
+            </div>
+
+            <ol className="relative space-y-2.5 mb-5">
               {STAGES.map((st, idx) => {
                 const done = idx < stageIndex;
                 const active = idx === stageIndex;
                 return (
-                  <li key={st.key} className="flex items-center gap-3 text-sm">
+                  <li
+                    key={st.key}
+                    className={`flex items-center gap-3 text-sm rounded-xl px-3 py-2 transition-colors ${
+                      active ? 'bg-[#EEF2FF]/70 border border-[#3730A3]/15' : 'border border-transparent'
+                    }`}
+                  >
                     <span
                       className={`h-6 w-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
                         done
@@ -1380,7 +1490,13 @@ export function StudioComposer({
                           : 'bg-[#F8F9FC] text-[#737890] border border-[#141624]/12'
                       }`}
                     >
-                      {done ? <Check className="h-3.5 w-3.5" /> : idx + 1}
+                      {done ? (
+                        <Check className="h-3.5 w-3.5" />
+                      ) : active ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        idx + 1
+                      )}
                     </span>
                     <span className={active ? 'font-semibold text-[#141624]' : done ? 'text-[#4E5369]' : 'text-[#737890]'}>
                       {st.label}
@@ -1390,16 +1506,21 @@ export function StudioComposer({
               })}
             </ol>
 
-            <button
-              type="button"
-              onClick={() => {
-                abortRef.current?.abort();
-                setView('create');
-              }}
-              className="min-h-[44px] px-4 rounded-xl text-sm font-medium text-[#4E5369] hover:text-[#141624] cursor-pointer"
-            >
-              Cancel
-            </button>
+            <div className="relative flex items-center justify-between gap-3 pt-1">
+              <span className="text-[11px] text-[#737890]">
+                Do not close or refresh this screen.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  abortRef.current?.abort();
+                  setView('create');
+                }}
+                className="min-h-[40px] px-4 rounded-xl border border-[#141624]/12 bg-white hover:bg-[#FEF2F2] hover:text-[#B91C1C] hover:border-[#FECACA] text-xs font-semibold text-[#4E5369] cursor-pointer transition-colors"
+              >
+                Cancel
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1460,6 +1581,12 @@ export function StudioComposer({
               >
                 Saved to My Videos — View list →
               </button>
+            )}
+
+            {saveWarning && (
+              <p className="rounded-xl bg-[#FFFBEB] border border-[#FCD34D]/60 px-3 py-2 text-[11px] text-[#92400E] leading-relaxed">
+                {saveWarning}
+              </p>
             )}
           </div>
 

@@ -15,7 +15,6 @@ import {
   deleteDoc,
   doc,
   onSnapshot,
-  orderBy,
   query,
   where,
 } from 'firebase/firestore';
@@ -61,30 +60,40 @@ export function MyVideosView({ onNavigate }: { onNavigate: (page: NavPage) => vo
   const { user, authReady } = useFirebase();
   const [videos, setVideos] = useState<VideoRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!authReady) return;
     if (!user) {
       setVideos([]);
+      setLoadError(null);
       setLoading(false);
       return;
     }
 
+    // Query strictly by ownerId (no composite index required) and sort newest-first on the client
     const q = query(
       collection(db, 'videos'),
-      where('ownerId', '==', user.uid),
-      orderBy('createdAt', 'desc')
+      where('ownerId', '==', user.uid)
     );
 
     const unsub = onSnapshot(
       q,
       (snap) => {
-        setVideos(snap.docs.map((d) => d.data() as VideoRecord));
+        const rows = snap.docs.map((d) => d.data() as VideoRecord);
+        rows.sort((a, b) => {
+          const msA = a.createdAt && typeof a.createdAt.toMillis === 'function' ? a.createdAt.toMillis() : 0;
+          const msB = b.createdAt && typeof b.createdAt.toMillis === 'function' ? b.createdAt.toMillis() : 0;
+          return msB - msA;
+        });
+        setVideos(rows);
+        setLoadError(null);
         setLoading(false);
       },
       (err) => {
         console.error('MyVideos snapshot error:', err);
+        setLoadError('Could not load your saved videos right now. Please refresh or sign in again.');
         setLoading(false);
       }
     );
@@ -134,6 +143,12 @@ export function MyVideosView({ onNavigate }: { onNavigate: (page: NavPage) => vo
           New Video
         </button>
       </div>
+
+      {loadError && (
+        <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-4 py-3 text-xs text-[#991B1B]">
+          {loadError}
+        </div>
+      )}
 
       {loading ? (
         <div className="grid sm:grid-cols-2 gap-4">
@@ -211,12 +226,19 @@ export function MyProfileView({ onOpenUpgrade }: { onOpenUpgrade: () => void }) 
     }
     const q = query(
       collection(db, 'subscriptions'),
-      where('userId', '==', user.uid),
-      orderBy('createdAt', 'desc')
+      where('userId', '==', user.uid)
     );
     const unsub = onSnapshot(
       q,
-      (snap) => setOrders(snap.docs.map((d) => d.data() as SubscriptionOrder)),
+      (snap) => {
+        const rows = snap.docs.map((d) => d.data() as SubscriptionOrder);
+        rows.sort((a, b) => {
+          const msA = a.createdAt && typeof a.createdAt.toMillis === 'function' ? a.createdAt.toMillis() : 0;
+          const msB = b.createdAt && typeof b.createdAt.toMillis === 'function' ? b.createdAt.toMillis() : 0;
+          return msB - msA;
+        });
+        setOrders(rows);
+      },
       () => setOrders([])
     );
     return () => unsub();
