@@ -18,7 +18,7 @@ export async function exportWithCloud<T extends Inputs>(
   const cancel = ()=>controller.abort();
   signal?.throwIfAborted();
   signal?.addEventListener('abort',cancel,{once:true});
-  const timer = setTimeout(cancel,125000);
+  const timer = setTimeout(cancel,185000);
   try {
     const meta = JSON.stringify({
       plan:options.plan, musicEnabled:options.musicEnabled,

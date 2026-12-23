@@ -40,7 +40,7 @@ api.post('/render',async(req,res,next)=>{
   const video=req.files?.video?.[0]?.buffer,voice=req.files?.voice?.[0]?.buffer;
   if(!video && !voice || voice && (voice.length>4000000 || voice.toString('ascii',0,4)!=='RIFF')) return res.sendStatus(400);
   const control=new AbortController();
-  const timer=setTimeout(()=>control.abort(),95000);
+  const timer=setTimeout(()=>control.abort(),155000);
   res.once('close',()=>control.abort());
   try {
     const month=await reserve(db,res.locals.uid);

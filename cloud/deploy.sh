@@ -21,7 +21,7 @@ cp src/lib/imageTools.ts "$dir/src/lib/"
 gcloud run deploy motionfly-render --project="$p" --region="$region" --source="$dir" \
   --allow-unauthenticated --service-account="$sa" --set-env-vars="QUOTA_PROJECT=$p" \
   --cpu=2 --memory=4Gi --concurrency=1 --min-instances=0 --max-instances=2 \
-  --cpu-throttling --no-cpu-boost --timeout=115s --quiet
+  --cpu-throttling --no-cpu-boost --timeout=170s --quiet
 url=$(gcloud run services describe motionfly-render --project="$p" --region="$region" --format='value(status.url)')
 curl -fsS "$url/health"
 echo

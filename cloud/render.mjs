@@ -36,7 +36,7 @@ export async function render(job,signal){
       }
     }else await writeFile(src,Buffer.from(bytes,'base64'));
     await close();
-    const opt={signal,timeout:30000};
+    const opt={signal,timeout:50000};
     await exec('ffmpeg',['-nostdin','-v','error',...(offline?['-f','mjpeg','-framerate','30','-i',src,'-i',wav]:['-i',src]),
       '-map','0:v:0','-map',offline?'1:a:0':'0:a:0',
       '-t','40','-vf','fps=30','-c:v','libx264','-threads','2','-preset','ultrafast',
