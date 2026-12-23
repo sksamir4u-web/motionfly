@@ -677,6 +677,29 @@ function wToRule(maxWidth: number): number {
  * Renders the user's uploaded Product Image inside a floating studio glass pedestal card
  * with halo glow, soft drop shadow, gentle Ken Burns float, and voice-reactive scale!
  */
+const productBacking=new WeakMap<HTMLImageElement,string>();
+function contrastBacking(img:HTMLImageElement){
+  const cached=productBacking.get(img);
+  if(cached)return cached;
+  let color='#fafafd';
+  if(typeof document!=='undefined'){
+    try{
+      const canvas=document.createElement('canvas');
+      canvas.width=canvas.height=32;
+      const sample=canvas.getContext('2d')!;
+      sample.drawImage(img,0,0,32,32);
+      const data=sample.getImageData(0,0,32,32).data;
+      let sum=0,n=0;
+      for(let i=0;i<data.length;i+=4)if(data[i+3]>100){
+        sum+=data[i]*.2126+data[i+1]*.7152+data[i+2]*.0722;
+        n++;
+      }
+      if(n && sum/n>155)color='#171930';
+    }catch{/* Keep neutral backing for unreadable sources. */}
+  }
+  productBacking.set(img,color);
+  return color;
+}
 function drawProductHeroCard(
   ctx: CanvasRenderingContext2D,
   img: HTMLImageElement,
@@ -733,6 +756,9 @@ function drawProductHeroCard(
     energy: voiceEnergy,
   });
 
+  ctx.fillStyle=contrastBacking(img);
+  roundRectPath(ctx,x+4,y+4,totalW-8,totalH-8,radius);
+  ctx.fill();
   drawImageContain(ctx, img, -cardW / 2, -cardH / 2, cardW, cardH);
 
   // Subtle corner featured sparkle dot
@@ -1596,13 +1622,15 @@ export function renderFrame(
   const voiceEnergy = clamp01(opts.voiceEnergy ?? 0);
   const font =
     opts.fontFamily ||
-    (plan.typography === 'mono_data'
+    (plan.typography==='editorial'?'Georgia, "Noto Serif Devanagari", serif':plan.typography === 'mono_data'
       ? '"JetBrains Mono", "Noto Sans Devanagari", monospace'
       : '"Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, sans-serif');
 
   const base = plan.palette || STYLE_PALETTES[plan.style] || STYLE_PALETTES.clean;
   const cut=sceneIndex(plan,Math.max(0,rawTimeMs));
-  const paper=plan.scenes[cut]?.beats && cut%5===2 && isDarkHex(base.bg);
+  const seed=plan.creative?.seed??0;
+  const layout=(seed+cut*5+Math.floor(cut/3))%4;
+  const paper=plan.scenes[cut]?.beats && (cut+seed)%5===2 && isDarkHex(base.bg);
   const palette = paper ? {...base,bg:'#f6f4ff',surface:'#ffffff',bgAccent:'#dee6ff',ink:'#11132b',accent:'#5231ec',muted:'#323459'} : {...base,ink:isDarkHex(base.bg)?'#fffcfa':'#11132b'};
   const timeMs = Math.max(0, Math.min(plan.durationMs, rawTimeMs));
 
@@ -1643,7 +1671,14 @@ export function renderFrame(
   if(scene.beats && !showingProductCard && scene.kind!=='closing'){
     const age=Math.max(0,timeMs-(phrase?.startMs??scene.startMs));
     const dark=isDarkHex(palette.bg);
-    const hot=dark?'#ceff65':'#4d24dd';
+    const hot=dark?'#ffdf80':palette.accent;
+    const calm=plan.creative?.tone==='calm'||plan.creative?.tone==='serious';
+    const hook=activeIdx===0 && age<2000;
+    const last=activeIdx===plan.scenes.length-1;
+    const exit=Math.min(1,Math.max(0,(scene.endMs-timeMs)/160));
+    const drift=(calm?2:7)*Math.sin(age*.003);
+    const zoom=1+(calm ? .025:.06)*Math.min(1,age/2000);
+    const flipped=layout===1||last&&plan.creative?.intent==='sell';
     const spoken=plan.motionWords?.filter(v=>v.startMs>=(phrase?.startMs??scene.startMs) && v.startMs<(phrase?.endMs??scene.endMs))??[];
     const active=spoken.filter(v=>v.startMs<=timeMs).at(-1);
     const relevant=phrase && cue && cue.ms>=phrase.startMs && cue.ms<phrase.endMs;
@@ -1651,20 +1686,40 @@ export function renderFrame(
     const press=active && /^(click|tap|क्लिक|टैप)/iu.test(active.word);
     const label=phrase ? (relevant && beat?.label || phrase.text) : '';
     const elapsed=cue?timeMs-cue.ms:age;
-    const side=activeIdx%2?1:-1;
+    const side=(activeIdx+seed)%2?1:-1;
     ctx.save();
-    ctx.translate(w/2,h*.42);
+    ctx.translate(w/2,h*(flipped ? .325:.434));
     ctx.scale(w/540,h/960);
     const spring=(v:number)=>1-Math.exp(-v/94)*Math.cos(v/82);
-    const impact=spring(elapsed);
+    const impact=calm?easeOutCubic(clamp01(elapsed/350)):spring(elapsed);
+    ctx.scale(zoom,zoom);
+    if(hero){
+      ctx.save();
+      ctx.translate(0,flipped?0:22);
+      ctx.rotate(side*(.04+age*.000045));
+      const backdrop=ctx.createLinearGradient(-170,-110,160,116);
+      backdrop.addColorStop(0,hexToRgba(palette.accent,.25));
+      backdrop.addColorStop(1,hexToRgba(palette.accentSecondary,.12));
+      ctx.fillStyle=backdrop;
+      if(layout===2){
+        ctx.beginPath();ctx.arc(0,0,150,0,Math.PI*2);
+      }else roundRectPath(ctx,-194,-133,388,266,layout===1?70:32);
+      ctx.fill();ctx.strokeStyle=hexToRgba(palette.ink,.18);ctx.lineWidth=1.8;ctx.stroke();
+      for(let j=0;j<4;j++){
+        const x=(j%2?1:-1)*(174+drift),y=(j<2?-1:1)*114;
+        ctx.fillStyle=j%2?hot:palette.accentSecondary;
+        ctx.fillRect(x-8,y-2,16,4);ctx.fillRect(x-2,y-8,4,16);
+      }
+      ctx.restore();
+    }
     if(press && !hero){
       const r=35+(timeMs-active!.startMs)*.21;
       ctx.strokeStyle=hot;ctx.lineWidth=5;ctx.beginPath();ctx.arc(0,135,r,0,Math.PI*2);ctx.stroke();
       ctx.fillStyle=palette.ink;ctx.beginPath();ctx.moveTo(0,135);ctx.lineTo(20,198);ctx.lineTo(32,177);ctx.lineTo(55,171);ctx.fill();
     }
     if(hero){
-      ctx.translate(side*65*(1-impact),24+6*Math.sin(elapsed/360));
-      ctx.rotate(side*(.12*(1-impact)+.024*Math.sin(elapsed/430)));
+      ctx.translate(side*(layout===0?80:28)*(1-impact)+drift,(flipped?0:22)+drift);
+      ctx.rotate(side*((layout===2 ? .23:.08)*(1-impact)+.024*Math.sin(elapsed/430)));
       ctx.scale(.82+.22*impact,.82+.22*impact);
       ctx.shadowColor='rgba(9,5,50,.24)';ctx.shadowBlur=0;ctx.shadowOffsetY=h*.003;
       illustrate(ctx,hero,elapsed,voiceEnergy,hot,cue.variation,cue.word);
@@ -1682,11 +1737,26 @@ export function renderFrame(
     ctx.restore();
     if(label){
       const word=plan.words?.length && active && label.includes(active.word) ? active.word : '';
-      const lead=hero ? label : word ? spoken.filter(v=>v.startMs<=timeMs).slice(-3).map(v=>v.word).join(' ') : label;
-      const size=hero ? .097:lead.length<7 ? .196:.135;
-      const title=fitTextToBox(ctx,lead,w*.81,w*size,w*.042,900,font,hero?2:3);
+      const current=spoken.filter(v=>v.startMs<=timeMs);
+      const progressive=current.slice(-3).map(v=>v.word).join(' ');
+      const lead=hero||!word||hook||last||calm||current.length<2 ? label : progressive;
+      const size=hero ? (hook ? .108:.091):lead.length<7 ? .196:.135;
+      let title=fitTextToBox(ctx,lead,w*.79,w*size,w*.042,900,font,hero?2:3);
+      // Retry compact layouts before drawing. Never reduce a negated claim to a single word.
+      if(title.lines.join('').replace(/\s/g,'')!==lead.replace(/\s/g,'') || title.lineH*title.lines.length>h*(hero ? .168:.32)){
+        title=fitTextToBox(ctx,lead,w*.80,w*.067,w*.029,850,font,hero?3:4);
+      }
       const p=spring(hero?elapsed:word?timeMs-active!.startMs:age);
-      ctx.save();ctx.translate(w*.5,h*(hero ? .212:.409));ctx.scale(.86+.14*p,.86+.14*p);
+      ctx.save();
+      ctx.translate(w*.5,h*(hero ? (flipped ? .591:.220):.409));
+      const scale=(.88+.12*p)*(last?1:.94+.06*exit);
+      ctx.scale(scale,scale);
+      if(hook||last||layout===3){
+        const breadth=Math.min(w*.77,Math.max(w*.18,...title.lines.map(l=>ctx.measureText(l).width)))*easeOutCubic(clamp01(age/330));
+        ctx.fillStyle=palette.accentSecondary;
+        roundRectPath(ctx,-breadth/2,title.lines.length*title.lineH/2+w*.017,Math.max(1,breadth),w*.012,8);
+        ctx.fill();
+      }
       ctx.textBaseline='middle';
       title.lines.forEach((line,i)=>{
         ctx.fillStyle=hero?palette.ink:hot;
@@ -1868,6 +1938,14 @@ export function renderFrame(
 
   }
 
+  if(scene.beats && activeIdx>0 && timeMs-scene.startMs<170){
+    const u=clamp01((timeMs-scene.startMs)/170);
+    ctx.save();ctx.globalAlpha=.22*(1-u);
+    ctx.fillStyle=palette.accent;
+    if(layout%2)ctx.fillRect(0,0,w,h*(1-u)**3);
+    else ctx.fillRect(w*easeOutCubic(u),0,w,h);
+    ctx.restore();
+  }
   // Top gradient progress rail inside safe zone
   const progMargin = w * APP_CONFIG.safeMarginX;
   const progW = w - progMargin * 2;

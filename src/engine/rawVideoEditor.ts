@@ -1,3 +1,5 @@
+import {cueAt,sceneIndex} from '../shared/motionCues.ts';
+import {illustrate} from '../shared/illustrations.ts';
 import { guardedExport, recordFrames } from './renderGuard.ts';
 import { drawBrandOverlay } from '../shared/sceneRenderer.ts';
 import { preloadImage } from '../lib/imageTools.ts';
@@ -292,7 +294,16 @@ async function renderAttempt(params: Parameters<typeof exportRawVideoInBrowser>[
     ctx.fillStyle = accentColor;
     ctx.fillRect(0, 0, width * frac, 10);
 
-    const hookEnd = Math.min(3400, durationMs*.45);
+    const hookEnd = Math.min(2000,durationMs*.45,params.plan.scenes[0]?.endMs??2000);
+    const shot=params.plan.scenes[sceneIndex(params.plan,timeMs)];
+    const marker=cueAt(params.plan,shot.startMs,timeMs);
+    if(params.plan.creative && marker?.motif && timeMs>=hookEnd && timeMs-marker.ms<1480 && !product){
+      ctx.save();
+      ctx.translate(width*.205,height*.595);
+      ctx.scale(width/1620,width/1620);
+      illustrate(ctx,marker.motif,timeMs-marker.ms,.15,accentColor,marker.variation,marker.word);
+      ctx.restore();
+    }
     if (hookHeadline && timeMs < hookEnd) {
       const enter = Math.min(1, timeMs / 280);
       const exit = Math.min(1, (hookEnd - timeMs) / Math.min(500, hookEnd*.3));
@@ -317,7 +328,7 @@ async function renderAttempt(params: Parameters<typeof exportRawVideoInBrowser>[
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       lines.forEach((line, idx) => {
-        ctx.fillText(line, width / 2, by + 20 + lineH * (idx + 0.5));
+        ctx.fillText(line, width / 2, by + 20 + lineH * (idx + 0.5),boxW-60);
       });
       ctx.restore();
     }

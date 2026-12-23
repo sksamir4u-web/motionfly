@@ -195,6 +195,7 @@ export const LanguageTagSchema = z.enum(['hi', 'hinglish', 'en', 'auto']);
 export type LanguageTag = z.infer<typeof LanguageTagSchema>;
 
 export const ScenePlanSchema = z.object({
+  creative:z.object({seed:z.number().int().min(0).max(65535),tone:z.string().max(16),topic:z.string().max(16),intent:z.string().max(16),audience:z.string().max(20)}).optional(),
   durationMs: z.number().int().min(APP_CONFIG.minDurationMs).max(APP_CONFIG.maxDurationMs),
   style: ResolvedStyleSchema,
   language: LanguageTagSchema.default('auto'),

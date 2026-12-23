@@ -1,6 +1,14 @@
 import type { ScenePlan, SfxKind } from './sceneSchema.ts';
 
 const motifs = {
+  banking:/^(banking|banks?|payments?|transaction[s]?|transfer|upi|wallet|बैंक|बैंकिंग|पेमेंट|भुगतान|ट्रांसफर|यूपीआई)$/iu,
+  dashboard:/^(business|dashboard|analytics|companies|company|enterprise|बिजनेस|बिज़नेस|व्यापार|कारोबार|डैशबोर्ड)$/iu,
+  education:/^(study|class|classroom|school|science|education|maths?|exams?|students?|परीक्षा|गणित|विज्ञान|स्कूल|शिक्षा|छात्र|क्लास)$/iu,
+  health:/^(health|healthcare|doctor|medical|clinic|hospital|sehat|swasthya|सेहत|स्वास्थ्य|डॉक्टर|अस्पताल|क्लिनिक)$/iu,
+  route:/^(tourism|journey|routes?|tour|tickets?|flight|airport|flights|tourist|पर्यटन|उड़ान|फ्लाइट|रास्ता|सफ़र|सफर)$/iu,
+  code:/^(app|apps|software|coding|code|website|websites|programming|developer|ऐप|एप|कोडिंग|कोड|सॉफ्टवेयर|वेबसाइट)$/iu,
+  climb:/^(motivation|courage|dreams?|discipline|effort|progress|mehnat|sapne|himmat|सपने|सपना|मेहनत|हिम्मत|अनुशासन|हौसला|प्रेरणा)$/iu,
+  action:/^(click|tap|subscribe|register|follow|join|क्लिक|सब्सक्राइब|जुड़ें|टैप|फॉलो)$/iu,
   travel: /^(travel|trip|safar|mountains?|hills?|pahad|यात्रा|सफर|सफ़र|पहाड़|पहाड़ों|घूमने|ट्रिप)$/iu,
   money: /^(fees?|cost|price|कीमत|फीस|फ़ीस|savings?|money|budget|rupees?|paise|paisa|bachat|रुपये|रुपए|पैसे|पैसा|बचत|बजट|निवेश)$/iu,
   shop: /^(shopping|store|shop|order|products?|sale|dukaan|दुकान|खरीदारी|ऑर्डर|सेल|शॉपिंग|प्रोडक्ट)$/iu,
@@ -104,11 +112,11 @@ export function motionCues(plan: ScenePlan): Cue[] {
     }
   }
   let offerIndex=0;
-  let reelIndex = 0;
+  let reelIndex = plan.creative?.seed??0;
   for (const cue of cues) {
     if(cue.motif==='offer') cue.variation=offerIndex++;
     if (cue.motif === 'reel') cue.variation = reelIndex++ % 3;
-    if (cue.ms - lastSound < 950) cue.sound = 'none';
+    if (cue.ms - lastSound < (plan.creative?.tone==='calm'?1800:1150)) cue.sound = 'none';
     if (cue.sound !== 'none') lastSound = cue.ms;
   }
   cache.set(plan, cues);
@@ -154,5 +162,5 @@ export function followSpeech(plan: ScenePlan, envelope: ArrayLike<number>, fps: 
     endMs: i+1 === plan.scenes.length ? plan.durationMs : map(plan.scenes[i+1].startMs)
   }));
   if (scenes.some(s=>s.endMs-s.startMs<300)) return plan;
-  return {...plan, scenes, motionWords:plan.motionWords?.map(retime), words:plan.words?.map(retime), captions:plan.captions.map(retime)};
+  return {...plan, scenes:scenes.map(s=>({...s,focusMs:s.focusMs==null?undefined:map(s.focusMs),beats:s.beats?.map(b=>({...b,ms:map(b.ms)}))})), motionWords:plan.motionWords?.map(retime), words:plan.words?.map(retime), captions:plan.captions.map(retime)};
 }
