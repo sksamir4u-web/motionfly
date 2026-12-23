@@ -1,0 +1,154 @@
+import type {ScenePlan, SceneItem, WordTimestamp, CaptionCue} from '../src/shared/sceneSchema.ts';
+import {match, type Motif} from '../src/shared/motionCues.ts';
+
+const normalize=(s:string)=>s.toLowerCase().normalize().replace(/[^\p{L}\p{M}\p{N}]/gu,'');
+const tokens=(s:string)=>s.split(/\s+/u).filter(Boolean);
+
+// Match the written script to the final, speed-adjusted speech. Preserve word
+// boundaries exactly when ASR only changed punctuation, casing or spelling.
+export function alignScript(script:string, words:WordTimestamp[]): WordTimestamp[] {
+  const written=tokens(script);
+  if (!words.length || !written.length || written.length>200 || written.some(w=>w.length>48)) return words;
+  if (written.length===words.length) return words.map((w,i)=>({...w,word:written[i]}));
+  const a=written.map(normalize), b=words.map(w=>normalize(w.word));
+  const table=Array.from({length:a.length+1},()=>new Uint16Array(b.length+1));
+  for(let i=a.length-1;i>=0;i--) for(let j=b.length-1;j>=0;j--)
+    table[i][j]=a[i] && a[i]===b[j] ? table[i+1][j+1]+1 : Math.max(table[i+1][j],table[i][j+1]);
+  // A change of script (e.g. Latin Hindi to Devanagari) defeats token matching.
+  // Preserve real timings and the spoken text rather than inventing anchors.
+  if(table[0][0]<Math.min(a.length,b.length)*.55) return words;
+  const anchors:number[]=[];
+  for(let i=0,j=0;i<a.length && j<b.length;){
+    if(a[i] && a[i]===b[j]){anchors[i++]=j++;continue;}
+    if(table[i+1][j]>=table[i][j+1]) i++; else j++;
+  }
+  const result:WordTimestamp[]=[];
+  for(let i=0;i<a.length;){
+    if(anchors[i]!=null){result.push({...words[anchors[i]],word:written[i]});i++;continue;}
+    let k=i+1;
+    while(k<a.length && anchors[k]==null) k++;
+    const first=i===0?0:anchors[i-1]+1;
+    const start=words[first]?.startMs??words.at(-1)!.endMs;
+    const stop=k<a.length?words[anchors[k]].startMs:words.at(-1)!.endMs;
+    if(stop-start<(k-i)*35) return words;
+    for(let t=i;t<k;t++) result.push({word:written[t],
+      startMs:Math.round(start+(stop-start)*(t-i)/(k-i)),
+      endMs:Math.round(start+(stop-start)*(t+1-i)/(k-i))});
+    i=k;
+  }
+  return result;
+}
+
+export function speechPhrases(words:WordTimestamp[],duration:number):CaptionCue[]{
+  const cues:CaptionCue[]=[];
+  let begin=0;
+  for(let i=0;i<words.length;i++){
+    const word=words[i],next=words[i+1];
+    const text=words.slice(begin,i+1).map(w=>w.word).join(' ');
+    const span=word.endMs-words[begin].startMs;
+    const nextTopic=next && match(next.word);
+    const change=nextTopic && span>=680 && words.slice(begin,i+1).some(w=>match(w.word) && match(w.word)!==nextTopic);
+    const startsUnit=next && /^(bina|without|no|बिना|ya|या|और|aur|and|phir|अब|ab|तो|to|apni|अपनी|your)$/iu.test(next.word) && span>=700;
+    const stop=startsUnit || change || !next || next.startMs-word.endMs>=340 || /[।.!?]$/u.test(word.word)
+      || text.length+next.word.length>42 || (i-begin>=5 && !words[i+2]?.word.match(/[।.!?]$/u) && !/[।.!?]$/u.test(next.word))
+      || (span>=850 && (/[,:;]$/u.test(word.word)|| /^(फिर|लेकिन|अब|और|then|but|ab|phir)$/iu.test(next.word)))
+      || (span>=1900 && !/[।.!?]$/u.test(next.word)) || (span>=650 && /[.!?।]$/u.test(word.word));
+    if(!stop) continue;
+    const startMs=words[begin].startMs;
+    const endMs=Math.min(duration,next?.startMs??duration,Math.max(startMs+180,word.endMs));
+    if(endMs>startMs) cues.push({text,startMs,endMs:Math.max(100,endMs)});
+    else if(cues.length) cues.at(-1)!.text+=' '+text;
+    begin=i+1;
+  }
+  return cues;
+}
+
+export type Direction = {id:number; focus:string; illustration:Motif|'none'; headline:string; product:boolean};
+const priority = (m:Motif)=>['upload','download','edit','voice','script','camera','money','fitness','food','travel','house'].includes(m)?3:
+  ['reel','tech','idea','goal','planet','book','speed'].includes(m)?1:2;
+
+function choose(words:WordTimestamp[],direction?:Direction){
+  const line=words.map(w=>w.word).join(' ');
+  const unsupported=/\b(free time|free hand|interest free|heart attack|heart disease|home loan|home work|home office|stock market|homework|free space)\b|दिल का दौरा|दिल की बीमारी|खाली समय|फ्री टाइम|होम लोन|घर बैठे/iu.test(line);
+  if(direction?.illustration==='none' && !direction.product) return;
+  const hits=words.flatMap((w,i)=>{
+    const motif=match(w.word);
+    if(!motif) return [];
+    const context=words.slice(Math.max(0,i-1),i+2).map(w=>w.word).join(' ');
+    if(unsupported && ['heart','house','offer'].includes(motif)) return [];
+    if(motif==='offer' && /sugar|gluten|trial ends|stress|ब्याज|शुगर/iu.test(context)) return [];
+    if(motif==='book' && /^(learn|सीखो)$/iu.test(w.word)) return [];
+    if(motif==='tech' && /motionfly|motion fly|मोशनफ्लाई|मोशन फ्लाई/iu.test(line)) return [];
+    const score=priority(motif)+(direction?.illustration===motif?3:0);
+    return [{motif,word:w,score}];
+  }).sort((a,b)=>b.score-a.score);
+  if(hits.length) return hits[0];
+  // For synonyms require a literal source anchor. Never trust a free-floating
+  // diagram or a picture assigned to some other part of the narration.
+  const anchor=words.find(w=>normalize(w.word)===normalize(direction?.focus||''));
+  if(!unsupported && anchor && direction?.illustration && direction.illustration!=='none' &&
+      normalize(anchor.word).length>2 && !match(anchor.word)){
+    const motif=direction.illustration;
+    if (['money','clock','offer','chart','heart','goal','tech'].includes(motif)) return;
+    return {motif,word:anchor,score:2};
+  }
+}
+
+export function directSpeech(plan:ScenePlan,words:WordTimestamp[],directions:Direction[]=[]):ScenePlan {
+  if(!words.length || !plan.captions.length) return plan;
+  const duration=plan.durationMs;
+  const shots=plan.captions.map((cue,i)=>{
+    const spoken=words.filter(w=>w.startMs>=cue.startMs && w.startMs<cue.endMs);
+    const direction=directions.find(d=>d.id===i);
+    const hero=choose(spoken,direction);
+    const text=cue.text.trim();
+    const selected=direction?.headline?.trim();
+    const hasNegation=/(?:बिना|नहीं|मत|नही|\b(?:no|not|never|without|bina|nahi)\b)/iu;
+    const label=selected && selected.length<=42 && text.toLowerCase().includes(selected.toLowerCase())
+      && (!hasNegation.test(text)||hasNegation.test(selected))
+      && (!hero || !text.includes(hero.word.word) || selected.includes(hero.word.word)) ? selected : text;
+    const safe=label.length<=72?label:tokens(label).reduce((s,w)=>s.length+w.length<71?s+' '+w:s,'').trim() || label.slice(0,72);
+    const product=!!plan.showProductImage && (direction?.product || hero?.motif==='shop');
+    return {cue,hero,product,headline:safe,index:i,weight:hero?.score??0};
+  });
+  // Prefer distinct clauses and real pauses. Enforce a minimum hold without drifting
+  // any cut off the original spoken boundary.
+  const chosen=[shots[0]];
+  for(const shot of shots.slice(1)){
+    const prev=chosen.at(-1)!;
+    const gap=shot.cue.startMs-prev.cue.startMs;
+    if(duration-shot.cue.startMs<380 || gap<600) continue;
+    if(!shot.hero && gap<1150 && !shot.product && !prev.hero && !plan.showBrandLogo) continue;
+    chosen.push(shot);
+  }
+  while(chosen.length>20){
+    let remove=1,score=Infinity;
+    for(let i=1;i<chosen.length;i++){
+      const s=chosen[i];
+      const repeated=s.hero && (s.hero.motif===chosen[i-1].hero?.motif || s.hero.motif===chosen[i+1]?.hero?.motif);
+      const cost=(chosen[i+1]?.cue.startMs??duration)-chosen[i-1].cue.startMs+450*s.weight+(s.product?1000:0)-(repeated?2800:0);
+      if(cost<score){remove=i;score=cost;}
+    }
+    chosen.splice(remove,1);
+  }
+  const feature=chosen.find(s=>s.product) || chosen.find(s=>!s.hero) || chosen[0];
+  const scenes=chosen.map((s,i):SceneItem=>{
+    const startMs=i?s.cue.startMs:0;
+    const endMs=chosen[i+1]?.cue.startMs??duration;
+    const parts=shots.slice(s.index,chosen[i+1]?.index??shots.length);
+    const primary=parts.find(p=>p.hero);
+    const motif=primary?.hero?.motif;
+    const showProduct=!!plan.showProductImage && s===feature;
+    const closing=endMs-startMs<=1900 && !!plan.showBrandLogo && !showProduct && !motif && i===chosen.length-1 && chosen.length>1;
+    const combined=s.headline;
+    const headline=combined.length<=48?combined:primary?.headline||s.headline;
+    const kind=closing?'closing':'kinetic';
+    const emphasisWord=tokens(headline).filter(w=>w.length<=32).sort((a,b)=>b.length-a.length)[0];
+    const beats=parts.map(p=>({ms:p.hero?.word.startMs??p.cue.startMs,illustration:p.hero?.motif,label:p.headline}));
+    return {startMs,endMs,headline,emphasisWord,beats,focusMs:primary?.hero?.word.startMs??words.find(w=>w.startMs>=startMs && w.startMs<endMs)?.startMs??startMs,kind,illustration:showProduct?undefined:motif,
+      visual:'none',object3d:'none',particles:'none',cameraMove:i%2?'drift':'push_in',
+      showProduct,showLogoHero:closing,transition:i%2?'slide':'fade',
+      sfx:!motif && !showProduct && !closing?'none':motif==='offer'||closing?'chime':motif==='clock'?'tick':i%2?'click':'pop'};
+  });
+  return {...plan,motionWords:words,scenes,timingSource:'word'};
+}

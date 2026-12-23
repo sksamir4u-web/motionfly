@@ -12,17 +12,17 @@ const motifs = {
   goal: /^(goals?|targets?|success|lakshya|लक्ष्य|सफलता|कामयाबी|मंजिल)$/iu,
   house: /^(home|house|houses|ghar|घर|मकान|अपार्टमेंट)$/iu,
   speed: /^(10x|fast|turant|तुरंत|तेज|तेज़)$/iu,
-  resolution: /^(hd|1080p|4k|एचडी)$/iu,
+  resolution: /^(hd|1080p|fullhd|4k|एचडी)$/iu,
   camera: /^(camera|कैमरा|कैमरे|फोटो|photo|photography)$/iu,
-  edit: /^(captions?|कैप्शन|editing|edit|editor|timeline|cuts?|एडिटिंग|एडिटर|कट्स|एडिट|टाइमलाइन)$/iu,
-  voice: /^(sound|साउंड|voice|voiceover|record|recording|mic|audio|bolo|आवाज़|आवाज|बोलो|रिकॉर्ड|रिकॉर्डिंग|ऑडियो|वॉइस|वॉइसओवर)$/iu,
-  script: /^(script|likho|write|text|लिखो|टेक्स्ट|स्क्रिप्ट)$/iu,
+  edit: /^(captions?|कैप्शन|कैप्शंस|editing|edit|editor|timeline|cuts?|एडिटिंग|एडिटर|कट्स|एडिट|टाइमलाइन)$/iu,
+  voice: /^(sound|साउंड|voice|voiceover|वाइस|record|recording|mic|audio|bolo|आवाज़|आवाज|बोलो|रिकॉर्ड|रिकॉर्डिंग|ऑडियो|वॉइस|वॉइसओवर)$/iu,
+  script: /^(script|शब्द|words|likho|write|text|लिखो|टेक्स्ट|स्क्रिप्ट)$/iu,
   upload: /^(upload|अपलोड)$/iu,
   download: /^(download|डाउनलोड)$/iu,
   devices: /^(desktop|mobile|laptop|फोन|मोबाइल|डेस्कटॉप|लैपटॉप)$/iu,
   offer: /^(free|मुफ्त|मुफ़्त|फ्री|फ़्री)$/iu,
-  reel: /^(viral|वायरल|reels?|videos?|रील|रील्स|वीडियो)$/iu,
-  clock: /^(minutes?|seconds?|hours?|मिनट|सेकंड|घंटे|घंटों)$/iu,
+  reel: /^(viral|वायरल|reels?|videos?|ग्राफिक्स|graphics|रील|रील्स|वीडियो)$/iu,
+  clock: /^(minutes?|seconds?|hours?|मिनट|सेकंड|सेकेंड|घंटे|घंटों)$/iu,
   chart: /^(growth|sales|revenue|profit|बिक्री|मुनाफा|विकास)$/iu,
   book: /^(book|study|learn|किताब|पढ़ाई|सीखो)$/iu,
   heart: /^(heart|love|दिल|प्यार)$/iu,
@@ -32,7 +32,7 @@ export type Motif = keyof typeof motifs;
 export interface Cue { ms: number; motif?: Motif; variation?: number; word: string; sound: SfxKind }
 const cache = new WeakMap<ScenePlan, Cue[]>();
 
-function match(word: string) {
+export function match(word: string) {
   const key = word.normalize().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
   return motifNames.find(name => motifs[name].test(key));
 }
@@ -46,6 +46,20 @@ export function motionCues(plan: ScenePlan): Cue[] {
   for (const scene of plan.scenes) {
     const inside = (ms: number) => ms >= scene.startMs && ms < scene.endMs;
     const words = (plan.motionWords ?? plan.words)?.filter(w => inside(w.startMs)) ?? [];
+    if (scene.beats?.length && !scene.showProduct && scene.kind!=='closing') {
+      for(const beat of scene.beats){
+        if(!inside(beat.ms)) continue;
+        const word=words.find(w=>w.startMs===beat.ms)?.word??'';
+        cues.push({ms:beat.ms,motif:beat.illustration,word,
+          sound:beat.illustration ? beat.illustration==='offer'?'chime':beat.illustration==='clock'?'tick':'click':'none'});
+      }
+      continue;
+    }
+    if (scene.focusMs != null && inside(scene.focusMs)) {
+      const word=words.find(w=>w.startMs===scene.focusMs)?.word??'';
+      cues.push({ms:scene.focusMs,motif:scene.illustration,word,sound:scene.sfx});
+      continue;
+    }
     const events = words.length ? words : plan.captions.filter(c => inside(c.startMs)).map(c => ({
       startMs: c.startMs, word: c.text.split(/\s+/).find(match) || c.text
     }));
@@ -89,8 +103,10 @@ export function motionCues(plan: ScenePlan): Cue[] {
       entry.sound='none';
     }
   }
+  let offerIndex=0;
   let reelIndex = 0;
   for (const cue of cues) {
+    if(cue.motif==='offer') cue.variation=offerIndex++;
     if (cue.motif === 'reel') cue.variation = reelIndex++ % 3;
     if (cue.ms - lastSound < 950) cue.sound = 'none';
     if (cue.sound !== 'none') lastSound = cue.ms;
