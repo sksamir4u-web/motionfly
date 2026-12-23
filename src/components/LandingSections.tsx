@@ -17,6 +17,7 @@ import {
   HERO_STUDIO_IMAGE,
   SAMPLE_BUSINESS_IMAGE,
   SAMPLE_HINDI_IMAGE,
+  type FeatureVideosSettings,
   type SampleVideo,
   type SubscriptionPlan,
 } from '../lib/defaults.ts';
@@ -25,6 +26,7 @@ import type { BannerTargetTab } from './AllInOneBanner.tsx';
 interface LandingSectionsProps {
   plans: SubscriptionPlan[];
   samples: SampleVideo[];
+  featureVideos?: FeatureVideosSettings;
   onStartFree: () => void;
   onOpenMode: (tab: BannerTargetTab) => void;
   onBuyPlan: (planId: string) => void;
@@ -448,12 +450,14 @@ function RawVideoEditDemo() {
 export function LandingSections({
   plans,
   samples,
+  featureVideos,
   onStartFree,
   onOpenMode,
   onBuyPlan,
 }: LandingSectionsProps) {
   const [activeFeatureIdx, setActiveFeatureIdx] = useState(0);
   const [featurePaused, setFeaturePaused] = useState(false);
+  const [failedSpotlightUrls, setFailedSpotlightUrls] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (featurePaused) return;
@@ -470,6 +474,16 @@ export function LandingSections({
   }, [featurePaused]);
 
   const activeFeature = CORE_FEATURES[activeFeatureIdx];
+  const rawSpotlightUrl =
+    activeFeature.id === 'script'
+      ? featureVideos?.scriptVideoUrl
+      : activeFeature.id === 'audio'
+      ? featureVideos?.audioVideoUrl
+      : featureVideos?.rawVideoUrl;
+  const activeSpotlightUrl =
+    rawSpotlightUrl && /^https?:\/\//i.test(rawSpotlightUrl.trim()) && !failedSpotlightUrls[rawSpotlightUrl.trim()]
+      ? rawSpotlightUrl.trim()
+      : '';
 
   return (
     <div className="space-y-16 sm:space-y-20 pb-16">
@@ -615,11 +629,31 @@ export function LandingSections({
                 </div>
               </div>
 
-              {/* Right Live Animated Preview */}
+              {/* Right Live Auto-Play Video (when configured in Admin) or Animated Preview */}
               <div className="lg:col-span-5 flex items-center justify-center">
-                {activeFeature.id === 'script' && <TextToVideoDemo />}
-                {activeFeature.id === 'audio' && <AudioToVideoDemo />}
-                {activeFeature.id === 'raw_video' && <RawVideoEditDemo />}
+                {activeSpotlightUrl ? (
+                  <div className="relative w-full max-w-[270px] aspect-[9/16] rounded-[26px] border border-white/20 bg-[#0B0E1D] shadow-2xl overflow-hidden">
+                    <video
+                      key={activeSpotlightUrl}
+                      src={activeSpotlightUrl}
+                      autoPlay
+                      muted
+                      loop
+                      playsInline
+                      preload="auto"
+                      onError={() =>
+                        setFailedSpotlightUrls((prev) => ({ ...prev, [activeSpotlightUrl]: true }))
+                      }
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                ) : (
+                  <>
+                    {activeFeature.id === 'script' && <TextToVideoDemo />}
+                    {activeFeature.id === 'audio' && <AudioToVideoDemo />}
+                    {activeFeature.id === 'raw_video' && <RawVideoEditDemo />}
+                  </>
+                )}
               </div>
             </div>
           </div>

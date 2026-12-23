@@ -40,6 +40,7 @@ import {
 import {
   ackBufferedInboundEmails,
   DEFAULT_APP_URL,
+  fetchResendReceivedEmails,
   getEffectiveEmailConfig,
   getPublicEmailStatus,
   listBufferedInboundEmails,
@@ -53,6 +54,7 @@ import {
   sendVideoReadyEmailViaResend,
   setRuntimeEmailConfig,
   SUPPORT_EMAIL,
+  verifyResendDomainsAndKey,
   verifyResendWebhookSignature,
 } from './adapters/resend.ts';
 import { store } from './store.ts';
@@ -220,7 +222,8 @@ export function createApiApp(): express.Express {
     express.json({
       limit: IS_VERCEL ? '4mb' : '2mb',
       verify: (req, _res, buf) => {
-        if ((req as express.Request).originalUrl?.startsWith('/api/webhooks/resend')) {
+        const target = `${(req as express.Request).originalUrl || ''} ${(req as express.Request).url || ''}`;
+        if (target.includes('/webhooks/resend')) {
           (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
         }
       },
@@ -715,6 +718,25 @@ export function createApiApp(): express.Express {
     res.json({ ok: true, ...getPublicEmailStatus(), webhookUrl });
   });
 
+  app.post('/api/admin/email/verify', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!(await isAdminAuthorized(req))) {
+      res.status(403).json({ ok: false, message: 'Admin authorization required.' });
+      return;
+    }
+    const parsed = z
+      .object({
+        apiKey: z.string().trim().max(200).optional(),
+      })
+      .safeParse(req.body || {});
+    const overrideKey = parsed.success && parsed.data.apiKey ? parsed.data.apiKey : undefined;
+    const result = await verifyResendDomainsAndKey(overrideKey);
+    res.status(result.ok ? 200 : 502).json({
+      ...result,
+      ...getPublicEmailStatus(),
+    });
+  });
+
   app.post('/api/admin/email/send', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!(await isAdminAuthorized(req))) {
@@ -728,6 +750,9 @@ export function createApiApp(): express.Express {
         bodyText: z.string().trim().min(1).max(20_000),
         attachSignature: z.boolean().optional(),
         replyTo: z.string().trim().max(120).optional(),
+        overrideApiKey: z.string().trim().max(200).optional(),
+        overrideFrom: z.string().trim().max(120).optional(),
+        overrideFromName: z.string().trim().max(80).optional(),
       })
       .safeParse(req.body);
 
@@ -736,17 +761,15 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const cfg = getEffectiveEmailConfig();
-    if (!cfg.outboundEnabled && cfg.apiKey) {
-      // Allow explicit send when API key is configured, while flagging outbound toggle status cleanly
-    }
-
     const sent = await sendEmailViaResend({
       to: parsed.data.to,
       subject: parsed.data.subject,
       bodyText: parsed.data.bodyText,
       attachSignature: parsed.data.attachSignature,
       replyTo: parsed.data.replyTo,
+      overrideApiKey: parsed.data.overrideApiKey || undefined,
+      overrideFrom: parsed.data.overrideFrom || undefined,
+      overrideFromName: parsed.data.overrideFromName || undefined,
     });
 
     if (!sent.ok) {
@@ -785,7 +808,7 @@ export function createApiApp(): express.Express {
     const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
     const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
     const resolvedAppUrl =
-      parsed.data.appUrl || (rawHost ? `${proto}://${rawHost}` : 'https://motionfly-ten.vercel.app');
+      parsed.data.appUrl || (rawHost ? `${proto}://${rawHost}` : DEFAULT_APP_URL);
 
     const sent = await sendTrialCreditCongratsEmailViaResend({
       to: parsed.data.toEmail,
@@ -838,7 +861,7 @@ export function createApiApp(): express.Express {
     const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
     const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
     const resolvedAppUrl =
-      parsed.data.appUrl || (rawHost ? `${proto}://${rawHost}` : 'https://motionfly-ten.vercel.app');
+      parsed.data.appUrl || (rawHost ? `${proto}://${rawHost}` : DEFAULT_APP_URL);
 
     const sent =
       parsed.data.kind === 'plan'
@@ -876,13 +899,50 @@ export function createApiApp(): express.Express {
     res.json({ ok: true, emailed: true, id: sent.id });
   });
 
+  const handleSyncInbound = async (req: express.Request, res: express.Response, overrideApiKey?: string) => {
+    const buffered = listBufferedInboundEmails();
+    const receiving = await fetchResendReceivedEmails(overrideApiKey, 20);
+
+    const seen = new Set<string>();
+    const merged = [...buffered];
+    for (const m of buffered) {
+      if (m.resendId) seen.add(m.resendId);
+    }
+    if (receiving.ok) {
+      for (const m of receiving.messages) {
+        if (m.resendId && seen.has(m.resendId)) continue;
+        if (m.resendId) seen.add(m.resendId);
+        merged.push(m);
+      }
+    }
+
+    res.json({
+      ok: true,
+      messages: merged,
+      webhookBufferedCount: buffered.length,
+      receivingCount: receiving.ok ? receiving.messages.length : 0,
+      receivingError: receiving.ok ? undefined : receiving.error,
+    });
+  };
+
   app.get('/api/admin/email/inbound', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!(await isAdminAuthorized(req))) {
       res.status(403).json({ ok: false, message: 'Admin authorization required.' });
       return;
     }
-    res.json({ ok: true, messages: listBufferedInboundEmails() });
+    await handleSyncInbound(req, res);
+  });
+
+  app.post('/api/admin/email/inbound/sync', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!(await isAdminAuthorized(req))) {
+      res.status(403).json({ ok: false, message: 'Admin authorization required.' });
+      return;
+    }
+    const parsed = z.object({ apiKey: z.string().trim().max(200).optional() }).safeParse(req.body || {});
+    const overrideKey = parsed.success && parsed.data.apiKey ? parsed.data.apiKey : undefined;
+    await handleSyncInbound(req, res, overrideKey);
   });
 
   app.post('/api/admin/email/inbound/ack', async (req, res) => {
@@ -907,21 +967,43 @@ export function createApiApp(): express.Express {
     const rawBody = (req as express.Request & { rawBody?: string }).rawBody || JSON.stringify(req.body || {});
 
     if (cfg.webhookSecret) {
+      const svixId =
+        typeof req.headers['svix-id'] === 'string'
+          ? req.headers['svix-id']
+          : typeof req.headers['webhook-id'] === 'string'
+          ? req.headers['webhook-id']
+          : undefined;
+      const svixTimestamp =
+        typeof req.headers['svix-timestamp'] === 'string'
+          ? req.headers['svix-timestamp']
+          : typeof req.headers['webhook-timestamp'] === 'string'
+          ? req.headers['webhook-timestamp']
+          : undefined;
+      const svixSignature =
+        typeof req.headers['svix-signature'] === 'string'
+          ? req.headers['svix-signature']
+          : typeof req.headers['webhook-signature'] === 'string'
+          ? req.headers['webhook-signature']
+          : undefined;
+
       const valid = verifyResendWebhookSignature({
         rawBody,
-        svixId: typeof req.headers['svix-id'] === 'string' ? req.headers['svix-id'] : undefined,
-        svixTimestamp: typeof req.headers['svix-timestamp'] === 'string' ? req.headers['svix-timestamp'] : undefined,
-        svixSignature: typeof req.headers['svix-signature'] === 'string' ? req.headers['svix-signature'] : undefined,
+        svixId,
+        svixTimestamp,
+        svixSignature,
         secret: cfg.webhookSecret,
       });
       if (!valid) {
-        res.status(401).json({ ok: false, message: 'Invalid webhook signature.' });
+        res.status(401).json({
+          ok: false,
+          message: 'Invalid webhook signature. Verify RESEND_WEBHOOK_SECRET in Vercel matches this webhook endpoint signing secret.',
+        });
         return;
       }
     } else {
       res.status(503).json({
         ok: false,
-        message: 'RESEND_WEBHOOK_SECRET is not configured yet.',
+        message: 'RESEND_WEBHOOK_SECRET is not configured in server environment variables.',
       });
       return;
     }

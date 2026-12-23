@@ -208,13 +208,16 @@ service cloud.firestore {
           'signatureAddress', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'fromName', 'fromEmail', 'replyTo', 'inboundEnabled', 'outboundEnabled',
+          'fromName', 'fromEmail', 'updatesFromName', 'updatesFromEmail', 'replyTo',
+          'inboundEnabled', 'outboundEnabled',
           'signatureEnabled', 'signatureLayout', 'signatureColor', 'signatureLogoUrl',
           'signatureBusinessName', 'signatureTagline', 'signaturePhone', 'signatureEmail',
           'signatureWebsite', 'signatureAddress', 'updatedAt'
         ])
         && data.fromName is string && data.fromName.size() <= 80
         && data.fromEmail is string && data.fromEmail.size() <= 120
+        && (!('updatesFromName' in data) || (data.updatesFromName is string && data.updatesFromName.size() <= 80))
+        && (!('updatesFromEmail' in data) || (data.updatesFromEmail is string && data.updatesFromEmail.size() <= 120))
         && data.replyTo is string && data.replyTo.size() <= 120
         && data.inboundEnabled is bool
         && data.outboundEnabled is bool
@@ -228,6 +231,15 @@ service cloud.firestore {
         && data.signatureEmail is string && data.signatureEmail.size() <= 120
         && data.signatureWebsite is string && data.signatureWebsite.size() <= 120
         && data.signatureAddress is string && data.signatureAddress.size() <= 260
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFeatureVideosPublic(data) {
+      return data.keys().hasAll(['scriptVideoUrl', 'audioVideoUrl', 'rawVideoUrl', 'updatedAt'])
+        && data.keys().hasOnly(['scriptVideoUrl', 'audioVideoUrl', 'rawVideoUrl', 'updatedAt'])
+        && data.scriptVideoUrl is string && data.scriptVideoUrl.size() <= 600
+        && data.audioVideoUrl is string && data.audioVideoUrl.size() <= 600
+        && data.rawVideoUrl is string && data.rawVideoUrl.size() <= 600
         && data.updatedAt is timestamp;
     }
 
@@ -519,15 +531,16 @@ service cloud.firestore {
       allow update: if false;
     }
 
-    // ---- Public Payment Gateway Settings & Admin Email Config ----
+    // ---- Public Payment Gateway Settings, Spotlight Videos & Admin Email Config ----
     match /settings/{settingId} {
-      allow get: if settingId == 'paymentPublic' || (settingId == 'emailPublic' && isAdmin());
+      allow get: if settingId == 'paymentPublic' || settingId == 'featureVideos' || (settingId == 'emailPublic' && isAdmin());
       allow list: if false;
       allow create, update: if isAdmin() && incoming().updatedAt == request.time && (
         (settingId == 'paymentPublic' && isValidPaymentSettingsPublic(incoming())) ||
+        (settingId == 'featureVideos' && isValidFeatureVideosPublic(incoming())) ||
         (settingId == 'emailPublic' && isValidEmailSettingsPublic(incoming()))
       );
-      allow delete: if (settingId == 'paymentPublic' || settingId == 'emailPublic') && isAdmin();
+      allow delete: if (settingId == 'paymentPublic' || settingId == 'featureVideos' || settingId == 'emailPublic') && isAdmin();
     }
 
     // ---- Admin-Only Payment & Email Secrets (strictly isolated from non-admins) ----

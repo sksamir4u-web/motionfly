@@ -221,6 +221,17 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
   const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [testToEmail, setTestToEmail] = useState('support@motionflyai.com');
   const [sendingTest, setSendingTest] = useState(false);
+  const [serverKeyStatus, setServerKeyStatus] = useState<{
+    apiKeySource?: 'env' | 'runtime' | 'missing';
+    webhookSecretSource?: 'env' | 'runtime' | 'missing';
+    isServerless?: boolean;
+  }>({});
+  const [verifyingResend, setVerifyingResend] = useState(false);
+  const [verifyReport, setVerifyReport] = useState<{
+    ok: boolean;
+    message: string;
+    domains?: Array<{ name: string; status: string }>;
+  } | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   const authHeaders = async (): Promise<HeadersInit> => {
@@ -255,9 +266,19 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
           credentials: 'same-origin',
           headers,
         });
-        const statusData = (await statusRes.json().catch(() => ({}))) as { webhookUrl?: string };
-        if (active && statusData.webhookUrl) {
-          setWebhookUrl(statusData.webhookUrl);
+        const statusData = (await statusRes.json().catch(() => ({}))) as {
+          webhookUrl?: string;
+          apiKeySource?: 'env' | 'runtime' | 'missing';
+          webhookSecretSource?: 'env' | 'runtime' | 'missing';
+          isServerless?: boolean;
+        };
+        if (active) {
+          if (statusData.webhookUrl) setWebhookUrl(statusData.webhookUrl);
+          setServerKeyStatus({
+            apiKeySource: statusData.apiKeySource,
+            webhookSecretSource: statusData.webhookSecretSource,
+            isServerless: statusData.isServerless,
+          });
         }
       } catch {
         // Fallback webhook URL from window origin
@@ -339,12 +360,16 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
     setSyncingInbound(true);
     try {
       const headers = await authHeaders();
-      const res = await fetch('/api/admin/email/inbound', {
+      const res = await fetch('/api/admin/email/inbound/sync', {
+        method: 'POST',
         credentials: 'same-origin',
         headers,
+        body: JSON.stringify({ apiKey: resendApiKey.trim() || undefined }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
+        message?: string;
+        receivingError?: string;
         messages?: Array<{
           id: string;
           resendId: string;
@@ -355,9 +380,17 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
           bodyText: string;
         }>;
       };
+      if (!res.ok) {
+        flash('err', data.message || 'Could not sync incoming emails.');
+        return;
+      }
       const items = data.messages || [];
       if (!items.length) {
-        flash('ok', 'Inbox is up to date — no new webhook emails waiting.');
+        if (data.receivingError) {
+          flash('err', `Resend Inbox check: ${data.receivingError}`);
+        } else {
+          flash('ok', 'Inbox is up to date — no new received emails waiting.');
+        }
         return;
       }
       if (!isAdmin) {
@@ -365,9 +398,16 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
         return;
       }
 
+      const existingResendIds = new Set(emails.map((e) => e.resendId).filter(Boolean));
+      const newItems = items.filter((m) => !m.resendId || !existingResendIds.has(m.resendId));
+      if (!newItems.length) {
+        flash('ok', `Inbox is up to date (${items.length} checked, no new mail).`);
+        return;
+      }
+
       const batch = writeBatch(db);
       const ackIds: string[] = [];
-      for (const m of items) {
+      for (const m of newItems) {
         const emailId = `in_${m.resendId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || Date.now()}`;
         batch.set(doc(db, 'emails', emailId), {
           id: emailId,
@@ -392,11 +432,47 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
         headers,
         body: JSON.stringify({ ids: ackIds }),
       }).catch(() => {});
-      flash('ok', `Synced ${items.length} incoming email${items.length === 1 ? '' : 's'} into Inbox.`);
+      flash('ok', `Synced ${newItems.length} new email${newItems.length === 1 ? '' : 's'} into Inbox.`);
     } catch {
-      flash('err', 'Failed to sync incoming webhook emails.');
+      flash('err', 'Failed to sync incoming emails.');
     } finally {
       setSyncingInbound(false);
+    }
+  };
+
+  const handleVerifyResend = async () => {
+    setVerifyingResend(true);
+    setVerifyReport(null);
+    try {
+      const headers = await authHeaders();
+      const res = await fetch('/api/admin/email/verify', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: JSON.stringify({ apiKey: resendApiKey.trim() || undefined }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        message?: string;
+        domains?: Array<{ name: string; status: string }>;
+        apiKeySource?: 'env' | 'runtime' | 'missing';
+        webhookSecretSource?: 'env' | 'runtime' | 'missing';
+        isServerless?: boolean;
+      };
+      setServerKeyStatus({
+        apiKeySource: data.apiKeySource,
+        webhookSecretSource: data.webhookSecretSource,
+        isServerless: data.isServerless,
+      });
+      setVerifyReport({
+        ok: Boolean(res.ok && data.ok),
+        message: data.message || `Server returned HTTP ${res.status}.`,
+        domains: data.domains,
+      });
+    } catch {
+      setVerifyReport({ ok: false, message: 'Network error while verifying Resend connection.' });
+    } finally {
+      setVerifyingResend(false);
     }
   };
 
@@ -445,8 +521,23 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
           },
         }),
       });
-      const apiData = (await apiRes.json().catch(() => ({}))) as { webhookUrl?: string };
+      const apiData = (await apiRes.json().catch(() => ({}))) as {
+        webhookUrl?: string;
+        message?: string;
+        apiKeySource?: 'env' | 'runtime' | 'missing';
+        webhookSecretSource?: 'env' | 'runtime' | 'missing';
+        isServerless?: boolean;
+      };
       if (apiData.webhookUrl) setWebhookUrl(apiData.webhookUrl);
+      setServerKeyStatus({
+        apiKeySource: apiData.apiKeySource,
+        webhookSecretSource: apiData.webhookSecretSource,
+        isServerless: apiData.isServerless,
+      });
+      if (!apiRes.ok) {
+        flash('err', apiData.message || `Server rejected email config (HTTP ${apiRes.status}).`);
+        return;
+      }
 
       if (isAdmin) {
         const batch = writeBatch(db);
@@ -516,6 +607,9 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
           bodyText: params.bodyText.trim(),
           attachSignature: params.attachSignature,
           replyTo: settings.replyTo || undefined,
+          overrideApiKey: resendApiKey.trim() || undefined,
+          overrideFrom: settings.fromEmail.trim() || undefined,
+          overrideFromName: settings.fromName.trim() || undefined,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; id?: string; message?: string };
@@ -902,7 +996,7 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
               </div>
               <div className="w-full rounded-xl bg-[#F0FDFA] border border-[#0D9488]/25 px-4 py-3 text-xs text-[#0F766E] flex flex-wrap items-center gap-x-4 gap-y-1.5">
                 <strong className="font-extrabold">
-                  Auto-Emails Wired ({resendApiKey.trim() ? 'Ready / Active' : 'Waiting for API Key'}) — Sent from {settings.updatesFromEmail || 'no-reply@motionflyai.com'}:
+                  Auto-Emails Wired ({serverKeyStatus.apiKeySource === 'env' ? 'Live via Vercel Env' : resendApiKey.trim() ? 'Saved in Admin (add to Vercel Env for cold starts)' : 'Waiting for API Key'}) — Sent from {settings.updatesFromEmail || 'no-reply@motionflyai.com'}:
                 </strong>
                 <span>✓ Video Ready (with Download CTA)</span>
                 <span>✓ Plan Purchase Confirmation</span>
@@ -910,6 +1004,48 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
                 <span>✓ Bonus Trial Congratulations</span>
                 <span>✓ Support Auto-Reply + Alert to support@motionflyai.com</span>
               </div>
+
+              {(serverKeyStatus.apiKeySource !== 'env' || serverKeyStatus.webhookSecretSource !== 'env') && (
+                <div className="w-full rounded-xl bg-[#FFFBEB] border border-[#F59E0B]/40 px-4 py-3 text-xs text-[#92400E] space-y-1">
+                  <p className="font-extrabold">
+                    Permanent Fix Required on Vercel (Serverless Cold-Start Warning):
+                  </p>
+                  <p className="leading-relaxed">
+                    Background emails (Video Ready, Support Auto-Reply) and Resend Webhooks run on separate serverless instances.
+                    Add these Environment Variables in <strong>Vercel → Project Settings → Environment Variables</strong> and redeploy:
+                    {' '}
+                    <span className="font-mono font-bold">
+                      {serverKeyStatus.apiKeySource !== 'env' ? 'RESEND_API_KEY ' : ''}
+                      {serverKeyStatus.webhookSecretSource !== 'env' ? 'RESEND_WEBHOOK_SECRET ' : ''}
+                      RESEND_FROM_EMAIL=support@motionflyai.com RESEND_UPDATES_FROM_EMAIL=no-reply@motionflyai.com
+                    </span>
+                  </p>
+                </div>
+              )}
+
+              {verifyReport && (
+                <div
+                  className={`w-full rounded-xl border px-4 py-3 text-xs space-y-1.5 ${
+                    verifyReport.ok
+                      ? 'bg-[#ECFDF5] border-[#6EE7B7] text-[#065F46]'
+                      : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                  }`}
+                >
+                  <p className="font-bold">{verifyReport.message}</p>
+                  {verifyReport.domains && verifyReport.domains.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {verifyReport.domains.map((d) => (
+                        <span
+                          key={d.name}
+                          className="inline-flex items-center gap-1 rounded-md bg-white/80 border border-current/20 px-2 py-0.5 font-mono text-[11px]"
+                        >
+                          {d.name}: <strong>{d.status}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -1078,6 +1214,14 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
                   className="min-h-[40px] px-3.5 rounded-xl border border-[#3730A3]/30 text-[#3730A3] hover:bg-[#EEF2FF] text-xs font-bold cursor-pointer"
                 >
                   {sendingTest ? 'Sending…' : 'Send Test'}
+                </button>
+                <button
+                  type="button"
+                  disabled={verifyingResend}
+                  onClick={() => void handleVerifyResend()}
+                  className="min-h-[40px] px-3.5 rounded-xl border border-[#0D9488]/40 text-[#0F766E] hover:bg-[#F0FDFA] text-xs font-bold cursor-pointer"
+                >
+                  {verifyingResend ? 'Checking…' : 'Check Key & Domain'}
                 </button>
               </div>
               <button

@@ -145,6 +145,18 @@
       },
       "required": ["razorpayKeySecret", "payuMerchantSalt", "updatedAt"]
     },
+    "FeatureVideosPublic": {
+      "title": "Feature Spotlight Videos Public",
+      "description": "Publicly readable auto-play spotlight video URLs managed by admins for Text to Video, Audio to Video, and AI Video Edit.",
+      "type": "object",
+      "properties": {
+        "scriptVideoUrl": { "type": "string", "maxLength": 600 },
+        "audioVideoUrl": { "type": "string", "maxLength": 600 },
+        "rawVideoUrl": { "type": "string", "maxLength": 600 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["scriptVideoUrl", "audioVideoUrl", "rawVideoUrl", "updatedAt"]
+    },
     "TrialRequest": {
       "title": "Trial Request",
       "description": "One-time user request for 1 bonus Full HD trial video credit with notification opt-in status.",
@@ -196,7 +208,7 @@
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/PaymentSettingsPublic" },
-      "description": "Public non-secret app settings (paymentPublic only)."
+      "description": "App settings documents (paymentPublic, featureVideos, and admin-only emailPublic)."
     },
     "/adminSecrets/{secretId}": {
       "schema": { "$ref": "#/entities/PaymentSecretsAdmin" },

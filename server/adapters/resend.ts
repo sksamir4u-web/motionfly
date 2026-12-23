@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 
 export const SUPPORT_EMAIL = 'support@motionflyai.com';
 export const NO_REPLY_EMAIL = 'no-reply@motionflyai.com';
-export const DEFAULT_APP_URL = 'https://motionfly-ten.vercel.app';
+export const DEFAULT_APP_URL = 'https://motionflyai.com';
 
 export type SignatureLayout = 'side-by-side' | 'stacked' | 'minimal';
 
@@ -131,10 +131,31 @@ export function getEffectiveEmailConfig(): RuntimeEmailConfig {
 
 export function getPublicEmailStatus() {
   const cfg = getEffectiveEmailConfig();
+  const envApiKey = Boolean(String(process.env.RESEND_API_KEY || '').trim());
+  const envWebhookSecret = Boolean(String(process.env.RESEND_WEBHOOK_SECRET || '').trim());
+  const envFromEmail = Boolean(String(process.env.RESEND_FROM_EMAIL || '').trim());
+  const envUpdatesFromEmail = Boolean(String(process.env.RESEND_UPDATES_FROM_EMAIL || '').trim());
+
+  const apiKeySource: 'env' | 'runtime' | 'missing' = envApiKey
+    ? 'env'
+    : runtimeConfig.apiKey
+    ? 'runtime'
+    : 'missing';
+  const webhookSecretSource: 'env' | 'runtime' | 'missing' = envWebhookSecret
+    ? 'env'
+    : runtimeConfig.webhookSecret
+    ? 'runtime'
+    : 'missing';
+
   return {
     configured: Boolean(cfg.apiKey && (cfg.fromEmail || cfg.updatesFromEmail)),
     apiKeyConfigured: Boolean(cfg.apiKey),
+    apiKeySource,
     webhookSecretConfigured: Boolean(cfg.webhookSecret),
+    webhookSecretSource,
+    envFromEmail,
+    envUpdatesFromEmail,
+    isServerless: Boolean(process.env.VERCEL),
     fromName: cfg.fromName,
     fromEmail: cfg.fromEmail || SUPPORT_EMAIL,
     updatesFromName: cfg.updatesFromName || 'MotionFly AI',
@@ -341,11 +362,20 @@ async function dispatchResendPayload(payload: Record<string, unknown>, overrideA
       },
       body: JSON.stringify(payload),
     });
-    const data = (await res.json().catch(() => ({}))) as { id?: string; message?: string };
+    const data = (await res.json().catch(() => ({}))) as { id?: string; message?: string; name?: string };
     if (!res.ok) {
+      const rawMsg = data.message || `Resend returned HTTP ${res.status}.`;
+      let hint = '';
+      if (res.status === 401) {
+        hint = ' Check that RESEND_API_KEY is valid and starts with "re_".';
+      } else if (res.status === 403 && /domain|verify|from/i.test(rawMsg)) {
+        hint = ' Verify motionflyai.com DNS records in Resend → Domains.';
+      } else if (res.status === 422) {
+        hint = ' Check that From Email belongs to your verified Resend domain.';
+      }
       return {
         ok: false,
-        error: data.message || `Resend returned HTTP ${res.status}.`,
+        error: `${rawMsg}${hint}`,
       };
     }
     return { ok: true, id: data.id };
@@ -1017,5 +1047,216 @@ export function ackBufferedInboundEmails(ids: string[]): void {
     if (idSet.has(inboundBuffer[i].id) || idSet.has(inboundBuffer[i].resendId)) {
       inboundBuffer.splice(i, 1);
     }
+  }
+}
+
+export interface ResendDomainStatus {
+  id?: string;
+  name: string;
+  status: string;
+  region?: string;
+}
+
+export async function verifyResendDomainsAndKey(overrideApiKey?: string): Promise<{
+  ok: boolean;
+  httpStatus?: number;
+  message: string;
+  domains: ResendDomainStatus[];
+  fromDomain?: string;
+  fromDomainVerified?: boolean;
+  updatesDomain?: string;
+  updatesDomainVerified?: boolean;
+}> {
+  const cfg = getEffectiveEmailConfig();
+  const apiKey = (overrideApiKey || cfg.apiKey).trim();
+  const fromEmail = (cfg.fromEmail || SUPPORT_EMAIL).trim();
+  const updatesEmail = (cfg.updatesFromEmail || NO_REPLY_EMAIL).trim();
+  const fromDomain = fromEmail.split('@')[1]?.toLowerCase() || '';
+  const updatesDomain = updatesEmail.split('@')[1]?.toLowerCase() || '';
+
+  if (!apiKey) {
+    return {
+      ok: false,
+      message: 'RESEND_API_KEY is missing. Add it in Vercel Environment Variables and redeploy.',
+      domains: [],
+      fromDomain,
+      updatesDomain,
+    };
+  }
+
+  try {
+    const res = await fetch('https://api.resend.com/domains', {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      data?: Array<{ id?: string; name?: string; status?: string; region?: string }>;
+      message?: string;
+      name?: string;
+    };
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        httpStatus: res.status,
+        message:
+          payload.name === 'restricted_api_key' || /restricted/i.test(payload.message || '')
+            ? 'API key is restricted to "Sending access" only. It can send mail, but cannot check domain status or read received emails. Use a "Full access" key in Resend if you want Inbox sync.'
+            : payload.message || `Resend returned HTTP ${res.status} when checking API key.`,
+        domains: [],
+        fromDomain,
+        updatesDomain,
+      };
+    }
+
+    const domains: ResendDomainStatus[] = (payload.data || []).map((d) => ({
+      id: d.id,
+      name: String(d.name || '').toLowerCase(),
+      status: String(d.status || 'unknown'),
+      region: d.region,
+    }));
+
+    const isVerified = (targetDomain: string) =>
+      Boolean(
+        targetDomain &&
+          domains.some((d) => d.name === targetDomain && d.status.toLowerCase() === 'verified')
+      );
+
+    const fromDomainVerified = isVerified(fromDomain);
+    const updatesDomainVerified = isVerified(updatesDomain);
+
+    let message = 'Resend API key is valid!';
+    if (domains.length === 0) {
+      message = 'API key works, but NO sending domain is added in Resend → Domains yet. Add & verify motionflyai.com.';
+    } else if (!fromDomainVerified || !updatesDomainVerified) {
+      const missing = [
+        !fromDomainVerified ? fromDomain : '',
+        !updatesDomainVerified && updatesDomain !== fromDomain ? updatesDomain : '',
+      ]
+        .filter(Boolean)
+        .join(', ');
+      message = `API key works, but domain "${missing}" is NOT verified yet in Resend → Domains.`;
+    } else {
+      message = `Connected! Both API key and "${fromDomain}" are verified and ready to send.`;
+    }
+
+    return {
+      ok: true,
+      httpStatus: res.status,
+      message,
+      domains,
+      fromDomain,
+      fromDomainVerified,
+      updatesDomain,
+      updatesDomainVerified,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Network error connecting to Resend API.',
+      domains: [],
+      fromDomain,
+      updatesDomain,
+    };
+  }
+}
+
+export async function fetchResendReceivedEmails(
+  overrideApiKey?: string,
+  limit = 20
+): Promise<{ ok: boolean; messages: BufferedInboundEmail[]; error?: string }> {
+  const cfg = getEffectiveEmailConfig();
+  const apiKey = (overrideApiKey || cfg.apiKey).trim();
+  if (!apiKey) {
+    return { ok: false, messages: [], error: 'RESEND_API_KEY is missing.' };
+  }
+
+  try {
+    const listRes = await fetch(`https://api.resend.com/emails/receiving?limit=${Math.min(50, Math.max(1, limit))}`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    const listData = (await listRes.json().catch(() => ({}))) as {
+      data?: Array<{
+        id?: string;
+        from?: string;
+        to?: string[] | string;
+        subject?: string;
+        created_at?: string;
+        text?: string;
+      }>;
+      message?: string;
+    };
+
+    if (!listRes.ok) {
+      return {
+        ok: false,
+        messages: [],
+        error: listData.message || `Resend receiving API returned HTTP ${listRes.status}.`,
+      };
+    }
+
+    const rawItems = Array.isArray(listData.data) ? listData.data : [];
+    const results: BufferedInboundEmail[] = [];
+
+    for (const item of rawItems.slice(0, 15)) {
+      const emailId = String(item.id || '').trim();
+      if (!emailId) continue;
+
+      let bodyText = String(item.text || '').trim();
+      let fromRaw = String(item.from || 'unknown@sender');
+      let toRaw = Array.isArray(item.to) ? String(item.to[0] || '') : String(item.to || '');
+      let subject = String(item.subject || '(No subject)');
+
+      if (!bodyText) {
+        try {
+          const detailRes = await fetch(
+            `https://api.resend.com/emails/receiving/${encodeURIComponent(emailId)}`,
+            { headers: { Authorization: `Bearer ${apiKey}` } }
+          );
+          if (detailRes.ok) {
+            const detail = (await detailRes.json().catch(() => ({}))) as {
+              text?: string;
+              html?: string;
+              from?: string;
+              to?: string[] | string;
+              subject?: string;
+            };
+            bodyText =
+              String(detail.text || '').trim() ||
+              String(detail.html || '')
+                .replace(/<[^>]+>/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+            if (detail.from) fromRaw = String(detail.from);
+            if (detail.to) toRaw = Array.isArray(detail.to) ? String(detail.to[0] || '') : String(detail.to);
+            if (detail.subject) subject = String(detail.subject);
+          }
+        } catch {
+          // Keep metadata even if body fetch failed
+        }
+      }
+
+      const nameMatch = fromRaw.match(/^(.*?)<([^>]+)>/);
+      const fromName = nameMatch ? nameMatch[1].trim().replace(/^"|"$/g, '') : fromRaw.split('@')[0];
+      const fromEmail = nameMatch ? nameMatch[2].trim() : fromRaw.trim();
+
+      results.push({
+        id: `rx_${emailId}`,
+        resendId: emailId.slice(0, 120),
+        fromEmail: fromEmail.slice(0, 160),
+        fromName: fromName.slice(0, 120),
+        toEmail: (toRaw || cfg.fromEmail || SUPPORT_EMAIL).slice(0, 160),
+        subject: subject.slice(0, 220),
+        bodyText: (bodyText || '(No text body)').slice(0, 20_000),
+        receivedAtIso: item.created_at || new Date().toISOString(),
+      });
+    }
+
+    return { ok: true, messages: results };
+  } catch (err) {
+    return {
+      ok: false,
+      messages: [],
+      error: err instanceof Error ? err.message : 'Network error reading Resend received emails.',
+    };
   }
 }

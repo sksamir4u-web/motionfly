@@ -104,6 +104,19 @@ export interface SampleVideo {
   updatedAt?: Timestamp | null;
 }
 
+export interface FeatureVideosSettings {
+  scriptVideoUrl: string;
+  audioVideoUrl: string;
+  rawVideoUrl: string;
+  updatedAt?: Timestamp | null;
+}
+
+export const DEFAULT_FEATURE_VIDEOS: Omit<FeatureVideosSettings, 'updatedAt'> = {
+  scriptVideoUrl: '',
+  audioVideoUrl: '',
+  rawVideoUrl: '',
+};
+
 export interface ContactMessage {
   id: string;
   name: string;
@@ -175,7 +188,7 @@ export const DEFAULT_EMAIL_SETTINGS: Omit<EmailSettingsPublic, 'updatedAt'> = {
   signatureTagline: 'All-in-One AI Video Studio',
   signaturePhone: '',
   signatureEmail: SUPPORT_EMAIL,
-  signatureWebsite: 'https://motionfly-ten.vercel.app',
+  signatureWebsite: 'https://motionflyai.com',
   signatureAddress: '',
 };
 

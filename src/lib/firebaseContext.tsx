@@ -39,10 +39,13 @@ import {
   handleFirestoreError,
   testFirestoreConnection,
 } from './firebase.ts';
+import firebaseConfig from '../../firebase-applet-config.json';
 import {
+  DEFAULT_FEATURE_VIDEOS,
   DEFAULT_PAYMENT_SETTINGS,
   DEFAULT_PLANS,
   DEFAULT_SAMPLES,
+  type FeatureVideosSettings,
   type PaymentSettingsPublic,
   type SampleVideo,
   type SubscriptionPlan,
@@ -67,6 +70,8 @@ interface FirebaseContextValue {
   authError: string | null;
   plans: SubscriptionPlan[];
   samples: SampleVideo[];
+  featureVideos: FeatureVideosSettings;
+  setFeatureVideosLocal: (next: Omit<FeatureVideosSettings, 'updatedAt'>) => void;
   paymentSettings: PaymentSettingsPublic;
   creditBonusNotice: { added: number; newBalance: number } | null;
   dismissCreditBonusNotice: () => void;
@@ -136,6 +141,10 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   const [samples, setSamples] = useState<SampleVideo[]>(
     DEFAULT_SAMPLES.map((s) => ({ ...s, createdAt: null, updatedAt: null }))
   );
+  const [featureVideos, setFeatureVideos] = useState<FeatureVideosSettings>({
+    ...DEFAULT_FEATURE_VIDEOS,
+    updatedAt: null,
+  });
   const [paymentSettings, setPaymentSettings] = useState<PaymentSettingsPublic>({
     ...DEFAULT_PAYMENT_SETTINGS,
     updatedAt: null,
@@ -241,6 +250,30 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         })
         .catch(() => {
           if (active) setPaymentSettings({ ...DEFAULT_PAYMENT_SETTINGS, updatedAt: null });
+        });
+    }
+
+    const cachedFeat = readCache<FeatureVideosSettings>('mf_feat_videos_cache_v1');
+    if (cachedFeat) {
+      setFeatureVideos(cachedFeat);
+    } else {
+      void getDoc(doc(db, 'settings', 'featureVideos'))
+        .then((snap) => {
+          if (!active) return;
+          if (snap.exists()) {
+            const raw = snap.data() as Partial<FeatureVideosSettings>;
+            const data: FeatureVideosSettings = {
+              scriptVideoUrl: String(raw.scriptVideoUrl || ''),
+              audioVideoUrl: String(raw.audioVideoUrl || ''),
+              rawVideoUrl: String(raw.rawVideoUrl || ''),
+              updatedAt: raw.updatedAt ?? null,
+            };
+            setFeatureVideos(data);
+            writeCache('mf_feat_videos_cache_v1', data);
+          }
+        })
+        .catch(() => {
+          // Keep empty fallback cleanly
         });
     }
 
@@ -470,7 +503,10 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       if (code === 'auth/popup-blocked') {
         setAuthError('Popup was blocked by your browser. Please allow popups for this site and try again.');
       } else if (code === 'auth/unauthorized-domain') {
-        setAuthError('This domain is not yet authorized in Firebase Auth. Add it in Firebase Console → Authentication → Settings → Authorized domains.');
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthError(
+          `Domain "${host}" is not authorized in Firebase project "${firebaseConfig.projectId}". Add "${host}" (without https://) under Firebase Console → Project "${firebaseConfig.projectId}" → Authentication → Settings → Authorized domains.`
+        );
       } else {
         const raw = err instanceof Error ? err.message : '';
         const friendly = raw.startsWith('{')
@@ -689,6 +725,16 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     return perm;
   }, []);
 
+  const setFeatureVideosLocal = useCallback((next: Omit<FeatureVideosSettings, 'updatedAt'>) => {
+    const merged: FeatureVideosSettings = { ...next, updatedAt: null };
+    setFeatureVideos(merged);
+    try {
+      localStorage.setItem('mf_feat_videos_cache_v1', JSON.stringify({ ts: Date.now(), data: merged }));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   const value = useMemo<FirebaseContextValue>(
     () => ({
       user,
@@ -700,6 +746,8 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       authError,
       plans,
       samples,
+      featureVideos,
+      setFeatureVideosLocal,
       paymentSettings,
       creditBonusNotice,
       dismissCreditBonusNotice,
@@ -726,6 +774,8 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       authError,
       plans,
       samples,
+      featureVideos,
+      setFeatureVideosLocal,
       paymentSettings,
       creditBonusNotice,
       dismissCreditBonusNotice,
