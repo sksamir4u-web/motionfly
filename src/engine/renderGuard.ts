@@ -58,10 +58,12 @@ export function recordFrames(options: {
   const {recorder,duration,signal,progress,clock,paint,cleanup,play} = options;
   return new Promise<void>((resolve,reject)=>{
     let done=false, stopping=false, frame=0, previous=-100, reported=-100;
+    let stopTimer: ReturnType<typeof setTimeout> | undefined;
     const finish = (error?: unknown) => {
       if (done) return;
       done=true;
       cancelAnimationFrame(frame);
+      clearTimeout(stopTimer);
       signal.removeEventListener('abort',abort);
       recorder.onstop=null;
       recorder.onerror=null;
@@ -88,14 +90,28 @@ export function recordFrames(options: {
         if (elapsed>=duration) {
           stopping=true;
           progress(1,'checking_video');
-          recorder.stop();
+          // Allow the browser encoder to capture the final painted frame + audio tail
+          // before closing the container.
+          stopTimer = setTimeout(() => {
+            if (done) return;
+            try {
+              if (recorder.state === 'recording') {
+                try { recorder.requestData(); } catch {}
+                recorder.stop();
+              } else {
+                finish();
+              }
+            } catch (error) { finish(error); }
+          }, 220);
           return;
         }
         frame=requestAnimationFrame(tick);
       } catch (error) { finish(error); }
     };
     try {
-      recorder.start(500);
+      // Do NOT pass a small timeslice (e.g. 500ms): fragmented MediaRecorder MP4 chunks
+      // frequently break moov duration metadata so players stop after ~1 second.
+      recorder.start();
       if (play) void play().catch(finish);
       frame=requestAnimationFrame(tick);
     } catch (error) { finish(error); }

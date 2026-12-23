@@ -52,6 +52,7 @@ import { VideoPreview } from './VideoPreview.tsx';
 import { VideoSourcesPanel } from './VideoSourcesPanel.tsx';
 import { useFirebase } from '../lib/firebaseContext.tsx';
 import { auth } from '../lib/firebase.ts';
+import { saveVideoBlob } from '../lib/videoStorage.ts';
 
 type ViewMode = 'create' | 'progress' | 'result';
 type InputTab = 'audio' | 'script' | 'raw_video';
@@ -815,9 +816,12 @@ export function StudioComposer({
     const a = document.createElement('a');
     a.href = url;
     a.download = `${safeName}.${ext}`;
+    a.rel = 'noopener';
+    a.style.display = 'none';
     document.body.appendChild(a);
     a.click();
-    a.remove();
+    // Defer removal so mobile Safari/Android Chrome/PWA don't abort the download transfer.
+    window.setTimeout(() => a.remove(), 1500);
   };
 
   const handleGenerate = async () => {
@@ -998,6 +1002,13 @@ export function StudioComposer({
           format: exported.extension,
           language: rawPlan.language || 'auto',
         });
+        if (saveOutcome.record?.id) {
+          void saveVideoBlob(saveOutcome.record.id, exported.blob, {
+            title: rawTitle,
+            format: exported.extension,
+            durationMs: exported.durationMs,
+          });
+        }
         if (saveOutcome.record || saveOutcome.creditsAfter !== null) {
           setSavedToAccount(true);
         } else if (saveOutcome.error) {
@@ -1166,6 +1177,13 @@ export function StudioComposer({
         format: exported.extension,
         language: plan.language || 'auto',
       });
+      if (saveOutcome.record?.id) {
+        void saveVideoBlob(saveOutcome.record.id, exported.blob, {
+          title: videoTitle,
+          format: exported.extension,
+          durationMs: exported.durationMs,
+        });
+      }
       if (saveOutcome.record || saveOutcome.creditsAfter !== null) {
         setSavedToAccount(true);
       } else if (saveOutcome.error) {

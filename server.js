@@ -5,12 +5,6 @@ import path2 from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
 
-// server/app.ts
-import crypto5 from "node:crypto";
-import express from "express";
-import multer from "multer";
-import { z as z2 } from "zod";
-
 // src/shared/motionCues.ts
 var motifs = {
   travel: /^(travel|trip|safar|mountains?|hills?|pahad|यात्रा|सफर|सफ़र|पहाड़|पहाड़ों|घूमने|ट्रिप)$/iu,
@@ -272,6 +266,52 @@ function validateScenePlan(raw, audioDurationMs) {
     }
   };
 }
+function prepareTimeline(scene) {
+  if (scene.kind !== "timeline") return scene;
+  const points = scene.points?.map((p) => p.trim()).filter(Boolean).slice(0, 7);
+  if (points?.length) {
+    return { ...scene, points, kind: points.length < 3 ? "connected_points" : "timeline" };
+  }
+  const count = Math.max(3, Math.min(7, Math.trunc(scene.value || 5)));
+  return { ...scene, points: Array.from({ length: count }, (_, i) => "D" + (i + 1)) };
+}
+
+// server/mediaTiming.ts
+function usableWords(words, duration) {
+  if (!words?.length || words.length > 200) return void 0;
+  const end = Math.min(duration, APP_CONFIG.maxDurationMs);
+  const result = [];
+  for (const w of words) {
+    if (!Number.isFinite(w.startMs) || !Number.isFinite(w.endMs) || !w.word.trim() || w.startMs >= end || w.startMs < 0 || w.startMs < (result.at(-1)?.startMs ?? 0)) return void 0;
+    result.push({ ...w, endMs: Math.min(end, Math.max(w.startMs + 1, w.endMs)) });
+  }
+  return result;
+}
+function fitCaptions(cues, duration) {
+  const result = cues.map((c) => ({ ...c, endMs: Math.min(duration, Math.max(100, c.endMs)) }));
+  while (result.length > 40) {
+    let best = -1, smallest = 121;
+    for (let i = 1; i < result.length; i++) {
+      const len = result[i - 1].text.length + 1 + result[i].text.length;
+      if (len < smallest) {
+        best = i;
+        smallest = len;
+      }
+    }
+    if (best < 0) break;
+    const right = result.splice(best, 1)[0];
+    const left = result[best - 1];
+    left.text += " " + right.text;
+    left.endMs = right.endMs;
+  }
+  return result;
+}
+
+// server/app.ts
+import crypto5 from "node:crypto";
+import express from "express";
+import multer from "multer";
+import { z as z2 } from "zod";
 
 // src/shared/deterministicPlanner.ts
 var EXAMPLE_SCRIPT = "Har din sirf 10 minute padhoge, toh ek hafte mein 70 minute ho jayenge. Aaj se shuru karo.";
@@ -3156,14 +3196,16 @@ function createApiApp() {
         });
         return;
       }
+      const measured = validation.durationMs ?? transcription.durationMs ?? APP_CONFIG.maxDurationMs;
+      const safeWords = usableWords(transcription.words, measured);
       res.json({
         ok: true,
-        durationMs: validation.durationMs ?? transcription.durationMs,
+        durationMs: measured,
         mimeType: validation.mimeType,
         transcript: transcription.transcript,
         language: transcription.language,
-        words: transcription.words,
-        timingSource: transcription.timingSource || "estimated"
+        words: safeWords,
+        timingSource: safeWords ? "word" : "phrase"
       });
     }
   );
@@ -3206,18 +3248,21 @@ function createApiApp() {
       });
       return;
     }
+    const planWords = usableWords(parsed.data.words, estDurationMs);
     const result = await generateScenePlanWithOpenAI(
       parsed.data.transcript,
       estDurationMs,
       parsed.data.style,
-      parsed.data.timingSource,
-      parsed.data.words,
+      !planWords && parsed.data.timingSource === "word" ? "phrase" : parsed.data.timingSource,
+      planWords,
       parsed.data.videoSources
     );
-    if (!await finalizeSubtitles(result, parsed.data.transcript, parsed.data.videoSources?.subtitleLanguage, parsed.data.words)) {
+    result.plan.scenes = result.plan.scenes.map(prepareTimeline);
+    if (!await finalizeSubtitles(result, parsed.data.transcript, parsed.data.videoSources?.subtitleLanguage, planWords)) {
       res.status(502).json({ code: "SUBTITLE_FAILED", message: "Could not prepare the selected subtitle language. Please retry or change language." });
       return;
     }
+    result.plan.captions = fitCaptions(result.plan.captions, result.plan.durationMs);
     const title = parsed.data.transcript.split(/[.!?।\n]/)[0].trim().slice(0, 48) || "MotionFly AI video";
     const { job } = store.createJob({
       idempotencyKey: `plan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,

@@ -18,18 +18,24 @@ export interface SupportedCodecInfo {
  * Detects real browser MediaRecorder codec support.
  * Uses native MP4 when supported; labels WebM honestly otherwise (never renames WebM to MP4).
  */
-export function detectExportCodec(): SupportedCodecInfo {
+export function detectExportCodec(preferWebm = false): SupportedCodecInfo {
   if (typeof window === 'undefined' || typeof MediaRecorder === 'undefined') {
     return { supported: false, mimeType: '', extension: 'webm', label: 'Unavailable' };
   }
 
-  const candidates: Array<{ mimeType: string; extension: 'mp4' | 'webm'; label: string }> = [
+  const mp4Candidates: Array<{ mimeType: string; extension: 'mp4' | 'webm'; label: string }> = [
     { mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', extension: 'mp4', label: 'MP4' },
     { mimeType: 'video/mp4', extension: 'mp4', label: 'MP4' },
+  ];
+  const webmCandidates: Array<{ mimeType: string; extension: 'mp4' | 'webm'; label: string }> = [
     { mimeType: 'video/webm;codecs=vp9,opus', extension: 'webm', label: 'WebM' },
     { mimeType: 'video/webm;codecs=vp8,opus', extension: 'webm', label: 'WebM' },
     { mimeType: 'video/webm', extension: 'webm', label: 'WebM' },
   ];
+
+  const candidates = preferWebm
+    ? [...webmCandidates, ...mp4Candidates]
+    : [...mp4Candidates, ...webmCandidates];
 
   for (const c of candidates) {
     if (MediaRecorder.isTypeSupported(c.mimeType)) {
@@ -38,6 +44,43 @@ export function detectExportCodec(): SupportedCodecInfo {
   }
 
   return { supported: false, mimeType: '', extension: 'webm', label: 'Unsupported' };
+}
+
+/**
+ * Probes the real playable duration of a freshly recorded Blob when the browser
+ * reports a finite duration (WebM files recorded by MediaRecorder may report Infinity).
+ */
+export async function probeExportedBlobDurationMs(blob: Blob): Promise<number | null> {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return null;
+  const probeUrl = URL.createObjectURL(blob);
+  try {
+    return await new Promise<number | null>((resolve) => {
+      const vid = document.createElement('video');
+      vid.preload = 'metadata';
+      vid.muted = true;
+      vid.playsInline = true;
+      let settled = false;
+      const done = (val: number | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        vid.onloadedmetadata = null;
+        vid.onerror = null;
+        vid.removeAttribute('src');
+        vid.load();
+        resolve(val);
+      };
+      const timer = window.setTimeout(() => done(null), 2500);
+      vid.onloadedmetadata = () => {
+        const d = vid.duration;
+        done(Number.isFinite(d) && d > 0 ? Math.round(d * 1000) : null);
+      };
+      vid.onerror = () => done(null);
+      vid.src = probeUrl;
+    });
+  } finally {
+    URL.revokeObjectURL(probeUrl);
+  }
 }
 
 export interface BrowserExportResult {
@@ -78,7 +121,7 @@ async function renderAttempt(params: Parameters<typeof exportVideoInBrowser>[0],
   };
   try {
   signal.throwIfAborted();
-  const codec = detectExportCodec();
+  const codec = detectExportCodec(recovery);
   if (!codec.supported) {
     throw new Error('This browser does not support video recording export. Try Chrome, Edge, or Firefox.');
   }
@@ -190,8 +233,14 @@ async function renderAttempt(params: Parameters<typeof exportVideoInBrowser>[0],
   signal.throwIfAborted();
   const blob = new Blob(chunks, { type: codec.mimeType });
   if (blob.size < 1024) throw new Error('Exported file was empty. Please retry.');
+  const actualDurationMs = await probeExportedBlobDurationMs(blob);
+  if (actualDurationMs !== null && durationMs >= 3000 && actualDurationMs < durationMs * 0.65) {
+    throw new Error(
+      `Browser encoder produced a truncated ${(actualDurationMs / 1000).toFixed(1)}s clip (expected ${(durationMs / 1000).toFixed(1)}s). Retrying in compatibility mode.`
+    );
+  }
   return {blob, url: URL.createObjectURL(blob), mimeType: codec.mimeType,
-    extension: codec.extension, durationMs, width, height};
+    extension: codec.extension, durationMs: actualDurationMs && actualDurationMs >= durationMs * 0.65 ? actualDurationMs : durationMs, width, height};
   } finally {
     signal.removeEventListener('abort',cleanup);
     cleanup();

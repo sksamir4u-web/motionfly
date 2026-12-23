@@ -3,7 +3,7 @@ import { drawBrandOverlay } from '../shared/sceneRenderer.ts';
 import { preloadImage } from '../lib/imageTools.ts';
 import { APP_CONFIG, type ScenePlan } from '../shared/sceneSchema.ts';
 import { DEFAULT_PALETTES, splitGraphemes } from '../shared/deterministicPlanner.ts';
-import { detectExportCodec, type BrowserExportResult } from './browserExporter.ts';
+import { detectExportCodec, probeExportedBlobDurationMs, type BrowserExportResult } from './browserExporter.ts';
 import { startProceduralAudioMix } from './audioMix.ts';
 
 export type RawVideoFraming = 'cover' | 'blur_fit';
@@ -146,7 +146,7 @@ async function renderAttempt(params: Parameters<typeof exportRawVideoInBrowser>[
   };
   try {
   signal.throwIfAborted();
-  const codec = detectExportCodec();
+  const codec = detectExportCodec(recovery);
   if (!codec.supported) {
     throw new Error('This browser does not support Full HD video export. Try Chrome, Edge, or Firefox.');
   }
@@ -402,14 +402,23 @@ async function renderAttempt(params: Parameters<typeof exportRawVideoInBrowser>[
   await recordFrames({
     recorder, duration: durationMs, signal, progress, cleanup,
     play: () => video.play(),
-    clock: () => video.ended ? durationMs : video.currentTime * 1000,
+    clock: () =>
+      video.ended && (durationMs <= 2500 || video.currentTime * 1000 >= durationMs * 0.85)
+        ? durationMs
+        : video.currentTime * 1000,
     paint: paintOverlayFrame,
   });
   signal.throwIfAborted();
   const blob = new Blob(chunks, { type: codec.mimeType });
   if (blob.size < 1024) throw new Error('Exported file was empty. Please retry.');
+  const actualDurationMs = await probeExportedBlobDurationMs(blob);
+  if (actualDurationMs !== null && durationMs >= 3000 && actualDurationMs < durationMs * 0.65) {
+    throw new Error(
+      `Browser encoder produced a truncated ${(actualDurationMs / 1000).toFixed(1)}s clip (expected ${(durationMs / 1000).toFixed(1)}s). Retrying in compatibility mode.`
+    );
+  }
   return {blob, url: URL.createObjectURL(blob), mimeType: codec.mimeType,
-    extension: codec.extension, durationMs, width, height};
+    extension: codec.extension, durationMs: actualDurationMs && actualDurationMs >= durationMs * 0.65 ? actualDurationMs : durationMs, width, height};
   } finally {
     signal.removeEventListener('abort',cleanup);
     cleanup();

@@ -1,14 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Clock,
   CreditCard,
+  Download,
   Film,
   LogIn,
   LogOut,
+  Play,
   Plus,
   Save,
   Trash2,
   UserCircle,
+  X,
 } from 'lucide-react';
 import {
   collection,
@@ -28,6 +31,7 @@ import {
   type SubscriptionOrder,
   type VideoRecord,
 } from '../lib/defaults.ts';
+import { deleteVideoBlob, getVideoBlob, listStoredVideoIds } from '../lib/videoStorage.ts';
 
 function SignInGate({
   title,
@@ -63,6 +67,30 @@ export function MyVideosView({ onNavigate }: { onNavigate: (page: NavPage) => vo
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [storedIds, setStoredIds] = useState<Set<string>>(() => new Set());
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [previewVideo, setPreviewVideo] = useState<{ id: string; url: string; title: string } | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void listStoredVideoIds().then((ids) => {
+      if (active) setStoredIds(ids);
+    });
+    return () => {
+      active = false;
+    };
+  }, [videos]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -116,10 +144,87 @@ export function MyVideosView({ onNavigate }: { onNavigate: (page: NavPage) => vo
     );
   }
 
+  const closePreview = () => {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+    setPreviewVideo(null);
+  };
+
+  const handleTogglePreview = async (v: VideoRecord) => {
+    setActionError(null);
+    if (previewVideo?.id === v.id) {
+      closePreview();
+      return;
+    }
+    const entry = await getVideoBlob(v.id);
+    if (!entry) {
+      setActionError('This video file is no longer cached on this device.');
+      setStoredIds((prev) => {
+        const next = new Set(prev);
+        next.delete(v.id);
+        return next;
+      });
+      return;
+    }
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+    }
+    const url = URL.createObjectURL(entry.blob);
+    previewUrlRef.current = url;
+    setPreviewVideo({ id: v.id, url, title: v.title });
+  };
+
+  const handleDownload = async (v: VideoRecord) => {
+    setActionError(null);
+    setDownloadingId(v.id);
+    try {
+      const entry = await getVideoBlob(v.id);
+      if (!entry) {
+        setActionError('This video file is no longer cached on this device.');
+        setStoredIds((prev) => {
+          const next = new Set(prev);
+          next.delete(v.id);
+          return next;
+        });
+        return;
+      }
+      const url = URL.createObjectURL(entry.blob);
+      const safeName =
+        (v.title || entry.title)
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/gi, '-')
+          .replace(/^-|-$/g, '')
+          .slice(0, 32) || 'motionfly-ai-video';
+      const ext = entry.format || v.format || 'mp4';
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${safeName}.${ext}`;
+      a.rel = 'noopener';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      window.setTimeout(() => {
+        a.remove();
+        URL.revokeObjectURL(url);
+      }, 2000);
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
   const handleDelete = async (id: string) => {
     setDeletingId(id);
     try {
       await deleteDoc(doc(db, 'videos', id));
+      await deleteVideoBlob(id);
+      setStoredIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      if (previewVideo?.id === id) closePreview();
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `videos/${id}`);
     } finally {
@@ -133,7 +238,7 @@ export function MyVideosView({ onNavigate }: { onNavigate: (page: NavPage) => vo
         <div>
           <h1 className="font-display text-3xl font-extrabold text-[#141624]">My Videos</h1>
           <p className="text-sm text-[#4E5369] mt-1">
-            Generated video metadata history. Removing an entry does not reset your free video credit.
+            Videos created on this device stay ready to replay and re-download anytime. Removing an entry does not reset your free credit.
           </p>
         </div>
         <button
@@ -146,9 +251,9 @@ export function MyVideosView({ onNavigate }: { onNavigate: (page: NavPage) => vo
         </button>
       </div>
 
-      {loadError && (
+      {(loadError || actionError) && (
         <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-4 py-3 text-xs text-[#991B1B]">
-          {loadError}
+          {loadError || actionError}
         </div>
       )}
 
@@ -173,37 +278,81 @@ export function MyVideosView({ onNavigate }: { onNavigate: (page: NavPage) => vo
         </div>
       ) : (
         <div className="grid sm:grid-cols-2 gap-4">
-          {videos.map((v) => (
-            <div
-              key={v.id}
-              className="bg-white rounded-2xl border border-[#141624]/10 p-5 flex items-start justify-between gap-4"
-            >
-              <div className="min-w-0 space-y-1.5">
-                <h2 className="font-display text-base font-bold text-[#141624] truncate">{v.title}</h2>
-                <p className="text-xs text-[#4E5369] tabular-nums flex items-center gap-1.5 flex-wrap">
-                  <Clock className="h-3.5 w-3.5 text-[#3730A3]" />
-                  <span>{formatDuration(v.durationMs)}</span>
-                  <span>·</span>
-                  <span className="capitalize">{v.style}</span>
-                  <span>·</span>
-                  <span className="uppercase">{v.format}</span>
-                </p>
-                <p className="text-[11px] text-[#737890]">
-                  {v.inputType === 'audio' ? 'Audio upload' : 'Text script'} · {formatTimestamp(v.createdAt)}
-                </p>
-              </div>
-
-              <button
-                type="button"
-                disabled={deletingId === v.id}
-                onClick={() => void handleDelete(v.id)}
-                aria-label={`Delete ${v.title}`}
-                className="h-10 w-10 rounded-xl flex items-center justify-center text-[#737890] hover:text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer shrink-0 disabled:opacity-50"
+          {videos.map((v) => {
+            const hasLocalCopy = storedIds.has(v.id);
+            const isPreviewing = previewVideo?.id === v.id;
+            return (
+              <div
+                key={v.id}
+                className="bg-white rounded-2xl border border-[#141624]/10 p-5 flex flex-col gap-3"
               >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            </div>
-          ))}
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-1.5">
+                    <h2 className="font-display text-base font-bold text-[#141624] truncate">{v.title}</h2>
+                    <p className="text-xs text-[#4E5369] tabular-nums flex items-center gap-1.5 flex-wrap">
+                      <Clock className="h-3.5 w-3.5 text-[#3730A3]" />
+                      <span>{formatDuration(v.durationMs)}</span>
+                      <span>·</span>
+                      <span className="capitalize">{v.style}</span>
+                      <span>·</span>
+                      <span className="uppercase">{v.format}</span>
+                    </p>
+                    <p className="text-[11px] text-[#737890]">
+                      {v.inputType === 'audio' ? 'Audio upload' : 'Text script'} · {formatTimestamp(v.createdAt)}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={deletingId === v.id}
+                    onClick={() => void handleDelete(v.id)}
+                    aria-label={`Delete ${v.title}`}
+                    className="h-10 w-10 rounded-xl flex items-center justify-center text-[#737890] hover:text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer shrink-0 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {hasLocalCopy ? (
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={downloadingId === v.id}
+                      onClick={() => void handleDownload(v)}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {downloadingId === v.id ? 'Preparing…' : 'Download'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleTogglePreview(v)}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-[#F4F5F8] hover:bg-[#E8EBF2] text-[#141624] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {isPreviewing ? <X className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                      {isPreviewing ? 'Close' : 'Play'}
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-[#737890] pt-0.5">
+                    Saved on another device / older video
+                  </p>
+                )}
+
+                {isPreviewing && previewVideo && (
+                  <div className="rounded-xl overflow-hidden bg-black aspect-[9/16] max-h-[360px] mx-auto w-full max-w-[220px]">
+                    <video
+                      src={previewVideo.url}
+                      controls
+                      playsInline
+                      autoPlay
+                      className="w-full h-full object-contain"
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
