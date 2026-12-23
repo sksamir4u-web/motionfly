@@ -1,6 +1,5 @@
 import { exportWithCloud } from '../engine/cloudExport.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Check,
@@ -10,6 +9,7 @@ import {
   Film,
   Loader2,
   LogIn,
+  Mail,
   Mic,
   Pause,
   Play,
@@ -102,6 +102,28 @@ function describeNonJsonError(res: Response, endpoint: string): { message: strin
     message: `Unexpected non-JSON response (HTTP ${res.status}) from ${endpoint}.`,
     fix: 'Check that the backend API server is running and try again.',
   };
+}
+
+async function notifyVideoReadyEmail(payload: {
+  title: string;
+  durationMs: number;
+  format: 'mp4' | 'webm';
+  isRawVideo: boolean;
+}): Promise<void> {
+  try {
+    const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+    if (!idToken) return;
+    await fetch('/api/email/video-ready', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    // Best-effort notification — never interrupt the rendered video preview
+  }
 }
 
 interface StudioComposerProps {
@@ -212,24 +234,16 @@ export function StudioComposer({
   const scriptTooLong = estScriptMs > SOFT_MAX_SCRIPT_EST_MS;
   const scriptAutoPaced = !scriptTooLong && estScriptMs > 39_500;
 
-  // Keep viewport strictly locked on the processing screen on both mobile and desktop
+  // Gently center the inline processing card without locking mobile/desktop scroll
   useEffect(() => {
     if (view !== 'progress') return;
-    // Blur any open mobile input/keyboard before locking viewport so browser stays at 1x scale
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    const prevBodyOverflow = document.body.style.overflow;
-    const prevBodyOverscroll = document.body.style.overscrollBehavior;
-    const prevHtmlOverscroll = document.documentElement.style.overscrollBehavior;
-    document.body.style.overflow = 'hidden';
-    document.body.style.overscrollBehavior = 'none';
-    document.documentElement.style.overscrollBehavior = 'none';
-    return () => {
-      document.body.style.overflow = prevBodyOverflow;
-      document.body.style.overscrollBehavior = prevBodyOverscroll;
-      document.documentElement.style.overscrollBehavior = prevHtmlOverscroll;
-    };
+    const t = window.setTimeout(() => {
+      document.getElementById('studio')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+    return () => window.clearTimeout(t);
   }, [view]);
 
   useEffect(() => {
@@ -974,8 +988,9 @@ export function StudioComposer({
           }).catch(() => {});
         }
 
+        const rawTitle = rawPlan.scenes[0]?.headline || rawVideoFile.name.slice(0, 60) || 'Edited Reel';
         const saveOutcome = await recordGeneratedVideo({
-          title: rawPlan.scenes[0]?.headline || rawVideoFile.name.slice(0, 60) || 'Edited Reel',
+          title: rawTitle,
           inputType: 'audio',
           durationMs: exported.durationMs,
           style,
@@ -988,6 +1003,13 @@ export function StudioComposer({
         } else if (saveOutcome.error) {
           setSaveWarning(`Video rendered successfully, but could not sync history: ${saveOutcome.error}`);
         }
+
+        void notifyVideoReadyEmail({
+          title: rawTitle,
+          durationMs: exported.durationMs,
+          format: exported.extension,
+          isRawVideo: true,
+        });
 
         setLastExhausted({
           exhausted: saveOutcome.creditsAfter !== null && saveOutcome.creditsAfter <= 0,
@@ -1134,8 +1156,9 @@ export function StudioComposer({
       }
 
       // Persist video record and consume 1 credit atomically in Firestore (keeps freeVideoUsed=true)
+      const videoTitle = plan.scenes[0]?.headline || activeText.slice(0, 60) || 'MotionFly AI Video';
       const saveOutcome = await recordGeneratedVideo({
-        title: plan.scenes[0]?.headline || activeText.slice(0, 60) || 'MotionFly AI Video',
+        title: videoTitle,
         inputType: activeTab === 'script' ? 'script' : 'audio',
         durationMs: exported.durationMs,
         style,
@@ -1148,6 +1171,13 @@ export function StudioComposer({
       } else if (saveOutcome.error) {
         setSaveWarning(`Video rendered successfully, but could not sync history: ${saveOutcome.error}`);
       }
+
+      void notifyVideoReadyEmail({
+        title: videoTitle,
+        durationMs: exported.durationMs,
+        format: exported.extension,
+        isRawVideo: false,
+      });
 
       // Record whether this video used the last credit — upgrade popup opens ONLY AFTER user downloads it
       setLastExhausted({
@@ -1819,143 +1849,169 @@ export function StudioComposer({
         </div>
       )}
 
-      {view === 'progress' &&
-        typeof document !== 'undefined' &&
-        createPortal(
+      {view === 'progress' && (
+        <div
+          role="status"
+          aria-live="polite"
+          aria-label="Processing your video"
+          className="relative overflow-hidden rounded-3xl bg-white border border-[#141624]/10 p-5 sm:p-8 shadow-[0_14px_40px_rgba(55,48,163,0.1)] animate-fade-up"
+        >
+          {/* Soft animated aurora header aura */}
           <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Processing your video"
-            className="fixed inset-0 z-[70] h-[100dvh] w-full max-w-[100vw] overflow-hidden flex items-center justify-center p-4 bg-[#0B1026]/82 backdrop-blur-md overscroll-none touch-none"
-          >
-            <div className="relative w-full max-w-[420px] max-h-[90dvh] overflow-x-hidden overflow-y-auto rounded-3xl bg-white border border-white/20 p-5 sm:p-7 shadow-[0_28px_80px_rgba(7,10,28,0.5)] animate-fade-up">
-            {/* Soft animated header aura */}
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-20 left-1/2 -translate-x-1/2 w-[380px] h-[180px] rounded-full bg-gradient-to-r from-[#4F46E5]/20 via-[#0D9488]/20 to-[#F59E0B]/15 blur-3xl animate-pulse"
+          />
+
+          {/* Subtle animated corner glow */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -bottom-16 -right-12 w-48 h-48 rounded-full bg-[#0D9488]/8 blur-2xl"
+          />
+
+          {/* Animated central processing orb */}
+          <div className="relative mx-auto mb-5 h-22 w-22 flex items-center justify-center">
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute -top-16 left-1/2 -translate-x-1/2 w-[300px] h-[140px] rounded-full bg-gradient-to-r from-[#4F46E5]/20 via-[#0D9488]/20 to-[#F59E0B]/15 blur-2xl"
+              className="absolute inset-0 rounded-full bg-gradient-to-tr from-[#3730A3]/22 via-[#0D9488]/22 to-[#F59E0B]/20 animate-processing-ring"
             />
-
-            {/* Animated central processing orb */}
-            <div className="relative mx-auto mb-5 h-20 w-20 flex items-center justify-center">
-              <div
-                aria-hidden="true"
-                className="absolute inset-0 rounded-full bg-gradient-to-tr from-[#3730A3]/20 via-[#0D9488]/20 to-[#F59E0B]/20 animate-processing-ring"
-              />
-              <div
-                aria-hidden="true"
-                className="absolute inset-0 rounded-full border-2 border-transparent border-t-[#3730A3] border-r-[#0D9488] animate-spin-orbit"
-              />
-              <div
-                aria-hidden="true"
-                className="absolute inset-2 rounded-full border-2 border-transparent border-b-[#F59E0B] border-l-[#4F46E5]/70 animate-spin-orbit-reverse"
-              />
-              <div className="relative h-12 w-12 rounded-2xl bg-gradient-to-br from-[#3730A3] to-[#0D9488] text-white flex items-center justify-center shadow-[0_10px_24px_rgba(55,48,163,0.35)]">
-                <Film className="h-5 w-5" />
-              </div>
-            </div>
-
-            <div className="relative text-center space-y-1 mb-5">
-              <h2 className="font-display text-2xl font-extrabold text-[#141624]">
-                {resultIsRawVideo ? 'Editing your video' : 'Creating your video'}
-              </h2>
-              <p className="text-xs font-medium text-[#4E5369] tabular-nums">
-                {stage === 'rendering'
-                  ? cloudRendering ? "Rendering Full HD on server…" : `Rendering Full HD 1080×1920 · ${Math.round(renderFraction * 100)}%`
-                  : STAGES[Math.max(0, stageIndex)]?.label + '… Please keep this screen open'}
-              </p>
-
-              {/* Animated mini waveform */}
-              <div aria-hidden="true" className="pt-2 flex items-center justify-center gap-1 h-5">
-                {[0, 1, 2, 3, 4, 5, 6].map((bar) => (
-                  <span
-                    key={bar}
-                    className="w-1 rounded-full bg-gradient-to-t from-[#3730A3] to-[#0D9488] animate-wave-bar"
-                    style={{
-                      height: `${bar % 2 === 0 ? 16 : 11}px`,
-                      animationDelay: `${bar * 120}ms`,
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
-
-            {/* Live animated progress bar */}
-            <div className="relative h-2.5 w-full rounded-full bg-[#EEF2FF] overflow-hidden mb-5">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-[#3730A3] via-[#0D9488] to-[#F59E0B] transition-all duration-300 relative overflow-hidden"
-                style={{
-                  width: `${Math.max(
-                    10,
-                    stage === 'rendering'
-                      ? Math.round(45 + renderFraction * 50)
-                      : stage === 'checking_video'
-                      ? 98
-                      : Math.round(((stageIndex + 1) / STAGES.length) * 45)
-                  )}%`,
-                }}
-              >
-                <span
-                  aria-hidden="true"
-                  className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-white/45 to-transparent animate-processing-sheen"
-                />
-              </div>
-            </div>
-
-            <ol className="relative space-y-2.5 mb-5">
-              {STAGES.map((st, idx) => {
-                const done = idx < stageIndex;
-                const active = idx === stageIndex;
-                return (
-                  <li
-                    key={st.key}
-                    className={`flex items-center gap-3 text-sm rounded-xl px-3 py-2 transition-colors ${
-                      active ? 'bg-[#EEF2FF]/70 border border-[#3730A3]/15' : 'border border-transparent'
-                    }`}
-                  >
-                    <span
-                      className={`h-6 w-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
-                        done
-                          ? 'bg-[#0D9488] text-white'
-                          : active
-                          ? 'bg-[#3730A3] text-white'
-                          : 'bg-[#F8F9FC] text-[#737890] border border-[#141624]/12'
-                      }`}
-                    >
-                      {done ? (
-                        <Check className="h-3.5 w-3.5" />
-                      ) : active ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        idx + 1
-                      )}
-                    </span>
-                    <span className={active ? 'font-semibold text-[#141624]' : done ? 'text-[#4E5369]' : 'text-[#737890]'}>
-                      {st.label}
-                    </span>
-                  </li>
-                );
-              })}
-            </ol>
-
-            <div className="relative flex items-center justify-between gap-3 pt-1">
-              <span className="text-[11px] text-[#737890]">
-                Keep this screen open and unlocked while rendering.
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  abortRef.current?.abort();
-                  setView('create');
-                }}
-                className="min-h-[40px] px-4 rounded-xl border border-[#141624]/12 bg-white hover:bg-[#FEF2F2] hover:text-[#B91C1C] hover:border-[#FECACA] text-xs font-semibold text-[#4E5369] cursor-pointer transition-colors"
-              >
-                Cancel
-              </button>
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 rounded-full border-2 border-transparent border-t-[#3730A3] border-r-[#0D9488] animate-spin-orbit"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute inset-2 rounded-full border-2 border-transparent border-b-[#F59E0B] border-l-[#4F46E5]/70 animate-spin-orbit-reverse"
+            />
+            <div className="relative h-12 w-12 rounded-2xl bg-gradient-to-br from-[#3730A3] to-[#0D9488] text-white flex items-center justify-center shadow-[0_10px_24px_rgba(55,48,163,0.35)]">
+              <Film className="h-5 w-5" />
             </div>
           </div>
-          </div>,
-          document.body
-        )}
+
+          <div className="relative text-center space-y-2 mb-5">
+            <h2 className="font-display text-2xl sm:text-[26px] font-extrabold tracking-tight text-[#141624]">
+              {resultIsRawVideo ? 'Editing your video' : 'Creating your video'}
+            </h2>
+            <p className="text-xs sm:text-[13px] font-semibold text-[#3730A3] tabular-nums">
+              {stage === 'rendering'
+                ? cloudRendering
+                  ? 'Rendering Full HD on server…'
+                  : `Rendering Full HD 1080×1920 · ${Math.round(renderFraction * 100)}%`
+                : `${STAGES[Math.max(0, stageIndex)]?.label}…`}
+            </p>
+
+            {/* Reassuring inline notice */}
+            <div className="mx-auto max-w-[440px] rounded-2xl bg-gradient-to-r from-[#EEF2FF] via-[#F0FDFA] to-[#FFFBEB] border border-[#3730A3]/12 px-4 py-3 mt-2">
+              <p className="text-[13px] sm:text-sm font-semibold text-[#141624]">
+                Good things take time — we will notify you when ready.
+              </p>
+              <p className="mt-1 inline-flex items-center justify-center gap-1.5 text-[11.5px] text-[#4E5369]">
+                <Mail className="h-3.5 w-3.5 text-[#0D9488] shrink-0" />
+                <span>
+                  {user?.email
+                    ? `We’ll email a download link to ${user.email}`
+                    : 'We’ll also send you an email with a download button when ready.'}
+                </span>
+              </p>
+            </div>
+
+            {/* Animated mini waveform */}
+            <div aria-hidden="true" className="pt-2 flex items-center justify-center gap-1 h-5">
+              {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((bar) => (
+                <span
+                  key={bar}
+                  className="w-1 rounded-full bg-gradient-to-t from-[#3730A3] to-[#0D9488] animate-wave-bar"
+                  style={{
+                    height: `${bar % 3 === 0 ? 18 : bar % 2 === 0 ? 13 : 9}px`,
+                    animationDelay: `${bar * 100}ms`,
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+
+          {/* Live animated progress bar */}
+          <div className="relative mx-auto max-w-[480px] h-2.5 w-full rounded-full bg-[#EEF2FF] overflow-hidden mb-5">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-[#3730A3] via-[#0D9488] to-[#F59E0B] transition-all duration-300 relative overflow-hidden"
+              style={{
+                width: `${Math.max(
+                  10,
+                  stage === 'rendering'
+                    ? cloudRendering
+                      ? 72
+                      : Math.round(45 + renderFraction * 50)
+                    : stage === 'checking_video'
+                    ? 98
+                    : Math.round(((stageIndex + 1) / STAGES.length) * 45)
+                )}%`,
+              }}
+            >
+              <span
+                aria-hidden="true"
+                className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-white/45 to-transparent animate-processing-sheen"
+              />
+            </div>
+          </div>
+
+          <ol className="relative mx-auto max-w-[480px] grid sm:grid-cols-2 gap-2.5 mb-6">
+            {STAGES.map((st, idx) => {
+              const done = idx < stageIndex;
+              const active = idx === stageIndex;
+              return (
+                <li
+                  key={st.key}
+                  className={`flex items-center gap-3 text-sm rounded-xl px-3.5 py-2.5 transition-all ${
+                    active
+                      ? 'bg-[#EEF2FF]/80 border border-[#3730A3]/20 shadow-[0_4px_12px_rgba(55,48,163,0.08)]'
+                      : done
+                      ? 'bg-[#F0FDFA]/60 border border-[#0D9488]/15'
+                      : 'bg-[#F8F9FC] border border-[#141624]/6'
+                  }`}
+                >
+                  <span
+                    className={`h-6 w-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
+                      done
+                        ? 'bg-[#0D9488] text-white'
+                        : active
+                        ? 'bg-[#3730A3] text-white'
+                        : 'bg-white text-[#737890] border border-[#141624]/12'
+                    }`}
+                  >
+                    {done ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : active ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      idx + 1
+                    )}
+                  </span>
+                  <span className={active ? 'font-semibold text-[#141624]' : done ? 'font-medium text-[#0F766E]' : 'text-[#737890]'}>
+                    {st.label}
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+
+          <div className="relative mx-auto max-w-[480px] flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#141624]/8">
+            <span className="text-[11.5px] text-[#737890]">
+              {cloudRendering
+                ? 'Rendering on our server · Full HD 1080×1920'
+                : 'Keep this tab open while rendering · Full HD 1080×1920'}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                abortRef.current?.abort();
+                setView('create');
+              }}
+              className="min-h-[38px] px-4 rounded-xl border border-[#141624]/12 bg-white hover:bg-[#FEF2F2] hover:text-[#B91C1C] hover:border-[#FECACA] text-xs font-semibold text-[#4E5369] cursor-pointer transition-colors"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       {view === 'result' && resultPlan && (
         <div className="py-4 flex flex-col items-center">
