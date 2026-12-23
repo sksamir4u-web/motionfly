@@ -154,6 +154,8 @@ export const SceneItemSchema = z.object({
   startMs: z.number().int().min(0).max(APP_CONFIG.maxDurationMs),
   endMs: z.number().int().min(100).max(APP_CONFIG.maxDurationMs),
   kind: SceneKindSchema,
+  beats: z.array(z.object({ms:z.number().int().nonnegative(),illustration:z.enum(motifNames).optional(),label:z.string().max(120)})).max(40).optional(),
+  focusMs: z.number().int().nonnegative().optional(),
   headline: z.string().trim().min(1).max(72),
   sublabel: z.string().trim().max(72).optional(),
   emphasisWord: z.string().trim().max(32).optional(),

@@ -1,3 +1,4 @@
+import {alignScript,directSpeech} from './speechDirector.ts';
 import {usableWords, fitCaptions} from './mediaTiming.ts';
 import crypto from 'node:crypto';
 import express from 'express';
@@ -377,6 +378,7 @@ export function createApiApp(): express.Express {
         transcript: z.string().trim().min(1).max(APP_CONFIG.maxScriptChars),
         durationMs: z.number().finite().min(1000).max(60000).optional(),
         style: StylePresetSchema.default('auto'),
+        scripted: z.boolean().optional(),
         timingSource: z.enum(['word', 'phrase', 'estimated']).default('estimated'),
         words: z
           .array(
@@ -420,7 +422,8 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const planWords = usableWords(parsed.data.words,estDurationMs);
+    const measured = usableWords(parsed.data.words,estDurationMs);
+    const planWords = measured && parsed.data.scripted ? alignScript(parsed.data.transcript,measured) : measured;
     const result = await generateScenePlanWithOpenAI(
       parsed.data.transcript,
       estDurationMs,
@@ -437,11 +440,12 @@ export function createApiApp(): express.Express {
     }
 
     result.plan.captions = fitCaptions(result.plan.captions, result.plan.durationMs);
+    if(planWords?.length) result.plan = directSpeech(result.plan,planWords,result.directions);
     const title = parsed.data.transcript.split(/[.!?।\n]/)[0].trim().slice(0, 48) || 'MotionFly AI video';
     const { job } = store.createJob({
       idempotencyKey: `plan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       title,
-      inputType: parsed.data.words ? 'audio' : 'script',
+      inputType: parsed.data.scripted || !parsed.data.words ? 'script' : 'audio',
       durationMs: result.plan.durationMs,
       style: parsed.data.style,
       musicEnabled: parsed.data.musicEnabled ?? true,

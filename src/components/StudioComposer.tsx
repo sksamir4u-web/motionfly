@@ -1103,6 +1103,19 @@ export function StudioComposer({
       }
 
       setStage('designing_scenes');
+      let narrationWords: WordTimestamp[] | undefined;
+      // Measure the actual waveform after pacing. Never substitute the ASR text for the user's script.
+      if (activeTab === 'script' && voiceBuf) {
+        const body = new FormData();
+        const wav = await encodeAudioBufferToCompactWavBlob(voiceBuf, 16000);
+        body.append('audio', wav, 'narration.wav');
+        body.append('clientDurationMs', String(durationMs));
+        try {
+        const response = await fetch('/api/audio/process', {method:'POST', body, signal:abortController.signal});
+        const measured = await safeParseJson<{words?: WordTimestamp[]; message?: string}>(response);
+        if (response.ok) narrationWords = measured.data?.words;
+        } catch(error) { if(abortController.signal.aborted) throw error; }
+      }
       let plan: ScenePlan;
       let jobId: string | null = null;
 
@@ -1114,8 +1127,9 @@ export function StudioComposer({
           transcript: activeText,
           durationMs,
           style,
-          timingSource: activeTab === 'audio' ? audioTimingSource : 'estimated',
-          words: activeTab === 'audio' ? audioWords : undefined,
+          timingSource: activeTab === 'audio' ? audioTimingSource : narrationWords?.length ? 'word' : 'estimated',
+          words: activeTab === 'audio' ? audioWords : narrationWords,
+          scripted: activeTab === 'script',
           musicEnabled,
           videoSources: sourcesPayload,
         }),

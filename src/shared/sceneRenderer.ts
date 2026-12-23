@@ -1597,7 +1597,10 @@ export function renderFrame(
       ? '"JetBrains Mono", "Noto Sans Devanagari", monospace'
       : '"Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, sans-serif');
 
-  const palette = plan.palette || STYLE_PALETTES[plan.style] || STYLE_PALETTES.clean;
+  const base = plan.palette || STYLE_PALETTES[plan.style] || STYLE_PALETTES.clean;
+  const cut=sceneIndex(plan,Math.max(0,rawTimeMs));
+  const paper=plan.scenes[cut]?.beats && cut%5===2 && isDarkHex(base.bg);
+  const palette = paper ? {...base,bg:'#f6f4ff',surface:'#ffffff',bgAccent:'#dee6ff',ink:'#11132b',accent:'#5231ec',muted:'#323459'} : {...base,ink:isDarkHex(base.bg)?'#fffcfa':'#11132b'};
   const timeMs = Math.max(0, Math.min(plan.durationMs, rawTimeMs));
 
   ctx.save();
@@ -1615,14 +1618,70 @@ export function renderFrame(
       scene.kind !== 'chart_bar' &&
       scene.kind !== 'comparison' &&
       scene.kind !== 'connected_points' &&
-      (scene.showProduct || (activeIdx === 0 && plan.showProductImage))
+      (scene.showProduct || (scene.focusMs==null && activeIdx === 0 && plan.showProductImage))
   );
 
   const cue = cueAt(plan, scene.startMs, timeMs);
   const useIllustration = !showingProductCard &&
     ['kinetic', 'orbit_3d', 'icon_reveal'].includes(scene.kind);
   const hasIllustration = useIllustration && motionCues(plan).some(c => c.motif && c.ms >= scene.startMs && c.ms < scene.endMs);
-  if (!hasIllustration && !showingProductCard && scene.kind === 'kinetic' && scene.object3d === 'none') {
+  const phrase=plan.captions.find(c=>timeMs>=c.startMs && timeMs<c.endMs);
+  const beat=scene.beats?.find(b=>b.ms===cue?.ms);
+  if(scene.beats && !showingProductCard && scene.kind!=='closing'){
+    const age=Math.max(0,timeMs-(phrase?.startMs??scene.startMs));
+    const dark=isDarkHex(palette.bg);
+    const hot=dark?'#ceff65':'#4d24dd';
+    const spoken=plan.motionWords?.filter(v=>v.startMs>=(phrase?.startMs??scene.startMs) && v.startMs<(phrase?.endMs??scene.endMs))??[];
+    const active=spoken.filter(v=>v.startMs<=timeMs).at(-1);
+    const relevant=phrase && cue && cue.ms>=phrase.startMs && cue.ms<phrase.endMs;
+    const hero=relevant && cue.motif;
+    const press=active && /^(click|tap|क्लिक|टैप)/iu.test(active.word);
+    const label=phrase ? (relevant && beat?.label || phrase.text) : '';
+    const elapsed=cue?timeMs-cue.ms:age;
+    const side=activeIdx%2?1:-1;
+    ctx.save();
+    ctx.translate(w/2,h*.42);
+    ctx.scale(w/540,h/960);
+    const spring=(v:number)=>1-Math.exp(-v/94)*Math.cos(v/82);
+    const impact=spring(elapsed);
+    if(press && !hero){
+      const r=35+(timeMs-active!.startMs)*.21;
+      ctx.strokeStyle=hot;ctx.lineWidth=5;ctx.beginPath();ctx.arc(0,135,r,0,Math.PI*2);ctx.stroke();
+      ctx.fillStyle=palette.ink;ctx.beginPath();ctx.moveTo(0,135);ctx.lineTo(20,198);ctx.lineTo(32,177);ctx.lineTo(55,171);ctx.fill();
+    }
+    if(hero){
+      ctx.translate(side*65*(1-impact),24+6*Math.sin(elapsed/360));
+      ctx.rotate(side*(.12*(1-impact)+.024*Math.sin(elapsed/430)));
+      ctx.scale(.82+.22*impact,.82+.22*impact);
+      ctx.shadowColor='rgba(9,5,50,.24)';ctx.shadowBlur=0;ctx.shadowOffsetY=h*.003;
+      illustrate(ctx,hero,elapsed,voiceEnergy,hot,cue.variation,cue.word);
+    }else{
+      ctx.rotate(-.09*side+age*.00004);
+      for(let i=0;i<5;i++){
+        ctx.beginPath();
+        const r=175+i*24+14*Math.sin(age/440+i*.45)+voiceEnergy*12;
+        ctx.ellipse(0,0,r,r*.84,0,0,Math.PI*2);
+        ctx.strokeStyle=hexToRgba(hot,.07+i*.035);ctx.lineWidth=1.6;ctx.stroke();
+        const a=i*2+age/840;
+        ctx.fillStyle=i%2?hot:palette.accent;ctx.beginPath();ctx.arc(r*Math.cos(a),r*.84*Math.sin(a),4+i,0,Math.PI*2);ctx.fill();
+      }
+    }
+    ctx.restore();
+    if(label){
+      const word=plan.words?.length && active && label.includes(active.word) ? active.word : '';
+      const lead=hero ? label : word ? spoken.filter(v=>v.startMs<=timeMs).slice(-3).map(v=>v.word).join(' ') : label;
+      const size=hero ? .097:lead.length<7 ? .196:.135;
+      const title=fitTextToBox(ctx,lead,w*.81,w*size,w*.042,900,font,hero?2:3);
+      const p=spring(hero?elapsed:word?timeMs-active!.startMs:age);
+      ctx.save();ctx.translate(w*.5,h*(hero ? .212:.409));ctx.scale(.86+.14*p,.86+.14*p);
+      ctx.textBaseline='middle';
+      title.lines.forEach((line,i)=>{
+        ctx.fillStyle=hero?palette.ink:hot;
+        drawSafeSingleLine(ctx,line,side*(1-p)*w*.075,(i-(title.lines.length-1)/2)*title.lineH,w*.81,title.fontSize,title.fontSize,900,font);
+      });
+      ctx.restore();
+    }
+  } else if (!hasIllustration && !showingProductCard && scene.kind === 'kinetic' && scene.object3d === 'none') {
     // Type-led poster for abstract subjects. A single voice-responsive composition
     // replaces unrelated stock symbols when there is no literal illustration.
     ctx.save();
@@ -1669,7 +1728,7 @@ export function renderFrame(
     ctx.translate(w / 2, h * 0.448);
     ctx.scale(w / 540, h / 960);
     if (cue?.motif) {
-      illustrate(ctx, cue.motif, age, voiceEnergy, palette.accent, cue.variation);
+      illustrate(ctx, cue.motif, age, voiceEnergy, palette.accent, cue.variation, cue.word);
     } else {
       ctx.fillStyle = palette.accent;
       for (let i = -17; i <= 17; i++) {
@@ -1680,7 +1739,7 @@ export function renderFrame(
     }
     ctx.restore();
     // Keep one focal phrase above the illustration instead of duplicating full subtitles.
-    const label = plan.plannerSource === 'deterministic' && cue?.word
+    const label = scene.focusMs==null && plan.plannerSource === 'deterministic' && cue?.word
       ? cue.word.replace(/[,.!?।]+$/u, '').toUpperCase()
       : scene.headline;
     const title = fitTextToBox(ctx, label, w * .78, w * (label.length < 13 ? .108 : .083), w * .044, 850, font, 2);
