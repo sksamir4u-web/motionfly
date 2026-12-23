@@ -303,6 +303,8 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
             webhookSecret: loadedWh,
             fromName: loadedSettings.fromName,
             fromEmail: loadedSettings.fromEmail,
+            updatesFromName: loadedSettings.updatesFromName,
+            updatesFromEmail: loadedSettings.updatesFromEmail,
             replyTo: loadedSettings.replyTo,
             inboundEnabled: loadedSettings.inboundEnabled,
             outboundEnabled: loadedSettings.outboundEnabled,
@@ -407,6 +409,8 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
     const merged = {
       ...baseMerged,
       fromEmail: (baseMerged.fromEmail || 'support@motionflyai.com').trim(),
+      updatesFromName: (baseMerged.updatesFromName || 'MotionFly AI').trim(),
+      updatesFromEmail: (baseMerged.updatesFromEmail || 'no-reply@motionflyai.com').trim(),
       replyTo: (baseMerged.replyTo || 'support@motionflyai.com').trim(),
       outboundEnabled: autoOutbound,
     };
@@ -422,6 +426,8 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
           webhookSecret: webhookSecret.trim(),
           fromName: merged.fromName.trim(),
           fromEmail: merged.fromEmail.trim(),
+          updatesFromName: merged.updatesFromName.trim(),
+          updatesFromEmail: merged.updatesFromEmail.trim(),
           replyTo: merged.replyTo.trim(),
           inboundEnabled: merged.inboundEnabled,
           outboundEnabled: merged.outboundEnabled,
@@ -447,6 +453,8 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
         const pubPayload: Record<string, unknown> = {
           fromName: merged.fromName.trim().slice(0, 80),
           fromEmail: merged.fromEmail.trim().slice(0, 120),
+          updatesFromName: merged.updatesFromName.trim().slice(0, 80),
+          updatesFromEmail: merged.updatesFromEmail.trim().slice(0, 120),
           replyTo: merged.replyTo.trim().slice(0, 120),
           inboundEnabled: Boolean(merged.inboundEnabled),
           outboundEnabled: Boolean(merged.outboundEnabled),
@@ -893,7 +901,10 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
                 </p>
               </div>
               <div className="w-full rounded-xl bg-[#F0FDFA] border border-[#0D9488]/25 px-4 py-3 text-xs text-[#0F766E] flex flex-wrap items-center gap-x-4 gap-y-1.5">
-                <strong className="font-extrabold">Auto-Emails Wired ({resendApiKey.trim() ? 'Ready / Active' : 'Waiting for API Key'}):</strong>
+                <strong className="font-extrabold">
+                  Auto-Emails Wired ({resendApiKey.trim() ? 'Ready / Active' : 'Waiting for API Key'}) — Sent from {settings.updatesFromEmail || 'no-reply@motionflyai.com'}:
+                </strong>
+                <span>✓ Video Ready (with Download CTA)</span>
                 <span>✓ Plan Purchase Confirmation</span>
                 <span>✓ Credits Added by Admin</span>
                 <span>✓ Bonus Trial Congratulations</span>
@@ -967,7 +978,7 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-semibold text-[#141624]">From Name</label>
+                <label className="text-xs font-semibold text-[#141624]">Support / Mailbox From Name</label>
                 <input
                   type="text"
                   maxLength={80}
@@ -979,13 +990,37 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-semibold text-[#141624]">Verified From Email</label>
+                <label className="text-xs font-semibold text-[#141624]">Support / Mailbox Email (manual replies)</label>
                 <input
                   type="email"
                   maxLength={120}
                   placeholder="support@motionflyai.com"
                   value={settings.fromEmail}
                   onChange={(e) => setSettings((s) => ({ ...s, fromEmail: e.target.value }))}
+                  className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-[#141624]">Updates &amp; Notifications Sender Name</label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  placeholder="MotionFly AI"
+                  value={settings.updatesFromName}
+                  onChange={(e) => setSettings((s) => ({ ...s, updatesFromName: e.target.value }))}
+                  className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-[#141624]">Updates &amp; Notifications Email (automated)</label>
+                <input
+                  type="email"
+                  maxLength={120}
+                  placeholder="no-reply@motionflyai.com"
+                  value={settings.updatesFromEmail}
+                  onChange={(e) => setSettings((s) => ({ ...s, updatesFromEmail: e.target.value }))}
                   className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
                 />
               </div>

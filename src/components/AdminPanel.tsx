@@ -553,6 +553,8 @@ export function AdminPanel() {
             webhookSecret: String(sec.resendWebhookSecret || ''),
             fromName: pub.fromName,
             fromEmail: pub.fromEmail || 'support@motionflyai.com',
+            updatesFromName: pub.updatesFromName || 'MotionFly AI',
+            updatesFromEmail: pub.updatesFromEmail || 'no-reply@motionflyai.com',
             replyTo: pub.replyTo || 'support@motionflyai.com',
             inboundEnabled: pub.inboundEnabled,
             outboundEnabled: Boolean(pub.outboundEnabled || sec.resendApiKey),

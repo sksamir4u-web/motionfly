@@ -138,6 +138,8 @@ export type SignatureLayout = 'side-by-side' | 'stacked' | 'minimal';
 export interface EmailSettingsPublic {
   fromName: string;
   fromEmail: string;
+  updatesFromName: string;
+  updatesFromEmail: string;
   replyTo: string;
   inboundEnabled: boolean;
   outboundEnabled: boolean;
@@ -155,10 +157,13 @@ export interface EmailSettingsPublic {
 }
 
 export const SUPPORT_EMAIL = 'support@motionflyai.com';
+export const NO_REPLY_EMAIL = 'no-reply@motionflyai.com';
 
 export const DEFAULT_EMAIL_SETTINGS: Omit<EmailSettingsPublic, 'updatedAt'> = {
   fromName: 'MotionFly AI Support',
   fromEmail: SUPPORT_EMAIL,
+  updatesFromName: 'MotionFly AI',
+  updatesFromEmail: NO_REPLY_EMAIL,
   replyTo: SUPPORT_EMAIL,
   inboundEnabled: false,
   outboundEnabled: true,

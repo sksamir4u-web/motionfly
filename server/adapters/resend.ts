@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 
 export const SUPPORT_EMAIL = 'support@motionflyai.com';
+export const NO_REPLY_EMAIL = 'no-reply@motionflyai.com';
 export const DEFAULT_APP_URL = 'https://motionfly-ten.vercel.app';
 
 export type SignatureLayout = 'side-by-side' | 'stacked' | 'minimal';
@@ -23,6 +24,8 @@ export interface RuntimeEmailConfig {
   webhookSecret: string;
   fromName: string;
   fromEmail: string;
+  updatesFromName: string;
+  updatesFromEmail: string;
   replyTo: string;
   inboundEnabled: boolean;
   outboundEnabled: boolean;
@@ -58,6 +61,8 @@ let runtimeConfig: RuntimeEmailConfig = {
   webhookSecret: '',
   fromName: 'MotionFly AI Support',
   fromEmail: '',
+  updatesFromName: 'MotionFly AI',
+  updatesFromEmail: '',
   replyTo: SUPPORT_EMAIL,
   inboundEnabled: false,
   outboundEnabled: false,
@@ -80,6 +85,14 @@ export function setRuntimeEmailConfig(partial: Partial<RuntimeEmailConfig>): Run
       partial.webhookSecret !== undefined ? partial.webhookSecret.trim() : runtimeConfig.webhookSecret,
     fromName: partial.fromName !== undefined ? partial.fromName.trim().slice(0, 80) : runtimeConfig.fromName,
     fromEmail: partial.fromEmail !== undefined ? partial.fromEmail.trim().slice(0, 120) : runtimeConfig.fromEmail,
+    updatesFromName:
+      partial.updatesFromName !== undefined
+        ? partial.updatesFromName.trim().slice(0, 80)
+        : runtimeConfig.updatesFromName,
+    updatesFromEmail:
+      partial.updatesFromEmail !== undefined
+        ? partial.updatesFromEmail.trim().slice(0, 120)
+        : runtimeConfig.updatesFromEmail,
     replyTo: partial.replyTo !== undefined ? partial.replyTo.trim().slice(0, 120) : runtimeConfig.replyTo,
     outboundEnabled:
       partial.outboundEnabled !== undefined
@@ -96,8 +109,12 @@ export function getEffectiveEmailConfig(): RuntimeEmailConfig {
     runtimeConfig.webhookSecret || String(process.env.RESEND_WEBHOOK_SECRET || '').trim();
   const rawFrom =
     runtimeConfig.fromEmail || String(process.env.RESEND_FROM_EMAIL || '').trim();
-  // Default to support@motionflyai.com once API key is provided so automations activate immediately
+  const rawUpdatesFrom =
+    runtimeConfig.updatesFromEmail || String(process.env.RESEND_UPDATES_FROM_EMAIL || '').trim();
+  // Support mailbox defaults to support@motionflyai.com; automated updates default to no-reply@motionflyai.com
   const fromEmail = rawFrom || (apiKey ? SUPPORT_EMAIL : '');
+  const updatesFromEmail = rawUpdatesFrom || (apiKey ? NO_REPLY_EMAIL : '');
+  const updatesFromName = runtimeConfig.updatesFromName || 'MotionFly AI';
   const replyTo = runtimeConfig.replyTo || SUPPORT_EMAIL;
 
   return {
@@ -105,6 +122,8 @@ export function getEffectiveEmailConfig(): RuntimeEmailConfig {
     apiKey,
     webhookSecret,
     fromEmail,
+    updatesFromName,
+    updatesFromEmail,
     replyTo,
     signature: { ...runtimeConfig.signature },
   };
@@ -113,11 +132,13 @@ export function getEffectiveEmailConfig(): RuntimeEmailConfig {
 export function getPublicEmailStatus() {
   const cfg = getEffectiveEmailConfig();
   return {
-    configured: Boolean(cfg.apiKey && cfg.fromEmail),
+    configured: Boolean(cfg.apiKey && (cfg.fromEmail || cfg.updatesFromEmail)),
     apiKeyConfigured: Boolean(cfg.apiKey),
     webhookSecretConfigured: Boolean(cfg.webhookSecret),
     fromName: cfg.fromName,
-    fromEmail: cfg.fromEmail,
+    fromEmail: cfg.fromEmail || SUPPORT_EMAIL,
+    updatesFromName: cfg.updatesFromName || 'MotionFly AI',
+    updatesFromEmail: cfg.updatesFromEmail || NO_REPLY_EMAIL,
     replyTo: cfg.replyTo,
     inboundEnabled: cfg.inboundEnabled,
     outboundEnabled: Boolean(cfg.outboundEnabled || cfg.apiKey),
@@ -336,11 +357,14 @@ async function dispatchResendPayload(payload: Record<string, unknown>, overrideA
   }
 }
 
-function resolveFromHeader(cfg: RuntimeEmailConfig, overrideFrom?: string): string {
+function resolveFromHeader(
+  cfg: RuntimeEmailConfig,
+  overrideFrom?: string,
+  overrideFromName?: string
+): string {
   const fromEmail = (overrideFrom || cfg.fromEmail || SUPPORT_EMAIL).trim();
-  return fromEmail.includes('<')
-    ? fromEmail
-    : `${cfg.fromName || 'MotionFly AI Support'} <${fromEmail}>`;
+  const fromName = (overrideFromName || cfg.fromName || 'MotionFly AI Support').trim();
+  return fromEmail.includes('<') ? fromEmail : `${fromName} <${fromEmail}>`;
 }
 
 export async function sendEmailViaResend(params: {
@@ -352,6 +376,7 @@ export async function sendEmailViaResend(params: {
   attachSignature?: boolean;
   overrideApiKey?: string;
   overrideFrom?: string;
+  overrideFromName?: string;
   overrideSignature?: EmailSignatureData;
 }): Promise<{ ok: boolean; id?: string; error?: string; notConfigured?: boolean }> {
   const cfg = getEffectiveEmailConfig();
@@ -375,7 +400,7 @@ export async function sendEmailViaResend(params: {
       : '';
 
   const payload: Record<string, unknown> = {
-    from: resolveFromHeader(cfg, params.overrideFrom),
+    from: resolveFromHeader(cfg, params.overrideFrom, params.overrideFromName),
     to: [params.to.trim()],
     subject: params.subject.trim().slice(0, 220),
     text: params.bodyText,
@@ -485,7 +510,8 @@ export async function sendPlanPurchaseEmailViaResend(params: {
   appUrl?: string;
 }): Promise<{ ok: boolean; id?: string; error?: string; notConfigured?: boolean }> {
   const cfg = getEffectiveEmailConfig();
-  if (!cfg.apiKey || !cfg.fromEmail) {
+  const updatesFrom = (cfg.updatesFromEmail || NO_REPLY_EMAIL).trim();
+  if (!cfg.apiKey || !updatesFrom) {
     return { ok: false, notConfigured: true, error: 'Resend API key is not configured yet.' };
   }
   const appUrl = params.appUrl || DEFAULT_APP_URL;
@@ -508,6 +534,9 @@ export async function sendPlanPurchaseEmailViaResend(params: {
     subject: `✅ ${params.planName} Activated! +${safeCredits} Credits Added — MotionFly AI`,
     bodyText: textBody,
     html: buildPlanPurchaseEmailHtml({ ...params, appUrl, signatureHtml: sigHtml }),
+    overrideFrom: updatesFrom,
+    overrideFromName: cfg.updatesFromName || 'MotionFly AI',
+    replyTo: SUPPORT_EMAIL,
     attachSignature: false,
   });
 }
@@ -587,7 +616,8 @@ export async function sendCreditsAddedEmailViaResend(params: {
   appUrl?: string;
 }): Promise<{ ok: boolean; id?: string; error?: string; notConfigured?: boolean }> {
   const cfg = getEffectiveEmailConfig();
-  if (!cfg.apiKey || !cfg.fromEmail) {
+  const updatesFrom = (cfg.updatesFromEmail || NO_REPLY_EMAIL).trim();
+  if (!cfg.apiKey || !updatesFrom) {
     return {
       ok: false,
       notConfigured: true,
@@ -625,6 +655,9 @@ export async function sendCreditsAddedEmailViaResend(params: {
       appUrl,
       signatureHtml: sigHtml,
     }),
+    overrideFrom: updatesFrom,
+    overrideFromName: cfg.updatesFromName || 'MotionFly AI',
+    replyTo: SUPPORT_EMAIL,
     attachSignature: false,
   });
 }
@@ -708,7 +741,8 @@ export async function sendSupportAutoReplyEmailViaResend(params: {
   message: string;
 }): Promise<{ ok: boolean; id?: string; error?: string; notConfigured?: boolean }> {
   const cfg = getEffectiveEmailConfig();
-  if (!cfg.apiKey || !cfg.fromEmail) {
+  const updatesFrom = (cfg.updatesFromEmail || NO_REPLY_EMAIL).trim();
+  if (!cfg.apiKey || !updatesFrom) {
     return { ok: false, notConfigured: true, error: 'Resend API key is not configured yet.' };
   }
   const sigHtml = cfg.signature.enabled ? buildBrandedSignatureHtml(cfg.signature) : '';
@@ -727,12 +761,14 @@ export async function sendSupportAutoReplyEmailViaResend(params: {
     subject: `[Ticket #${params.ticketRef}] We received your request — ${params.subject}`.slice(0, 220),
     bodyText: textBody,
     html: buildSupportAutoReplyEmailHtml({ ...params, signatureHtml: sigHtml }),
+    overrideFrom: updatesFrom,
+    overrideFromName: cfg.updatesFromName || 'MotionFly AI',
     replyTo: SUPPORT_EMAIL,
     attachSignature: false,
   });
 }
 
-// 4. Automated Support Forwarding Email (Sent to support@motionflyai.com)
+// 4. Automated Support Forwarding Email (Sent to support@motionflyai.com from no-reply@motionflyai.com)
 export async function sendSupportAdminAlertEmailViaResend(params: {
   ticketRef: string;
   userName: string;
@@ -741,7 +777,8 @@ export async function sendSupportAdminAlertEmailViaResend(params: {
   message: string;
 }): Promise<{ ok: boolean; id?: string; error?: string; notConfigured?: boolean }> {
   const cfg = getEffectiveEmailConfig();
-  if (!cfg.apiKey || !cfg.fromEmail) {
+  const updatesFrom = (cfg.updatesFromEmail || NO_REPLY_EMAIL).trim();
+  if (!cfg.apiKey || !updatesFrom) {
     return { ok: false, notConfigured: true, error: 'Resend API key is not configured yet.' };
   }
 
@@ -783,7 +820,132 @@ export async function sendSupportAdminAlertEmailViaResend(params: {
     subject: `[Support #${params.ticketRef}] ${params.subject}`.slice(0, 220),
     bodyText: textBody,
     html,
+    overrideFrom: updatesFrom,
+    overrideFromName: cfg.updatesFromName || 'MotionFly AI',
     replyTo: params.userEmail,
+    attachSignature: false,
+  });
+}
+
+// 5. Automated Branded Email: Video Ready Notification (with Download / Open App CTA)
+export function buildVideoReadyEmailHtml(params: {
+  userName: string;
+  videoTitle: string;
+  durationSec: number;
+  format: string;
+  modeLabel: string;
+  appUrl: string;
+  signatureHtml?: string;
+}): string {
+  const safeName = escapeHtml(params.userName || 'Creator');
+  const safeTitle = escapeHtml(params.videoTitle || 'Your MotionFly AI Reel');
+  const safeDur = Math.max(1, Number.isFinite(params.durationSec) ? params.durationSec : 15).toFixed(1);
+  const safeFormat = escapeHtml((params.format || 'MP4').toUpperCase());
+  const safeMode = escapeHtml(params.modeLabel || 'Full HD Reel');
+  const baseHref = (sanitizeWebsiteHref(params.appUrl) || DEFAULT_APP_URL).replace(/\/+$/, '');
+  const videosHref = `${baseHref}/videos`;
+
+  const bodyHtml = `
+    <div style="background:linear-gradient(135deg,#EEF2FF 0%,#F0FDFA 100%);border:1px solid #C7D2FE;border-radius:16px;padding:22px 20px;text-align:center;margin-bottom:22px;">
+      <div style="font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.9px;color:#0F766E;margin-bottom:6px;">
+        Render Complete · Zero Watermark
+      </div>
+      <div style="font-size:21px;font-weight:800;color:#141624;line-height:1.25;">
+        ${safeTitle}
+      </div>
+      <div style="font-size:13px;color:#475569;margin-top:8px;">
+        ${safeDur}s · Full HD 1080×1920 (9:16) · ${safeFormat}
+      </div>
+    </div>
+
+    <p style="margin:0 0 14px;font-size:14.5px;line-height:1.65;color:#1e293b;">
+      Hi <strong>${safeName}</strong>,
+    </p>
+    <p style="margin:0 0 18px;font-size:14px;line-height:1.65;color:#334155;">
+      Good things take time — and your <strong>${safeMode}</strong> is now ready! Head back to MotionFly AI to preview and download your watermark-free Full HD video.
+    </p>
+
+    <table cellpadding="0" cellspacing="0" border="0" width="100%" style="background:#f8f9fc;border:1px solid #e2e8f0;border-radius:14px;padding:8px 16px;margin-bottom:24px;">
+      <tr>
+        <td style="padding:8px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Video</td>
+        <td style="padding:8px 0;color:#141624;font-size:13px;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">${safeTitle}</td>
+      </tr>
+      <tr>
+        <td style="padding:8px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Quality</td>
+        <td style="padding:8px 0;color:#0D9488;font-size:13px;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">Full HD 1080×1920 · 30 FPS</td>
+      </tr>
+      <tr>
+        <td style="padding:8px 0;color:#64748b;font-size:13px;">Duration &amp; Format</td>
+        <td style="padding:8px 0;color:#141624;font-size:13px;font-weight:700;text-align:right;">${safeDur}s · ${safeFormat}</td>
+      </tr>
+    </table>
+
+    <div style="text-align:center;margin:10px 0 14px;">
+      <a href="${escapeHtml(videosHref)}" style="display:inline-block;background:linear-gradient(135deg,#3730A3 0%,#0D9488 100%);color:#ffffff;text-decoration:none;font-size:15px;font-weight:700;padding:14px 34px;border-radius:12px;">
+        Download Your Video →
+      </a>
+    </div>
+    <p style="margin:0;font-size:12px;line-height:1.5;color:#64748b;text-align:center;">
+      Want to create another Reel? <a href="${escapeHtml(baseHref)}" style="color:#3730A3;font-weight:700;text-decoration:none;">Open MotionFly AI Studio</a>
+    </p>
+  `;
+
+  return wrapMotionFlyEmailTemplate({
+    badge: '🎬 Video Ready',
+    title: 'Your Video Is Ready!',
+    subtitle: 'Tap below to open MotionFly AI and download your Full HD Reel.',
+    headerGradient: 'linear-gradient(135deg,#1E1B4B 0%,#3730A3 55%,#0D9488 100%)',
+    bodyHtml,
+    signatureHtml: params.signatureHtml,
+  });
+}
+
+export async function sendVideoReadyEmailViaResend(params: {
+  to: string;
+  userName: string;
+  videoTitle: string;
+  durationMs: number;
+  format?: string;
+  isRawVideo?: boolean;
+  appUrl?: string;
+}): Promise<{ ok: boolean; id?: string; error?: string; notConfigured?: boolean }> {
+  const cfg = getEffectiveEmailConfig();
+  const updatesFrom = (cfg.updatesFromEmail || NO_REPLY_EMAIL).trim();
+  if (!cfg.apiKey || !updatesFrom) {
+    return { ok: false, notConfigured: true, error: 'Resend API key is not configured yet.' };
+  }
+
+  const appUrl = (sanitizeWebsiteHref(params.appUrl || '') || DEFAULT_APP_URL).replace(/\/+$/, '');
+  const durationSec = Math.max(1, (Number(params.durationMs) || 15_000) / 1000);
+  const format = (params.format || 'mp4').toUpperCase();
+  const modeLabel = params.isRawVideo ? 'Edited Full HD Video' : 'AI Motion Video';
+  const sigHtml = cfg.signature.enabled ? buildBrandedSignatureHtml(cfg.signature) : '';
+  const safeTitle = (params.videoTitle || 'Your MotionFly AI Reel').trim().slice(0, 100);
+
+  const textBody =
+    `Hi ${params.userName || 'Creator'},\n\n` +
+    `Good things take time — and your ${modeLabel} "${safeTitle}" is ready!\n` +
+    `Duration: ${durationSec.toFixed(1)}s · Full HD 1080×1920 (9:16) · ${format} · No Watermark\n\n` +
+    `Open MotionFly AI to download your video:\n${appUrl}/videos\n\n` +
+    `Create another Reel: ${appUrl}\n\n` +
+    `Need help? Write to ${SUPPORT_EMAIL}`;
+
+  return sendEmailViaResend({
+    to: params.to,
+    subject: `🎬 Your video "${safeTitle.slice(0, 60)}" is ready to download — MotionFly AI`,
+    bodyText: textBody,
+    html: buildVideoReadyEmailHtml({
+      userName: params.userName,
+      videoTitle: safeTitle,
+      durationSec,
+      format,
+      modeLabel,
+      appUrl,
+      signatureHtml: sigHtml,
+    }),
+    overrideFrom: updatesFrom,
+    overrideFromName: cfg.updatesFromName || 'MotionFly AI',
+    replyTo: SUPPORT_EMAIL,
     attachSignature: false,
   });
 }

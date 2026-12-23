@@ -36,6 +36,7 @@ import {
 } from './adapters/payments.ts';
 import {
   ackBufferedInboundEmails,
+  DEFAULT_APP_URL,
   getEffectiveEmailConfig,
   getPublicEmailStatus,
   listBufferedInboundEmails,
@@ -46,6 +47,7 @@ import {
   sendSupportAdminAlertEmailViaResend,
   sendSupportAutoReplyEmailViaResend,
   sendTrialCreditCongratsEmailViaResend,
+  sendVideoReadyEmailViaResend,
   setRuntimeEmailConfig,
   SUPPORT_EMAIL,
   verifyResendWebhookSignature,
@@ -71,6 +73,10 @@ const PIN_MAX_PER_WINDOW = 8;
 const supportHitsByIp = new Map<string, number[]>();
 const SUPPORT_WINDOW_MS = 60_000;
 const SUPPORT_MAX_PER_WINDOW = 6;
+
+const videoReadyHitsByUser = new Map<string, number[]>();
+const VIDEO_READY_WINDOW_MS = 60_000;
+const VIDEO_READY_MAX_PER_WINDOW = 10;
 
 // Ephemeral fallback signing secret used only when ADMIN_PANEL_PIN is unset.
 // When ADMIN_PANEL_PIN is set, derive a stable key so Vercel serverless instances verify tokens consistently.
@@ -664,6 +670,8 @@ export function createApiApp(): express.Express {
         webhookSecret: z.string().max(200).optional(),
         fromName: z.string().max(80).optional(),
         fromEmail: z.string().max(120).optional(),
+        updatesFromName: z.string().max(80).optional(),
+        updatesFromEmail: z.string().max(120).optional(),
         replyTo: z.string().max(120).optional(),
         inboundEnabled: z.boolean().optional(),
         outboundEnabled: z.boolean().optional(),
@@ -1007,7 +1015,7 @@ export function createApiApp(): express.Express {
     const ticketRef = ticketId.slice(-6).toUpperCase();
     const cfg = getEffectiveEmailConfig();
 
-    if (!cfg.apiKey || !cfg.fromEmail) {
+    if (!cfg.apiKey) {
       res.json({
         ok: true,
         emailed: false,
@@ -1081,7 +1089,7 @@ export function createApiApp(): express.Express {
     }
 
     const cfg = getEffectiveEmailConfig();
-    if (!cfg.apiKey || !cfg.fromEmail) {
+    if (!cfg.apiKey) {
       res.json({ ok: true, emailed: false, reason: 'Resend API key not configured yet' });
       return;
     }
@@ -1098,6 +1106,78 @@ export function createApiApp(): express.Express {
     });
 
     res.json({ ok: true, emailed: userMail.ok });
+  });
+
+  // Automated "Video Ready" email notification with Download / Open App button (sent from no-reply@motionflyai.com)
+  app.post('/api/email/video-ready', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOrigin(req)) {
+      res.status(403).json({ ok: false, message: 'Same-origin request required.' });
+      return;
+    }
+    const userCheck = await verifyFirebaseUserBearer(req.headers.authorization);
+    if (!userCheck.ok || !userCheck.uid || !userCheck.email) {
+      res.status(401).json({ ok: false, message: userCheck.reason || 'Please sign in first.' });
+      return;
+    }
+
+    const now = Date.now();
+    const recent = (videoReadyHitsByUser.get(userCheck.uid) || []).filter(
+      (ts) => now - ts < VIDEO_READY_WINDOW_MS
+    );
+    if (recent.length >= VIDEO_READY_MAX_PER_WINDOW) {
+      res.status(429).json({ ok: false, message: 'Too many notifications sent recently.' });
+      return;
+    }
+    recent.push(now);
+    videoReadyHitsByUser.set(userCheck.uid, recent);
+
+    const parsed = z
+      .object({
+        title: z.string().trim().min(1).max(120),
+        durationMs: z.number().min(500).max(60_000).default(15_000),
+        format: z.enum(['mp4', 'webm']).default('mp4'),
+        isRawVideo: z.boolean().default(false),
+      })
+      .safeParse(req.body);
+
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Invalid video notification payload.' });
+      return;
+    }
+
+    const cfg = getEffectiveEmailConfig();
+    if (!cfg.apiKey) {
+      res.json({ ok: true, emailed: false, notConfigured: true });
+      return;
+    }
+
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const safeProto = proto === 'http' || proto === 'https' ? proto : 'https';
+    const resolvedAppUrl =
+      rawHost && /^[a-z0-9.-]+(?::\d+)?$/i.test(rawHost) ? `${safeProto}://${rawHost}` : DEFAULT_APP_URL;
+
+    const sent = await sendVideoReadyEmailViaResend({
+      to: userCheck.email,
+      userName: userCheck.name || 'Creator',
+      videoTitle: parsed.data.title,
+      durationMs: parsed.data.durationMs,
+      format: parsed.data.format,
+      isRawVideo: parsed.data.isRawVideo,
+      appUrl: resolvedAppUrl,
+    });
+
+    if (!sent.ok) {
+      res.status(sent.notConfigured ? 503 : 502).json({
+        ok: false,
+        emailed: false,
+        message: sent.error || 'Could not send video ready email.',
+      });
+      return;
+    }
+
+    res.json({ ok: true, emailed: true, id: sent.id });
   });
 
   // ---- Direct Payment Gateway Routes (Server-verified Razorpay & PayU) ----
@@ -1196,7 +1276,7 @@ export function createApiApp(): express.Express {
 
     // Best-effort branded order confirmation email via Resend (active automatically once API key is configured)
     const emailCfg = getEffectiveEmailConfig();
-    if (userCheck.email && emailCfg.apiKey && emailCfg.fromEmail) {
+    if (userCheck.email && emailCfg.apiKey) {
       const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
       const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
       const appUrl = rawHost ? `${proto}://${rawHost}` : 'https://motionfly-ten.vercel.app';
