@@ -20,7 +20,6 @@ import {
   type SampleVideo,
   type SubscriptionPlan,
 } from '../lib/defaults.ts';
-import type { StylePreset } from '../shared/sceneSchema.ts';
 import type { BannerTargetTab } from './AllInOneBanner.tsx';
 
 interface LandingSectionsProps {
@@ -29,7 +28,6 @@ interface LandingSectionsProps {
   onStartFree: () => void;
   onOpenMode: (tab: BannerTargetTab) => void;
   onBuyPlan: (planId: string) => void;
-  onTrySampleScript: (script: string, style: StylePreset) => void;
 }
 
 function toCloudinaryFramePoster(url: string | undefined | null): string {
@@ -66,11 +64,9 @@ function getSamplePosterInfo(
 function SampleVideoCard({
   sample,
   fallbackPoster,
-  onTrySampleScript,
 }: {
   sample: SampleVideo;
   fallbackPoster: string;
-  onTrySampleScript: (script: string, style: StylePreset) => void;
 }) {
   const [playing, setPlaying] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
@@ -139,23 +135,13 @@ function SampleVideoCard({
         )}
       </div>
 
-      <div className="p-3.5 flex-1 flex flex-col justify-between gap-2.5">
-        <div>
-          <h3 className="font-display text-sm font-bold text-[#141624] leading-snug line-clamp-1">
-            {sample.title}
-          </h3>
-          <p className="text-[11px] text-[#4E5369] mt-1 leading-relaxed line-clamp-2">
-            {sample.description}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => onTrySampleScript(sample.script, sample.style)}
-          className="min-h-[38px] px-3 rounded-xl bg-[#F8F9FC] hover:bg-[#3730A3] hover:text-white text-[#3730A3] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-        >
-          <Play className="h-3.5 w-3.5 fill-current" />
-          Try this script
-        </button>
+      <div className="p-3.5">
+        <h3 className="font-display text-sm font-bold text-[#141624] leading-snug line-clamp-1">
+          {sample.title}
+        </h3>
+        <p className="text-[11px] text-[#4E5369] mt-1 leading-relaxed line-clamp-2">
+          {sample.description}
+        </p>
       </div>
     </article>
   );
@@ -465,7 +451,6 @@ export function LandingSections({
   onStartFree,
   onOpenMode,
   onBuyPlan,
-  onTrySampleScript,
 }: LandingSectionsProps) {
   const [activeFeatureIdx, setActiveFeatureIdx] = useState(0);
   const [featurePaused, setFeaturePaused] = useState(false);
@@ -500,7 +485,7 @@ export function LandingSections({
             </h2>
           </div>
           <p className="text-xs text-[#4E5369]">
-            <span className="sm:hidden">Swipe left/right · </span>Tap any sample to load its script
+            <span className="sm:hidden">Swipe left/right · </span>Tap play to preview
           </p>
         </Reveal>
 
@@ -510,7 +495,6 @@ export function LandingSections({
               key={sample.id}
               sample={sample}
               fallbackPoster={idx % 2 === 0 ? SAMPLE_HINDI_IMAGE : SAMPLE_BUSINESS_IMAGE}
-              onTrySampleScript={onTrySampleScript}
             />
           ))}
         </div>

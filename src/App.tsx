@@ -3,7 +3,6 @@ import { Gift, LogIn, Menu, X } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { FirebaseProvider, useFirebase } from './lib/firebaseContext.tsx';
 import type { NavPage } from './lib/defaults.ts';
-import type { StylePreset } from './shared/sceneSchema.ts';
 import { BrandLogo } from './components/MotionMark.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
 import { StudioComposer } from './components/StudioComposer.tsx';
@@ -76,11 +75,6 @@ function AppShell() {
   const [upgradeReason, setUpgradeReason] = useState<string | undefined>(undefined);
   const [upgradePlanId, setUpgradePlanId] = useState<string>('pro');
   const [forceInstallPopup, setForceInstallPopup] = useState(false);
-  const [prefillScript, setPrefillScript] = useState<{
-    text: string;
-    style?: StylePreset;
-    nonce: number;
-  } | null>(null);
   const [tabOverride, setTabOverride] = useState<{
     tab: BannerTargetTab;
     nonce: number;
@@ -129,11 +123,6 @@ function AppShell() {
     window.setTimeout(() => {
       document.getElementById('studio')?.scrollIntoView({ behavior: 'smooth' });
     }, 60);
-  };
-
-  const handleTrySample = (text: string, style: StylePreset) => {
-    setPrefillScript({ text, style, nonce: Date.now() });
-    scrollToStudio();
   };
 
   return (
@@ -272,7 +261,6 @@ function AppShell() {
                   />
                   <div className="relative z-10">
                     <StudioComposer
-                      prefillScript={prefillScript}
                       tabOverride={tabOverride}
                       onOpenUpgrade={(reason) => openUpgrade(reason, 'pro')}
                       onOpenVideos={() => navigate('videos')}
@@ -293,7 +281,6 @@ function AppShell() {
                   }, 40);
                 }}
                 onBuyPlan={(planId) => openUpgrade('Select your plan to unlock more 40-second watermark-free videos.', planId)}
-                onTrySampleScript={handleTrySample}
               />
             </div>
           )}
