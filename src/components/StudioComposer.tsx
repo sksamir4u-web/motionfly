@@ -307,7 +307,17 @@ export function StudioComposer({
     };
   }, []);
 
+  const rawRequest = useRef<AbortController | null>(null);
+  const audioRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    rawRequest.current?.abort();
+    audioRequest.current?.abort();
+    abortRef.current?.abort();
+  }, []);
+
   const handleClearRawVideo = () => {
+    rawRequest.current?.abort();
+    setRawVideoValidating(false);
     if (rawVideoUrl) URL.revokeObjectURL(rawVideoUrl);
     setRawVideoFile(null);
     setRawVideoUrl(null);
@@ -322,6 +332,9 @@ export function StudioComposer({
   };
 
   const processRawVideoFile = async (file: File) => {
+    handleClearRawVideo();
+    const request = new AbortController();
+    rawRequest.current = request;
     setRawVideoError(null);
     setRawVideoTranscript('');
     setRawVideoWords(undefined);
@@ -354,7 +367,9 @@ export function StudioComposer({
       let info;
       try {
         info = await probeRawVideoFile(file);
+        if (request.signal.aborted) { URL.revokeObjectURL(info.url); return; }
       } catch (err) {
+        if (request.signal.aborted) return;
         setRawVideoError({
           message: err instanceof Error ? err.message : 'Could not read video file.',
           fix: 'Try exporting the clip as standard MP4 (H.264) and upload again.',
@@ -387,6 +402,7 @@ export function StudioComposer({
       // Extract audio track locally and send only compact 16kHz WAV to OpenAI Whisper
       try {
         const decoded = await decodeAndMeasureAudio(file);
+        if (request.signal.aborted) return;
         setRawVideoAudioBuffer(decoded.buffer);
 
         if (decoded.rms >= 0.002) {
@@ -396,7 +412,7 @@ export function StudioComposer({
           fd.append('clientDurationMs', String(decoded.durationMs));
           fd.append('clientRms', String(decoded.rms));
 
-          const res = await fetch('/api/audio/process', { method: 'POST', body: fd });
+          const res = await fetch('/api/audio/process', { method: 'POST', body: fd, signal: request.signal });
           const parsed = await safeParseJson<{
             ok?: boolean;
             transcript?: string;
@@ -406,6 +422,7 @@ export function StudioComposer({
             fix?: string;
           }>(res);
 
+          if (request.signal.aborted) return;
           if (res.ok && parsed.data?.ok) {
             setRawVideoTranscript(parsed.data.transcript || '');
             setRawVideoWords(parsed.data.words);
@@ -418,14 +435,17 @@ export function StudioComposer({
           }
         }
       } catch {
-        setRawVideoAudioBuffer(null);
+        if (request.signal.aborted) return;
+        setRawVideoError({ message: 'Could not prepare captions. Retry or switch off Captions to keep the original video audio.' });
       }
     } finally {
-      setRawVideoValidating(false);
+      if (!request.signal.aborted) setRawVideoValidating(false);
     }
   };
 
   const handleClearAudio = () => {
+    audioRequest.current?.abort();
+    setAudioValidating(false);
     if (audioUrl) URL.revokeObjectURL(audioUrl);
     setAudioFile(null);
     setAudioUrl(null);
@@ -548,12 +568,14 @@ export function StudioComposer({
 
     mediaRecorderRef.current = recorder;
     recorder.ondataavailable = (ev) => {
+      if (mediaRecorderRef.current !== recorder) return;
       if (ev.data && ev.data.size > 0) {
         recordChunksRef.current.push(ev.data);
       }
     };
 
     recorder.onstop = () => {
+      if (mediaRecorderRef.current !== recorder) return;
       const wasCancelled = recordCancelledRef.current;
       const mimeType = recorder.mimeType || selectedMime || 'audio/webm';
       const chunks = recordChunksRef.current;
@@ -589,7 +611,15 @@ export function StudioComposer({
       })();
     };
 
-    recorder.start(250);
+    const recordingFailed = () => {
+      if (mediaRecorderRef.current !== recorder) return;
+      recordCancelledRef.current = true;
+      recorder.onstop = null;
+      stopRecordingResources();
+      setAudioError({message:'Microphone recording interrupted. Please record again or upload audio.'});
+    };
+    recorder.onerror = recordingFailed;
+    try { recorder.start(250); } catch { recordingFailed(); return; }
     recordStartTsRef.current = Date.now();
     setRecordElapsedMs(0);
     setIsRecording(true);
@@ -613,6 +643,9 @@ export function StudioComposer({
   };
 
   const processAudioFile = async (file: File) => {
+    handleClearAudio();
+    const request = new AbortController();
+    audioRequest.current = request;
     setAudioError(null);
     setAudioTranscript('');
     setAudioWords(undefined);
@@ -661,7 +694,9 @@ export function StudioComposer({
       let decoded;
       try {
         decoded = await decodeAndMeasureAudio(file);
+        if (request.signal.aborted) return;
       } catch {
+        if (request.signal.aborted) return;
         setAudioError({
           message: 'This audio file appears corrupt or uses an unsupported codec.',
           fix: 'Re-export it as standard 16-bit PCM WAV, MP3, or AAC M4A and try again.',
@@ -677,7 +712,7 @@ export function StudioComposer({
         return;
       }
 
-      if (decoded.durationMs < 800) {
+      if (decoded.durationMs < 1000) {
         setAudioError({
           message: 'Recording is too short (under 1 second).',
           fix: 'Upload a clip at least 1–2 seconds long.',
@@ -712,7 +747,7 @@ export function StudioComposer({
       fd.append('clientDurationMs', String(decoded.durationMs));
       fd.append('clientRms', String(decoded.rms));
 
-      const res = await fetch('/api/audio/process', { method: 'POST', body: fd });
+      const res = await fetch('/api/audio/process', { method: 'POST', body: fd, signal: request.signal });
       const parsed = await safeParseJson<{
         ok?: boolean;
         code?: string;
@@ -724,6 +759,7 @@ export function StudioComposer({
         durationMs?: number;
       }>(res);
 
+      if (request.signal.aborted) return;
       if (!parsed.isJson || !parsed.data) {
         setAudioError(describeNonJsonError(res, '/api/audio/process'));
         return;
@@ -742,6 +778,7 @@ export function StudioComposer({
         });
       }
     } catch (err) {
+      if (request.signal.aborted) return;
       const detail = err instanceof Error ? err.message : '';
       setAudioError({
         message: 'Could not reach the server endpoint (/api/audio/process).',
@@ -750,7 +787,7 @@ export function StudioComposer({
           : 'Check your internet connection and verify the backend server is running.',
       });
     } finally {
-      setAudioValidating(false);
+      if (!request.signal.aborted) setAudioValidating(false);
     }
   };
 
@@ -884,6 +921,7 @@ export function StudioComposer({
         let rawPlan: ScenePlan;
         let jobId: string | null = null;
         const planRes = await fetch('/api/plan', {
+          signal: abortController.signal,
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -965,6 +1003,7 @@ export function StudioComposer({
 
       if (activeTab === 'script') {
         const ttsRes = await fetch('/api/tts', {
+          signal: abortController.signal,
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1029,6 +1068,7 @@ export function StudioComposer({
       let jobId: string | null = null;
 
       const planRes = await fetch('/api/plan', {
+        signal: abortController.signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1116,12 +1156,13 @@ export function StudioComposer({
       });
       setView('result');
     } catch (err) {
+      if (abortController.signal.aborted) return;
       setView('create');
       setGenError({
         message: err instanceof Error ? err.message : 'Something went wrong while creating your video. Please retry.',
       });
     } finally {
-      abortRef.current = null;
+      if (abortRef.current === abortController) abortRef.current = null;
     }
   };
 
@@ -1756,7 +1797,7 @@ export function StudioComposer({
                 <button
                   type="button"
                   onClick={() => void handleGenerate()}
-                  disabled={assetsBusy || audioValidating || rawVideoValidating || authBusy}
+                  disabled={!authReady || assetsBusy || (activeTab === 'audio' && audioValidating) || (activeTab === 'raw_video' && rawVideoValidating) || authBusy}
                   className="w-full min-h-[50px] rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-[15px] font-bold transition-colors cursor-pointer shadow-[0_6px_20px_rgba(55,48,163,0.24)] inline-flex items-center justify-center gap-2"
                 >
                   {!user && authReady && <LogIn className="h-4 w-4" />}

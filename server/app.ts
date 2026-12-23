@@ -1,3 +1,4 @@
+import {usableWords, fitCaptions} from './mediaTiming.ts';
 import crypto from 'node:crypto';
 import express from 'express';
 import multer from 'multer';
@@ -355,14 +356,16 @@ export function createApiApp(): express.Express {
         return;
       }
 
+      const measured = validation.durationMs ?? transcription.durationMs ?? APP_CONFIG.maxDurationMs;
+      const safeWords = usableWords(transcription.words, measured);
       res.json({
         ok: true,
-        durationMs: validation.durationMs ?? transcription.durationMs,
+        durationMs: measured,
         mimeType: validation.mimeType,
         transcript: transcription.transcript,
         language: transcription.language,
-        words: transcription.words,
-        timingSource: transcription.timingSource || 'estimated',
+        words: safeWords,
+        timingSource: safeWords ? 'word' : 'phrase',
       });
     }
   );
@@ -417,21 +420,23 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    const planWords = usableWords(parsed.data.words,estDurationMs);
     const result = await generateScenePlanWithOpenAI(
       parsed.data.transcript,
       estDurationMs,
       parsed.data.style,
-      parsed.data.timingSource,
-      parsed.data.words,
+      !planWords && parsed.data.timingSource==='word' ? 'phrase' : parsed.data.timingSource,
+      planWords,
       parsed.data.videoSources
     );
 
     result.plan.scenes = result.plan.scenes.map(prepareTimeline);
-    if (!await finalizeSubtitles(result, parsed.data.transcript, parsed.data.videoSources?.subtitleLanguage, parsed.data.words)) {
+    if (!await finalizeSubtitles(result, parsed.data.transcript, parsed.data.videoSources?.subtitleLanguage, planWords)) {
       res.status(502).json({code:'SUBTITLE_FAILED', message:'Could not prepare the selected subtitle language. Please retry or change language.'});
       return;
     }
 
+    result.plan.captions = fitCaptions(result.plan.captions, result.plan.durationMs);
     const title = parsed.data.transcript.split(/[.!?।\n]/)[0].trim().slice(0, 48) || 'MotionFly AI video';
     const { job } = store.createJob({
       idempotencyKey: `plan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
