@@ -1121,22 +1121,21 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const [userMail, adminMail] = await Promise.all([
-      sendSupportAutoReplyEmailViaResend({
-        to: parsed.data.userEmail,
-        userName: parsed.data.userName,
-        ticketRef,
-        subject: parsed.data.subject,
-        message: parsed.data.message,
-      }),
-      sendSupportAdminAlertEmailViaResend({
-        ticketRef,
-        userName: parsed.data.userName,
-        userEmail: parsed.data.userEmail,
-        subject: parsed.data.subject,
-        message: parsed.data.message,
-      }),
-    ]);
+    const userMail = await sendSupportAutoReplyEmailViaResend({
+      to: parsed.data.userEmail,
+      userName: parsed.data.userName,
+      ticketRef,
+      subject: parsed.data.subject,
+      message: parsed.data.message,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const adminMail = await sendSupportAdminAlertEmailViaResend({
+      ticketRef,
+      userName: parsed.data.userName,
+      userEmail: parsed.data.userEmail,
+      subject: parsed.data.subject,
+      message: parsed.data.message,
+    });
 
     res.json({
       ok: true,
@@ -1145,6 +1144,7 @@ export function createApiApp(): express.Express {
       ticketId,
       ticketRef,
       emailError: !userMail.ok ? userMail.error : undefined,
+      adminEmailError: !adminMail.ok ? adminMail.error : undefined,
     });
   });
 

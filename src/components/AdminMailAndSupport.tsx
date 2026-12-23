@@ -231,7 +231,11 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
     ok: boolean;
     message: string;
     domains?: Array<{ name: string; status: string }>;
+    receivingOk?: boolean;
+    receivingMessage?: string;
   } | null>(null);
+  const [inboxDiag, setInboxDiag] = useState<{ ok: boolean; text: string } | null>(null);
+  const inboxAutoSyncedRef = useRef(false);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   const authHeaders = async (): Promise<HeadersInit> => {
@@ -320,8 +324,8 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
           credentials: 'same-origin',
           headers,
           body: JSON.stringify({
-            apiKey: loadedKey,
-            webhookSecret: loadedWh,
+            ...(loadedKey.trim() ? { apiKey: loadedKey.trim() } : {}),
+            ...(loadedWh.trim() ? { webhookSecret: loadedWh.trim() } : {}),
             fromName: loadedSettings.fromName,
             fromEmail: loadedSettings.fromEmail,
             updatesFromName: loadedSettings.updatesFromName,
@@ -356,7 +360,8 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
     webhookUrl ||
     (typeof window !== 'undefined' ? `${window.location.origin}/api/webhooks/resend` : '/api/webhooks/resend');
 
-  const syncInboundEmails = async () => {
+  const syncInboundEmails = async (opts?: { silentIfEmpty?: boolean }) => {
+    const silent = Boolean(opts?.silentIfEmpty);
     setSyncingInbound(true);
     try {
       const headers = await authHeaders();
@@ -381,27 +386,48 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
         }>;
       };
       if (!res.ok) {
-        flash('err', data.message || 'Could not sync incoming emails.');
+        const errMsg = data.message || `Could not sync incoming emails (HTTP ${res.status}).`;
+        setInboxDiag({ ok: false, text: errMsg });
+        flash('err', errMsg);
         return;
+      }
+      if (data.receivingError) {
+        setInboxDiag({ ok: false, text: data.receivingError });
       }
       const items = data.messages || [];
       if (!items.length) {
         if (data.receivingError) {
           flash('err', `Resend Inbox check: ${data.receivingError}`);
         } else {
-          flash('ok', 'Inbox is up to date — no new received emails waiting.');
+          setInboxDiag({
+            ok: true,
+            text: 'Resend Receiving API connected — no new inbound emails found yet.',
+          });
+          if (!silent) {
+            flash('ok', 'Inbox is up to date — no new received emails waiting.');
+          }
         }
         return;
       }
       if (!isAdmin) {
-        flash('err', 'Sign in as motionflyai@gmail.com in sidebar to save incoming emails to Inbox.');
+        const msg = 'Sign in as motionflyai@gmail.com in sidebar to save incoming emails to Inbox.';
+        setInboxDiag({ ok: false, text: msg });
+        flash('err', msg);
         return;
       }
 
       const existingResendIds = new Set(emails.map((e) => e.resendId).filter(Boolean));
       const newItems = items.filter((m) => !m.resendId || !existingResendIds.has(m.resendId));
       if (!newItems.length) {
-        flash('ok', `Inbox is up to date (${items.length} checked, no new mail).`);
+        if (!data.receivingError) {
+          setInboxDiag({
+            ok: true,
+            text: `Resend Receiving API connected (${items.length} checked, Inbox up to date).`,
+          });
+        }
+        if (!silent) {
+          flash('ok', `Inbox is up to date (${items.length} checked, no new mail).`);
+        }
         return;
       }
 
@@ -432,13 +458,27 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
         headers,
         body: JSON.stringify({ ids: ackIds }),
       }).catch(() => {});
-      flash('ok', `Synced ${newItems.length} new email${newItems.length === 1 ? '' : 's'} into Inbox.`);
+      const okMsg = `Synced ${newItems.length} new email${newItems.length === 1 ? '' : 's'} into Inbox.`;
+      setInboxDiag({ ok: true, text: okMsg });
+      flash('ok', okMsg);
     } catch {
-      flash('err', 'Failed to sync incoming emails.');
+      const msg = 'Failed to sync incoming emails. Check server connection and try again.';
+      setInboxDiag({ ok: false, text: msg });
+      flash('err', msg);
     } finally {
       setSyncingInbound(false);
     }
   };
+
+  // Auto-sync Inbox once when opening Inbox (no polling loop)
+  useEffect(() => {
+    if (view !== 'inbox') return;
+    if (!isAdmin && !pinToken) return;
+    if (inboxAutoSyncedRef.current) return;
+    inboxAutoSyncedRef.current = true;
+    void syncInboundEmails({ silentIfEmpty: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, isAdmin, pinToken]);
 
   const handleVerifyResend = async () => {
     setVerifyingResend(true);
@@ -455,6 +495,8 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
         ok?: boolean;
         message?: string;
         domains?: Array<{ name: string; status: string }>;
+        receivingOk?: boolean;
+        receivingMessage?: string;
         apiKeySource?: 'env' | 'runtime' | 'missing';
         webhookSecretSource?: 'env' | 'runtime' | 'missing';
         isServerless?: boolean;
@@ -468,7 +510,12 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
         ok: Boolean(res.ok && data.ok),
         message: data.message || `Server returned HTTP ${res.status}.`,
         domains: data.domains,
+        receivingOk: data.receivingOk,
+        receivingMessage: data.receivingMessage,
       });
+      if (data.receivingMessage) {
+        setInboxDiag({ ok: Boolean(data.receivingOk), text: data.receivingMessage });
+      }
     } catch {
       setVerifyReport({ ok: false, message: 'Network error while verifying Resend connection.' });
     } finally {
@@ -498,8 +545,8 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
         credentials: 'same-origin',
         headers,
         body: JSON.stringify({
-          apiKey: resendApiKey.trim(),
-          webhookSecret: webhookSecret.trim(),
+          ...(resendApiKey.trim() ? { apiKey: resendApiKey.trim() } : {}),
+          ...(webhookSecret.trim() ? { webhookSecret: webhookSecret.trim() } : {}),
           fromName: merged.fromName.trim(),
           fromEmail: merged.fromEmail.trim(),
           updatesFromName: merged.updatesFromName.trim(),
@@ -564,11 +611,13 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
           pubPayload.signatureLogoUrl = merged.signatureLogoUrl;
         }
         batch.set(doc(db, 'settings', 'emailPublic'), pubPayload);
-        batch.set(doc(db, 'adminSecrets', 'email'), {
-          resendApiKey: resendApiKey.trim().slice(0, 200),
-          resendWebhookSecret: webhookSecret.trim().slice(0, 200),
-          updatedAt: serverTimestamp(),
-        });
+        if (resendApiKey.trim() || webhookSecret.trim()) {
+          batch.set(doc(db, 'adminSecrets', 'email'), {
+            resendApiKey: resendApiKey.trim().slice(0, 200),
+            resendWebhookSecret: webhookSecret.trim().slice(0, 200),
+            updatedAt: serverTimestamp(),
+          });
+        }
         await batch.commit();
       }
 
@@ -781,6 +830,22 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
             <div className="px-4 py-2.5 border-b border-[#141624]/8 text-xs font-bold uppercase tracking-wider text-[#737890]">
               {view === 'inbox' ? 'Inbox' : 'Sent Mail'}
             </div>
+            {view === 'inbox' && inboxDiag && (
+              <div
+                className={`px-4 py-2.5 border-b text-xs leading-relaxed flex items-start gap-2 ${
+                  inboxDiag.ok
+                    ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
+                    : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                }`}
+              >
+                {inboxDiag.ok ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                )}
+                <span className="break-words">{inboxDiag.text}</span>
+              </div>
+            )}
             <div className="divide-y divide-[#141624]/6 overflow-y-auto max-h-[520px]">
               {folderEmails.length === 0 ? (
                 <div className="p-10 text-center space-y-2">
@@ -788,9 +853,9 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
                   <p className="text-sm font-semibold text-[#141624]">
                     {view === 'inbox' ? 'No emails in Inbox' : 'No sent emails yet'}
                   </p>
-                  <p className="text-xs text-[#737890]">
+                  <p className="text-xs text-[#737890] leading-relaxed">
                     {view === 'inbox'
-                      ? 'Configure Resend webhook under Email Settings to receive mail here.'
+                      ? 'Go to Email Settings → Check Key & Domain to verify Full Access API key, and confirm your domain MX record points to Resend Receiving.'
                       : 'Click Compose to send your first email via Resend.'}
                   </p>
                 </div>
@@ -810,8 +875,15 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
                         <span className={`text-xs truncate ${!m.read ? 'font-extrabold text-[#141624]' : 'font-semibold text-[#4E5369]'}`}>
                           {view === 'inbox' ? m.fromName || m.fromEmail : `To: ${m.toEmail}`}
                         </span>
-                        <span className="text-[11px] text-[#737890] shrink-0">
-                          {formatTimestamp(m.createdAt)}
+                        <span className="flex items-center gap-1.5 shrink-0">
+                          {view === 'sent' && m.status === 'failed' && (
+                            <span className="text-[10px] font-bold uppercase tracking-wide text-[#B91C1C]">
+                              Failed
+                            </span>
+                          )}
+                          <span className="text-[11px] text-[#737890]">
+                            {formatTimestamp(m.createdAt)}
+                          </span>
                         </span>
                       </div>
                       <p className={`text-xs truncate ${!m.read ? 'font-bold text-[#141624]' : 'font-medium text-[#141624]'}`}>
@@ -1025,13 +1097,27 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
 
               {verifyReport && (
                 <div
-                  className={`w-full rounded-xl border px-4 py-3 text-xs space-y-1.5 ${
+                  className={`w-full rounded-xl border px-4 py-3 text-xs space-y-2 ${
                     verifyReport.ok
                       ? 'bg-[#ECFDF5] border-[#6EE7B7] text-[#065F46]'
                       : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
                   }`}
                 >
                   <p className="font-bold">{verifyReport.message}</p>
+                  {verifyReport.receivingMessage && (
+                    <p
+                      className={`text-[11px] font-semibold flex items-start gap-1.5 ${
+                        verifyReport.receivingOk ? 'text-[#065F46]' : 'text-[#991B1B]'
+                      }`}
+                    >
+                      {verifyReport.receivingOk ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                      )}
+                      <span>Inbound Receiving API: {verifyReport.receivingMessage}</span>
+                    </p>
+                  )}
                   {verifyReport.domains && verifyReport.domains.length > 0 && (
                     <div className="flex flex-wrap gap-2">
                       {verifyReport.domains.map((d) => (

@@ -143,12 +143,12 @@ export function AdminPanel() {
   const videoFileRef = useRef<HTMLInputElement | null>(null);
   const [seeding, setSeeding] = useState(false);
 
-  // Feature spotlight auto-play videos state (01 Text to Video, 02 Audio to Video, 03 AI Video Edit)
-  const [featScriptUrl, setFeatScriptUrl] = useState(featureVideos.scriptVideoUrl || '');
-  const [featAudioUrl, setFeatAudioUrl] = useState(featureVideos.audioVideoUrl || '');
-  const [featRawUrl, setFeatRawUrl] = useState(featureVideos.rawVideoUrl || '');
+  // Single homepage auto-play video state (saved across all 3 spotlight slots for zero rule migration)
+  const initialSingleVideo =
+    featureVideos.scriptVideoUrl || featureVideos.audioVideoUrl || featureVideos.rawVideoUrl || '';
+  const [featVideoUrl, setFeatVideoUrl] = useState(initialSingleVideo);
   const [savingFeatureVideos, setSavingFeatureVideos] = useState(false);
-  const [uploadingFeatSlot, setUploadingFeatSlot] = useState<'script' | 'audio' | 'raw' | null>(null);
+  const [uploadingFeatVideo, setUploadingFeatVideo] = useState(false);
   const [featUploadProgress, setFeatUploadProgress] = useState(0);
   const [featUploadNotice, setFeatUploadNotice] = useState<string | null>(null);
   const featLoadedRef = useRef(false);
@@ -160,9 +160,7 @@ export function AdminPanel() {
       .then((snap) => {
         if (snap.exists()) {
           const d = snap.data() as Partial<FeatureVideosSettings>;
-          setFeatScriptUrl(String(d.scriptVideoUrl || ''));
-          setFeatAudioUrl(String(d.audioVideoUrl || ''));
-          setFeatRawUrl(String(d.rawVideoUrl || ''));
+          setFeatVideoUrl(String(d.scriptVideoUrl || d.audioVideoUrl || d.rawVideoUrl || ''));
         }
       })
       .catch(() => {});
@@ -955,13 +953,13 @@ export function AdminPanel() {
     }
   };
 
-  const handleUploadFeatureVideo = async (slot: 'script' | 'audio' | 'raw', file: File) => {
+  const handleUploadFeatureVideo = async (file: File) => {
     setFeatUploadNotice(null);
     if (!file.type.startsWith('video/')) {
       setFeatUploadNotice('Please select an MP4, WebM, or MOV video file.');
       return;
     }
-    setUploadingFeatSlot(slot);
+    setUploadingFeatVideo(true);
     setFeatUploadProgress(0);
     try {
       const idToken = isAdmin ? await getIdToken(false) : null;
@@ -1027,26 +1025,25 @@ export function AdminPanel() {
       });
 
       const url = (uploaded.secure_url || '').slice(0, 600);
-      if (slot === 'script') setFeatScriptUrl(url);
-      if (slot === 'audio') setFeatAudioUrl(url);
-      if (slot === 'raw') setFeatRawUrl(url);
-      setFeatUploadNotice('Uploaded! Click "Save Spotlight Videos" below to publish it live.');
+      setFeatVideoUrl(url);
+      setFeatUploadNotice('Uploaded! Click "Save Video" below to publish it live on the homepage.');
     } catch (err) {
       setFeatUploadNotice(err instanceof Error ? err.message : 'Cloudinary upload failed.');
     } finally {
-      setUploadingFeatSlot(null);
+      setUploadingFeatVideo(false);
     }
   };
 
   const handleSaveFeatureVideos = async () => {
     if (!isAdmin) {
-      flash('err', 'Sign in as motionflyai@gmail.com in the bottom-left sidebar to save spotlight videos.');
+      flash('err', 'Sign in as motionflyai@gmail.com in the bottom-left sidebar to save the homepage video.');
       return;
     }
+    const cleanUrl = featVideoUrl.trim().slice(0, 600);
     const next = {
-      scriptVideoUrl: featScriptUrl.trim().slice(0, 600),
-      audioVideoUrl: featAudioUrl.trim().slice(0, 600),
-      rawVideoUrl: featRawUrl.trim().slice(0, 600),
+      scriptVideoUrl: cleanUrl,
+      audioVideoUrl: cleanUrl,
+      rawVideoUrl: cleanUrl,
     };
     setSavingFeatureVideos(true);
     try {
@@ -1055,13 +1052,13 @@ export function AdminPanel() {
         updatedAt: serverTimestamp(),
       });
       setFeatureVideosLocal(next);
-      flash('ok', 'Spotlight auto-play videos saved! They are now live on the homepage.');
+      flash('ok', cleanUrl ? 'Homepage auto-play video saved and live!' : 'Homepage video removed (showing animated preview).');
     } catch (err) {
       flash(
         'err',
         err instanceof Error
-          ? `Could not save spotlight videos: ${err.message}`
-          : 'Could not save spotlight videos.'
+          ? `Could not save homepage video: ${err.message}`
+          : 'Could not save homepage video.'
       );
     } finally {
       setSavingFeatureVideos(false);
@@ -1840,25 +1837,36 @@ export function AdminPanel() {
 
       {tab === 'samples' && (
         <div className="space-y-6">
-          {/* Homepage Feature Spotlight Auto-Play Videos */}
+          {/* Single Homepage Auto-Play Video */}
           <div className="bg-white rounded-2xl border border-[#141624]/10 p-5 sm:p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-lg font-extrabold text-[#141624]">
-                  Homepage Spotlight Auto-Play Videos
+                  Homepage Auto-Play Video
                 </h2>
                 <p className="text-xs text-[#4E5369] mt-0.5">
-                  Replaces the phone mockup inside the 3 core feature gradient banners (Text to Video, Audio to Video, AI Video Edit). Videos auto-play muted on loop.
+                  Upload or paste 1 MP4/WebM video URL. It auto-plays muted on loop inside the homepage feature spotlight.
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={savingFeatureVideos}
-                onClick={() => void handleSaveFeatureVideos()}
-                className="min-h-[42px] px-5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
-              >
-                {savingFeatureVideos ? 'Saving…' : 'Save Spotlight Videos'}
-              </button>
+              <div className="flex items-center gap-2">
+                {featVideoUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setFeatVideoUrl('')}
+                    className="min-h-[42px] px-4 rounded-xl border border-[#FECACA] text-[#B91C1C] hover:bg-[#FEF2F2] text-xs font-bold cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={savingFeatureVideos}
+                  onClick={() => void handleSaveFeatureVideos()}
+                  className="min-h-[42px] px-5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {savingFeatureVideos ? 'Saving…' : 'Save Video'}
+                </button>
+              </div>
             </div>
 
             {featUploadNotice && (
@@ -1867,91 +1875,57 @@ export function AdminPanel() {
               </p>
             )}
 
-            <div className="grid md:grid-cols-3 gap-4">
-              {(
-                [
-                  {
-                    slot: 'script' as const,
-                    label: '01 · Text to Video',
-                    value: featScriptUrl,
-                    setValue: setFeatScriptUrl,
-                  },
-                  {
-                    slot: 'audio' as const,
-                    label: '02 · Audio to Video',
-                    value: featAudioUrl,
-                    setValue: setFeatAudioUrl,
-                  },
-                  {
-                    slot: 'raw' as const,
-                    label: '03 · AI Video Edit',
-                    value: featRawUrl,
-                    setValue: setFeatRawUrl,
-                  },
-                ]
-              ).map((item) => {
-                const isUploading = uploadingFeatSlot === item.slot;
-                return (
-                  <div
-                    key={item.slot}
-                    className="rounded-2xl border border-[#141624]/10 bg-[#F8F9FC]/70 p-4 space-y-3 flex flex-col"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-extrabold text-[#141624]">{item.label}</span>
-                      {item.value && (
-                        <button
-                          type="button"
-                          onClick={() => item.setValue('')}
-                          className="text-[11px] font-semibold text-[#B91C1C] hover:underline cursor-pointer"
-                        >
-                          Remove
-                        </button>
-                      )}
-                    </div>
-
-                    {item.value && /^https?:\/\//i.test(item.value.trim()) ? (
-                      <div className="aspect-[9/16] max-h-[220px] mx-auto rounded-xl overflow-hidden bg-[#0B0E1D] border border-[#141624]/10">
-                        <video
-                          src={item.value.trim()}
-                          autoPlay
-                          muted
-                          loop
-                          playsInline
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-                    ) : (
-                      <div className="h-[110px] rounded-xl border border-dashed border-[#141624]/15 bg-white flex items-center justify-center text-[11px] text-[#737890] px-3 text-center">
-                        Using animated mockup (add a video URL or upload MP4)
-                      </div>
-                    )}
-
-                    <input
-                      type="url"
-                      placeholder="https://... MP4 / WebM URL"
-                      value={item.value}
-                      onChange={(e) => item.setValue(e.target.value)}
-                      className="w-full min-h-[38px] rounded-lg border border-[#141624]/14 bg-white px-3 text-xs"
+            <div className="grid sm:grid-cols-12 gap-5 items-center">
+              <div className="sm:col-span-4 flex justify-center">
+                {featVideoUrl && /^https?:\/\//i.test(featVideoUrl.trim()) ? (
+                  <div className="aspect-[9/16] w-full max-w-[180px] rounded-2xl overflow-hidden bg-[#0B0E1D] border border-[#141624]/10 shadow-md">
+                    <video
+                      key={featVideoUrl.trim()}
+                      src={featVideoUrl.trim()}
+                      autoPlay
+                      muted
+                      loop
+                      playsInline
+                      className="w-full h-full object-cover"
                     />
-
-                    <label className="min-h-[38px] px-3 rounded-lg bg-[#141624] hover:bg-[#1E2238] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer">
-                      <CloudUpload className="h-3.5 w-3.5" />
-                      {isUploading ? `Uploading ${featUploadProgress}%…` : 'Upload Video'}
-                      <input
-                        type="file"
-                        accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
-                        disabled={isUploading}
-                        className="sr-only"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (f) void handleUploadFeatureVideo(item.slot, f);
-                          e.target.value = '';
-                        }}
-                      />
-                    </label>
                   </div>
-                );
-              })}
+                ) : (
+                  <div className="h-[140px] w-full rounded-2xl border border-dashed border-[#141624]/15 bg-[#F8F9FC] flex items-center justify-center text-xs text-[#737890] px-4 text-center">
+                    No video set — homepage shows animated preview
+                  </div>
+                )}
+              </div>
+
+              <div className="sm:col-span-8 space-y-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-[#141624]">
+                    Video URL (auto-filled after upload or paste direct MP4/WebM link)
+                  </label>
+                  <input
+                    type="url"
+                    placeholder="https://res.cloudinary.com/.../video.mp4"
+                    value={featVideoUrl}
+                    onChange={(e) => setFeatVideoUrl(e.target.value)}
+                    className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-xs"
+                  />
+                </div>
+
+                <label className="min-h-[42px] px-5 rounded-xl bg-[#141624] hover:bg-[#1E2238] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer">
+                  <CloudUpload className="h-4 w-4" />
+                  {uploadingFeatVideo ? `Uploading ${featUploadProgress}%…` : 'Upload Video to Cloudinary'}
+                  <input
+                    type="file"
+                    accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
+                    disabled={uploadingFeatVideo}
+                    className="sr-only"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleUploadFeatureVideo(f);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
             </div>
           </div>
 

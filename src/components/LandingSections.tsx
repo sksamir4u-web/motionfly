@@ -475,11 +475,7 @@ export function LandingSections({
 
   const activeFeature = CORE_FEATURES[activeFeatureIdx];
   const rawSpotlightUrl =
-    activeFeature.id === 'script'
-      ? featureVideos?.scriptVideoUrl
-      : activeFeature.id === 'audio'
-      ? featureVideos?.audioVideoUrl
-      : featureVideos?.rawVideoUrl;
+    featureVideos?.scriptVideoUrl || featureVideos?.audioVideoUrl || featureVideos?.rawVideoUrl || '';
   const activeSpotlightUrl =
     rawSpotlightUrl && /^https?:\/\//i.test(rawSpotlightUrl.trim()) && !failedSpotlightUrls[rawSpotlightUrl.trim()]
       ? rawSpotlightUrl.trim()
