@@ -1583,6 +1583,9 @@ function drawHighlightedCaption(
  * Shared deterministic Codex-tier frame renderer combining:
  * Aurora Mesh Background -> Three.js 3D Hero & Particles -> Glassmorphic / Product / Kinetic Scene -> Brand Badge & Live Equalizer -> Zero-Overflow Word-Highlighted Captions.
  */
+// Reuse the expensive soft-focus layer across nearby frames. Foreground
+// text, illustrations and captions still paint at the full output resolution.
+const softLayers=new WeakMap<CanvasRenderingContext2D,{key:string;canvas:HTMLCanvasElement}>();
 export function renderFrame(
   ctx: CanvasRenderingContext2D,
   plan: ScenePlan,
@@ -1604,7 +1607,17 @@ export function renderFrame(
   const timeMs = Math.max(0, Math.min(plan.durationMs, rawTimeMs));
 
   ctx.save();
-  drawDynamicBackground(ctx, w, h, palette, timeMs, plan.style, voiceEnergy);
+  if(plan.scenes[cut]?.beats && typeof document!=='undefined'){
+    const key=[palette.bg,palette.accent,palette.accentSecondary,plan.style,Math.floor(timeMs/200)].join(':');
+    const prev=softLayers.get(ctx);
+    const canvas=prev?.canvas??document.createElement('canvas');
+    if(prev?.key!==key){
+      canvas.width=270;canvas.height=480;
+      drawDynamicBackground(canvas.getContext('2d')!,270,480,palette,Math.floor(timeMs/200)*200,plan.style,.18);
+      softLayers.set(ctx,{key,canvas});
+    }
+    ctx.drawImage(canvas,0,0,w,h);
+  }else drawDynamicBackground(ctx, w, h, palette, timeMs, plan.style, voiceEnergy);
 
   const activeIdx = sceneIndex(plan, timeMs);
   const scene = plan.scenes[activeIdx] || plan.scenes[plan.scenes.length - 1];
@@ -1625,7 +1638,7 @@ export function renderFrame(
   const useIllustration = !showingProductCard &&
     ['kinetic', 'orbit_3d', 'icon_reveal'].includes(scene.kind);
   const hasIllustration = useIllustration && motionCues(plan).some(c => c.motif && c.ms >= scene.startMs && c.ms < scene.endMs);
-  const phrase=plan.captions.find(c=>timeMs>=c.startMs && timeMs<c.endMs);
+  const phrase=plan.captions.find((c,i)=>timeMs>=c.startMs && timeMs<(plan.captions[i+1]?.startMs??plan.durationMs+1));
   const beat=scene.beats?.find(b=>b.ms===cue?.ms);
   if(scene.beats && !showingProductCard && scene.kind!=='closing'){
     const age=Math.max(0,timeMs-(phrase?.startMs??scene.startMs));
