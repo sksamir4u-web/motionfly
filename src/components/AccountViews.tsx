@@ -84,11 +84,16 @@ export function MyVideosView({ onNavigate }: { onNavigate: (page: NavPage) => vo
 
   useEffect(() => {
     let active = true;
-    void listStoredVideoIds().then((ids) => {
-      if (active) setStoredIds(ids);
-    });
+    const syncStoredIds = () => {
+      void listStoredVideoIds().then((ids) => {
+        if (active) setStoredIds(ids);
+      });
+    };
+    syncStoredIds();
+    window.addEventListener('mf:video-saved', syncStoredIds);
     return () => {
       active = false;
+      window.removeEventListener('mf:video-saved', syncStoredIds);
     };
   }, [videos]);
 
@@ -334,9 +339,18 @@ export function MyVideosView({ onNavigate }: { onNavigate: (page: NavPage) => vo
                     </button>
                   </div>
                 ) : (
-                  <p className="text-[11px] text-[#737890] pt-0.5">
-                    Saved on another device / older video
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <p className="text-[11px] text-[#737890]">
+                      Older / other-device entry (no file cached here)
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('home')}
+                      className="text-[11px] font-semibold text-[#3730A3] hover:underline cursor-pointer"
+                    >
+                      Create new
+                    </button>
+                  </div>
                 )}
 
                 {isPreviewing && previewVideo && (

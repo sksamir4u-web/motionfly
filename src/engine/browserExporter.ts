@@ -6,6 +6,12 @@ import { renderFrame } from '../shared/sceneRenderer.ts';
 import { ThreeMotionLayer } from './threeBackdrop.ts';
 import { computeVoiceEnvelope, startProceduralAudioMix } from './audioMix.ts';
 import { preloadImage } from '../lib/imageTools.ts';
+import {
+  canEncodeMp4Offline,
+  encodeMp4Offline,
+  patchWebmDuration,
+  probeDurationWithSeekMs,
+} from './mp4Encoder.ts';
 
 export interface SupportedCodecInfo {
   supported: boolean;
@@ -47,40 +53,11 @@ export function detectExportCodec(preferWebm = false): SupportedCodecInfo {
 }
 
 /**
- * Probes the real playable duration of a freshly recorded Blob when the browser
- * reports a finite duration (WebM files recorded by MediaRecorder may report Infinity).
+ * Probes the real playable duration of a freshly recorded Blob, including WebM
+ * files whose MediaRecorder metadata initially reports Infinity.
  */
 export async function probeExportedBlobDurationMs(blob: Blob): Promise<number | null> {
-  if (typeof document === 'undefined' || typeof URL === 'undefined') return null;
-  const probeUrl = URL.createObjectURL(blob);
-  try {
-    return await new Promise<number | null>((resolve) => {
-      const vid = document.createElement('video');
-      vid.preload = 'metadata';
-      vid.muted = true;
-      vid.playsInline = true;
-      let settled = false;
-      const done = (val: number | null) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        vid.onloadedmetadata = null;
-        vid.onerror = null;
-        vid.removeAttribute('src');
-        vid.load();
-        resolve(val);
-      };
-      const timer = window.setTimeout(() => done(null), 2500);
-      vid.onloadedmetadata = () => {
-        const d = vid.duration;
-        done(Number.isFinite(d) && d > 0 ? Math.round(d * 1000) : null);
-      };
-      vid.onerror = () => done(null);
-      vid.src = probeUrl;
-    });
-  } finally {
-    URL.revokeObjectURL(probeUrl);
-  }
+  return probeDurationWithSeekMs(blob);
 }
 
 export interface BrowserExportResult {
@@ -152,17 +129,6 @@ async function renderAttempt(params: Parameters<typeof exportVideoInBrowser>[0],
   releases.push(()=>threeLayer?.dispose());
   const palette = params.plan.palette || DEFAULT_PALETTES[params.plan.style];
 
-  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-  signal.throwIfAborted();
-  const audioCtx = new AudioCtx();
-  releases.push(()=>{void audioCtx.close().catch(()=>{});});
-  signal.addEventListener('abort',cleanup,{once:true});
-  if (audioCtx.state === 'suspended') {
-    await audioCtx.resume();
-    signal.throwIfAborted();
-  }
-  const audioDest = audioCtx.createMediaStreamDestination();
-
   const paintAt = (timeMs: number) => {
     const activeIdx = sceneIndex(params.plan, timeMs);
     const scene = params.plan.scenes[activeIdx] || params.plan.scenes[params.plan.scenes.length - 1];
@@ -192,9 +158,70 @@ async function renderAttempt(params: Parameters<typeof exportVideoInBrowser>[0],
     });
   };
 
+  signal.throwIfAborted();
+  const durationMs = params.plan.durationMs;
+
+  // Prefer deterministic WebCodecs + mp4-muxer offline H.264/AAC MP4 encoding.
+  // It produces a fast-start moov-at-front MP4 with exact full duration on Chrome,
+  // Edge, Android Chrome, and modern Safari — never truncated to ~1s.
+  if (!recovery && (await canEncodeMp4Offline(width, height, APP_CONFIG.fps))) {
+    try {
+      const encoded = await encodeMp4Offline({
+        canvas,
+        width,
+        height,
+        fps: APP_CONFIG.fps,
+        durationMs,
+        plan: params.plan,
+        voiceBuffer: params.voiceBuffer,
+        musicEnabled: params.musicEnabled,
+        paintAt,
+        signal,
+        onProgress: progress,
+      });
+      const verifiedMs = await probeDurationWithSeekMs(encoded.blob);
+      if (verifiedMs !== null && durationMs >= 3000 && verifiedMs < durationMs * 0.75) {
+        throw new Error(
+          `Encoded MP4 duration mismatch (${(verifiedMs / 1000).toFixed(1)}s vs ${(durationMs / 1000).toFixed(1)}s).`
+        );
+      }
+      return {
+        blob: encoded.blob,
+        url: URL.createObjectURL(encoded.blob),
+        mimeType: encoded.mimeType,
+        extension: 'mp4',
+        durationMs: verifiedMs && verifiedMs >= durationMs * 0.75 ? verifiedMs : encoded.durationMs,
+        width,
+        height,
+      };
+    } catch (mp4Err) {
+      if (signal.aborted) throw mp4Err;
+      console.warn('Offline MP4 encoder fell back to MediaRecorder:', mp4Err);
+    }
+  }
+
+  // Fallback: real-time MediaRecorder. Prefer WebM (then patch its EBML Duration
+  // element) because Chromium's MediaRecorder MP4 often produces broken ~1s metadata.
+  const fallbackCodec = detectExportCodec(true);
+  if (!fallbackCodec.supported) {
+    throw new Error('This browser does not support video recording export. Try Chrome, Edge, or Firefox.');
+  }
+
+  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  signal.throwIfAborted();
+  const audioCtx = new AudioCtx();
+  releases.push(()=>{void audioCtx.close().catch(()=>{});});
+  signal.addEventListener('abort',cleanup,{once:true});
+  if (audioCtx.state === 'suspended') {
+    await audioCtx.resume();
+    signal.throwIfAborted();
+  }
+  const audioDest = audioCtx.createMediaStreamDestination();
+
   paintAt(0);
 
   const videoStream = canvas.captureStream(APP_CONFIG.fps);
+  const videoTrack = videoStream.getVideoTracks()[0] as (MediaStreamTrack & { requestFrame?: () => void }) | undefined;
   releases.push(()=>videoStream.getTracks().forEach(track=>track.stop()));
   const combined = new MediaStream([
     ...videoStream.getVideoTracks(),
@@ -203,7 +230,7 @@ async function renderAttempt(params: Parameters<typeof exportVideoInBrowser>[0],
 
   const chunks: BlobPart[] = [];
   const recorder = new MediaRecorder(combined, {
-    mimeType: codec.mimeType,
+    mimeType: fallbackCodec.mimeType,
     videoBitsPerSecond: recovery ? 3_500_000 : 5_000_000,
     audioBitsPerSecond: 128_000,
   });
@@ -222,25 +249,27 @@ async function renderAttempt(params: Parameters<typeof exportVideoInBrowser>[0],
     muted: false,
   });
 
-  const durationMs = params.plan.durationMs;
-
   releases.push(()=>audioHandle.stop());
   await recordFrames({
     recorder, duration: durationMs, signal, progress, cleanup,
     clock: () => (audioCtx.currentTime - audioHandle.startedAt) * 1000,
     paint: paintAt,
+    requestFrame: () => videoTrack?.requestFrame?.(),
   });
   signal.throwIfAborted();
-  const blob = new Blob(chunks, { type: codec.mimeType });
-  if (blob.size < 1024) throw new Error('Exported file was empty. Please retry.');
-  const actualDurationMs = await probeExportedBlobDurationMs(blob);
+  const rawBlob = new Blob(chunks, { type: fallbackCodec.mimeType });
+  if (rawBlob.size < 1024) throw new Error('Exported file was empty. Please retry.');
+  const blob = fallbackCodec.extension === 'webm'
+    ? await patchWebmDuration(rawBlob, durationMs)
+    : rawBlob;
+  const actualDurationMs = await probeDurationWithSeekMs(blob);
   if (actualDurationMs !== null && durationMs >= 3000 && actualDurationMs < durationMs * 0.65) {
     throw new Error(
       `Browser encoder produced a truncated ${(actualDurationMs / 1000).toFixed(1)}s clip (expected ${(durationMs / 1000).toFixed(1)}s). Retrying in compatibility mode.`
     );
   }
-  return {blob, url: URL.createObjectURL(blob), mimeType: codec.mimeType,
-    extension: codec.extension, durationMs: actualDurationMs && actualDurationMs >= durationMs * 0.65 ? actualDurationMs : durationMs, width, height};
+  return {blob, url: URL.createObjectURL(blob), mimeType: fallbackCodec.mimeType,
+    extension: fallbackCodec.extension, durationMs: actualDurationMs && actualDurationMs >= durationMs * 0.65 ? actualDurationMs : durationMs, width, height};
   } finally {
     signal.removeEventListener('abort',cleanup);
     cleanup();

@@ -3,6 +3,7 @@ const STORE_NAME = 'blobs';
 const DB_VERSION = 1;
 const MAX_STORED_VIDEOS = 10;
 const MAX_TOTAL_BYTES = 150 * 1024 * 1024; // 150 MB local browser cache cap
+const MAX_MEMORY_ENTRIES = 3;
 
 export interface StoredVideoEntry {
   id: string;
@@ -12,6 +13,26 @@ export interface StoredVideoEntry {
   durationMs: number;
   sizeBytes: number;
   savedAt: number;
+}
+
+// Session memory fallback so My Videos Download/Play still works immediately
+// even if IndexedDB is blocked (private/incognito browsing or low storage quota).
+const memoryCache = new Map<string, StoredVideoEntry>();
+
+function putMemoryEntry(entry: StoredVideoEntry) {
+  memoryCache.delete(entry.id);
+  memoryCache.set(entry.id, entry);
+  while (memoryCache.size > MAX_MEMORY_ENTRIES) {
+    const oldestKey = memoryCache.keys().next().value;
+    if (oldestKey) memoryCache.delete(oldestKey);
+    else break;
+  }
+}
+
+function notifyVideoSaved(id: string) {
+  if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('mf:video-saved', { detail: { id } }));
+  }
 }
 
 function isIndexedDbAvailable(): boolean {
@@ -69,7 +90,7 @@ async function pruneOldEntries(db: IDBDatabase): Promise<void> {
 }
 
 /**
- * Stores a rendered video Blob locally in IndexedDB so users can re-download
+ * Stores a rendered video Blob locally (in-memory + IndexedDB) so users can re-download
  * or replay it from My Videos on this device without using cloud storage quota.
  */
 export async function saveVideoBlob(
@@ -77,19 +98,27 @@ export async function saveVideoBlob(
   blob: Blob,
   meta: { title: string; format: 'mp4' | 'webm'; durationMs: number }
 ): Promise<boolean> {
-  if (!isIndexedDbAvailable() || !id || !blob || blob.size < 1024) return false;
+  if (!id || !blob || blob.size < 1024) return false;
+  const entry: StoredVideoEntry = {
+    id,
+    blob,
+    title: meta.title.slice(0, 100) || 'MotionFly AI Video',
+    format: meta.format,
+    durationMs: Math.max(0, Math.round(meta.durationMs || 0)),
+    sizeBytes: blob.size,
+    savedAt: Date.now(),
+  };
+
+  putMemoryEntry(entry);
+
+  if (!isIndexedDbAvailable()) {
+    notifyVideoSaved(id);
+    return true;
+  }
+
   let db: IDBDatabase | null = null;
   try {
     db = await openVideoDb();
-    const entry: StoredVideoEntry = {
-      id,
-      blob,
-      title: meta.title.slice(0, 100) || 'MotionFly AI Video',
-      format: meta.format,
-      durationMs: Math.max(0, Math.round(meta.durationMs || 0)),
-      sizeBytes: blob.size,
-      savedAt: Date.now(),
-    };
     await new Promise<void>((resolve, reject) => {
       const tx = db!.transaction(STORE_NAME, 'readwrite');
       tx.objectStore(STORE_NAME).put(entry);
@@ -97,25 +126,32 @@ export async function saveVideoBlob(
       tx.onerror = () => reject(tx.error);
     });
     await pruneOldEntries(db);
+    notifyVideoSaved(id);
     return true;
   } catch {
-    return false;
+    notifyVideoSaved(id);
+    return true;
   } finally {
     db?.close();
   }
 }
 
 export async function getVideoBlob(id: string): Promise<StoredVideoEntry | null> {
-  if (!isIndexedDbAvailable() || !id) return null;
+  if (!id) return null;
+  const cached = memoryCache.get(id);
+  if (cached) return cached;
+  if (!isIndexedDbAvailable()) return null;
   let db: IDBDatabase | null = null;
   try {
     db = await openVideoDb();
-    return await new Promise<StoredVideoEntry | null>((resolve) => {
+    const found = await new Promise<StoredVideoEntry | null>((resolve) => {
       const tx = db!.transaction(STORE_NAME, 'readonly');
       const req = tx.objectStore(STORE_NAME).get(id);
       req.onsuccess = () => resolve((req.result as StoredVideoEntry) || null);
       req.onerror = () => resolve(null);
     });
+    if (found) putMemoryEntry(found);
+    return found;
   } catch {
     return null;
   } finally {
@@ -124,7 +160,8 @@ export async function getVideoBlob(id: string): Promise<StoredVideoEntry | null>
 }
 
 export async function listStoredVideoIds(): Promise<Set<string>> {
-  if (!isIndexedDbAvailable()) return new Set();
+  const result = new Set<string>(memoryCache.keys());
+  if (!isIndexedDbAvailable()) return result;
   let db: IDBDatabase | null = null;
   try {
     db = await openVideoDb();
@@ -134,16 +171,19 @@ export async function listStoredVideoIds(): Promise<Set<string>> {
       req.onsuccess = () => resolve(req.result || []);
       req.onerror = () => resolve([]);
     });
-    return new Set(keys.map((k) => String(k)));
+    keys.forEach((k) => result.add(String(k)));
+    return result;
   } catch {
-    return new Set();
+    return result;
   } finally {
     db?.close();
   }
 }
 
 export async function deleteVideoBlob(id: string): Promise<void> {
-  if (!isIndexedDbAvailable() || !id) return;
+  if (!id) return;
+  memoryCache.delete(id);
+  if (!isIndexedDbAvailable()) return;
   let db: IDBDatabase | null = null;
   try {
     db = await openVideoDb();

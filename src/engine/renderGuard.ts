@@ -54,8 +54,9 @@ export function recordFrames(options: {
   recorder: MediaRecorder; duration: number; signal: AbortSignal; progress: Progress;
   clock: () => number; paint: (ms:number)=>void; cleanup: ()=>void;
   play?: ()=>Promise<void>;
+  requestFrame?: ()=>void;
 }) {
-  const {recorder,duration,signal,progress,clock,paint,cleanup,play} = options;
+  const {recorder,duration,signal,progress,clock,paint,cleanup,play,requestFrame} = options;
   return new Promise<void>((resolve,reject)=>{
     let done=false, stopping=false, frame=0, previous=-100, reported=-100;
     let stopTimer: ReturnType<typeof setTimeout> | undefined;
@@ -84,33 +85,34 @@ export function recordFrames(options: {
         const t=Math.min(duration,Math.max(0,elapsed));
         if (t-previous >= 31 || (t===duration && previous<duration)) {
           paint(t);
+          requestFrame?.();
           previous=t;
           if (t-reported>=100) { progress(t/duration,'rendering'); reported=t; }
         }
         if (elapsed>=duration) {
           stopping=true;
           progress(1,'checking_video');
-          // Allow the browser encoder to capture the final painted frame + audio tail
-          // before closing the container.
+          // Let the browser encoder capture the final painted frame + audio tail,
+          // then stop directly (calling requestData() right before stop() splits headers
+          // in Chromium/Safari and causes truncated ~1s files).
           stopTimer = setTimeout(() => {
             if (done) return;
             try {
               if (recorder.state === 'recording') {
-                try { recorder.requestData(); } catch {}
                 recorder.stop();
               } else {
                 finish();
               }
             } catch (error) { finish(error); }
-          }, 220);
+          }, 350);
           return;
         }
         frame=requestAnimationFrame(tick);
       } catch (error) { finish(error); }
     };
     try {
-      // Do NOT pass a small timeslice (e.g. 500ms): fragmented MediaRecorder MP4 chunks
-      // frequently break moov duration metadata so players stop after ~1 second.
+      // Do NOT pass a small timeslice (e.g. 500ms): fragmented MediaRecorder chunks
+      // frequently break duration metadata so players stop after ~1 second.
       recorder.start();
       if (play) void play().catch(finish);
       frame=requestAnimationFrame(tick);

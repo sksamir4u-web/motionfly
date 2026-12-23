@@ -320,7 +320,7 @@ function scheduleSfx(ctx: BaseAudioContext, dest: AudioNode, kind: SfxKind, when
 }
 
 export function startProceduralAudioMix(params: {
-  ctx: AudioContext;
+  ctx: BaseAudioContext;
   destination: AudioNode;
   plan: ScenePlan;
   voiceBuffer?: AudioBuffer | null;

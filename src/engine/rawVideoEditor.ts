@@ -3,8 +3,9 @@ import { drawBrandOverlay } from '../shared/sceneRenderer.ts';
 import { preloadImage } from '../lib/imageTools.ts';
 import { APP_CONFIG, type ScenePlan } from '../shared/sceneSchema.ts';
 import { DEFAULT_PALETTES, splitGraphemes } from '../shared/deterministicPlanner.ts';
-import { detectExportCodec, probeExportedBlobDurationMs, type BrowserExportResult } from './browserExporter.ts';
+import { detectExportCodec, type BrowserExportResult } from './browserExporter.ts';
 import { startProceduralAudioMix } from './audioMix.ts';
+import { patchWebmDuration, probeDurationWithSeekMs } from './mp4Encoder.ts';
 
 export type RawVideoFraming = 'cover' | 'blur_fit';
 
@@ -146,7 +147,7 @@ async function renderAttempt(params: Parameters<typeof exportRawVideoInBrowser>[
   };
   try {
   signal.throwIfAborted();
-  const codec = detectExportCodec(recovery);
+  const codec = detectExportCodec(true);
   if (!codec.supported) {
     throw new Error('This browser does not support Full HD video export. Try Chrome, Edge, or Firefox.');
   }
@@ -218,6 +219,12 @@ async function renderAttempt(params: Parameters<typeof exportRawVideoInBrowser>[
     }
   }
 
+  // Lightweight offscreen canvas for blur_fit backdrop (16x fewer pixels than full 1080x1920 blur)
+  const bgCanvas = document.createElement('canvas');
+  bgCanvas.width = 270;
+  bgCanvas.height = 480;
+  const bgCtx = bgCanvas.getContext('2d');
+
   const paintOverlayFrame = (timeMs: number) => {
     const vw = video.videoWidth || width;
     const vh = video.videoHeight || height;
@@ -228,14 +235,17 @@ async function renderAttempt(params: Parameters<typeof exportRawVideoInBrowser>[
     ctx.fillRect(0, 0, width, height);
 
     if (params.framing === 'blur_fit' && Math.abs(srcAspect - targetAspect) > 0.15) {
-      // Soft blurred studio backdrop
-      ctx.save();
-      ctx.filter = 'blur(34px) brightness(0.62)';
-      const bgScale = Math.max(width / vw, height / vh) * 1.08;
-      const bw = vw * bgScale;
-      const bh = vh * bgScale;
-      ctx.drawImage(video, (width - bw) / 2, (height - bh) / 2, bw, bh);
-      ctx.restore();
+      // Fast soft blurred studio backdrop
+      if (bgCtx) {
+        bgCtx.save();
+        bgCtx.filter = 'blur(10px) brightness(0.62)';
+        const bgScale = Math.max(bgCanvas.width / vw, bgCanvas.height / vh) * 1.1;
+        const bw = vw * bgScale;
+        const bh = vh * bgScale;
+        bgCtx.drawImage(video, (bgCanvas.width - bw) / 2, (bgCanvas.height - bh) / 2, bw, bh);
+        bgCtx.restore();
+        ctx.drawImage(bgCanvas, 0, 0, width, height);
+      }
 
       // Sharp foreground centered video with subtle drop shadow
       const fitScale = Math.min(width / vw, (height * 0.72) / vh);
@@ -371,6 +381,7 @@ async function renderAttempt(params: Parameters<typeof exportRawVideoInBrowser>[
   paintOverlayFrame(0);
 
   const videoStream = canvas.captureStream(APP_CONFIG.fps);
+  const videoTrack = videoStream.getVideoTracks()[0] as (MediaStreamTrack & { requestFrame?: () => void }) | undefined;
   releases.push(()=>videoStream.getTracks().forEach(track=>track.stop()));
   const combined = new MediaStream([
     ...videoStream.getVideoTracks(),
@@ -407,11 +418,13 @@ async function renderAttempt(params: Parameters<typeof exportRawVideoInBrowser>[
         ? durationMs
         : video.currentTime * 1000,
     paint: paintOverlayFrame,
+    requestFrame: () => videoTrack?.requestFrame?.(),
   });
   signal.throwIfAborted();
-  const blob = new Blob(chunks, { type: codec.mimeType });
-  if (blob.size < 1024) throw new Error('Exported file was empty. Please retry.');
-  const actualDurationMs = await probeExportedBlobDurationMs(blob);
+  const rawBlob = new Blob(chunks, { type: codec.mimeType });
+  if (rawBlob.size < 1024) throw new Error('Exported file was empty. Please retry.');
+  const blob = codec.extension === 'webm' ? await patchWebmDuration(rawBlob, durationMs) : rawBlob;
+  const actualDurationMs = await probeDurationWithSeekMs(blob);
   if (actualDurationMs !== null && durationMs >= 3000 && actualDurationMs < durationMs * 0.65) {
     throw new Error(
       `Browser encoder produced a truncated ${(actualDurationMs / 1000).toFixed(1)}s clip (expected ${(durationMs / 1000).toFixed(1)}s). Retrying in compatibility mode.`

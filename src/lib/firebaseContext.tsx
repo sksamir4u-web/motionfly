@@ -88,6 +88,7 @@ interface FirebaseContextValue {
     format: 'mp4' | 'webm';
     language: 'hi' | 'hinglish' | 'en' | 'auto';
   }) => Promise<{
+    videoId?: string;
     record: VideoRecord | null;
     creditsAfter: number | null;
     planId: string | null;
@@ -533,6 +534,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       format: 'mp4' | 'webm';
       language: 'hi' | 'hinglish' | 'en' | 'auto';
     }): Promise<{
+      videoId?: string;
       record: VideoRecord | null;
       creditsAfter: number | null;
       planId: string | null;
@@ -652,6 +654,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
 
         const createdSnap = await getDoc(videoRef).catch(() => null);
         return {
+          videoId,
           record: createdSnap?.exists() ? (createdSnap.data() as VideoRecord) : null,
           creditsAfter: txResult.creditsAfter,
           planId: txResult.planId,

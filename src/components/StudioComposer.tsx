@@ -1002,8 +1002,9 @@ export function StudioComposer({
           format: exported.extension,
           language: rawPlan.language || 'auto',
         });
-        if (saveOutcome.record?.id) {
-          void saveVideoBlob(saveOutcome.record.id, exported.blob, {
+        const savedId = saveOutcome.videoId || saveOutcome.record?.id;
+        if (savedId) {
+          await saveVideoBlob(savedId, exported.blob, {
             title: rawTitle,
             format: exported.extension,
             durationMs: exported.durationMs,
@@ -1177,8 +1178,9 @@ export function StudioComposer({
         format: exported.extension,
         language: plan.language || 'auto',
       });
-      if (saveOutcome.record?.id) {
-        void saveVideoBlob(saveOutcome.record.id, exported.blob, {
+      const savedId = saveOutcome.videoId || saveOutcome.record?.id;
+      if (savedId) {
+        await saveVideoBlob(savedId, exported.blob, {
           title: videoTitle,
           format: exported.extension,
           durationMs: exported.durationMs,
