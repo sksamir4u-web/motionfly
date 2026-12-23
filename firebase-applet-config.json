@@ -1,12 +1,12 @@
 {
-  "projectId": "knotted-resource-b4flp",
-  "appId": "1:423775005085:web:e5b8797f5408bf6f56e774",
-  "apiKey": "AIzaSyChBQMCpxAd_2MpkATmF-Ok3-CuOygkeEM",
-  "authDomain": "knotted-resource-b4flp.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-motionflyai-4309996c-1b11-4573-9b72-621da5d84d13",
-  "storageBucket": "knotted-resource-b4flp.firebasestorage.app",
-  "messagingSenderId": "423775005085",
-  "measurementId": "",
-  "oAuthClientId": "423775005085-lq0eqc2v6en7bhpcftpa8kqg1liminom.apps.googleusercontent.com",
+  "projectId": "motionfly-render",
+  "appId": "1:633910241988:web:e3f3745263ae640ad53791",
+  "apiKey": "AIzaSyDwe3LvJSsZf5wfMwO2Ck2x3mbh1er7-mE",
+  "authDomain": "motionfly-render.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "motionfly-render.firebasestorage.app",
+  "messagingSenderId": "633910241988",
+  "measurementId": "G-FT8V83JMC9",
+  "oAuthClientId": "",
   "recaptchaSiteKey": ""
 }

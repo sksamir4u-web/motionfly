@@ -8,9 +8,13 @@ import {reserve,settle} from './limits.mjs';
 import {z} from 'zod';
 import {ScenePlanSchema} from '../src/shared/sceneSchema.ts';
 
-const auth=getAuth(initializeApp({projectId:'knotted-resource-b4flp'},'identity'));
+const authProjectId = process.env.AUTH_PROJECT || process.env.QUOTA_PROJECT || 'motionfly-render';
+const auth=getAuth(initializeApp({projectId: authProjectId},'identity'));
 const db=getFirestore(initializeApp({projectId:process.env.QUOTA_PROJECT}));
-const origins=(process.env.APP_ORIGINS||'https://motionfly-ten.vercel.app').split(',');
+const origins=(process.env.APP_ORIGINS||'https://motionflyai.com,https://www.motionflyai.com,https://motionfly-ten.vercel.app')
+  .split(',')
+  .map((o)=>o.trim())
+  .filter(Boolean);
 const api=express();
 const picture=z.string().max(5000000).regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/).nullish();
 const schema=z.object({plan:ScenePlanSchema,logoUrl:picture,productImageUrl:picture,

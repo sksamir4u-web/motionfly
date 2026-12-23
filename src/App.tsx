@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Gift, LogIn, Menu, X } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { FirebaseProvider, useFirebase } from './lib/firebaseContext.tsx';
+import firebaseConfig from '../firebase-applet-config.json';
 import type { NavPage } from './lib/defaults.ts';
 import { BrandLogo } from './components/MotionMark.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
@@ -232,10 +233,10 @@ function AppShell() {
           <div className="mx-3 mt-3 lg:mx-8 min-w-0 overflow-hidden rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-3.5 py-2.5 text-xs text-[#991B1B] flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1 break-words leading-relaxed space-y-1">
               <span>{authError}</span>
-              {authError.includes('knotted-resource-b4flp') && (
+              {authError.includes(firebaseConfig.projectId) && (
                 <div>
                   <a
-                    href="https://console.firebase.google.com/project/knotted-resource-b4flp/authentication/settings"
+                    href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="font-bold underline hover:text-[#7F1D1D]"
