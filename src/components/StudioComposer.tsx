@@ -1,3 +1,4 @@
+import { exportWithCloud } from '../engine/cloudExport.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -188,6 +189,7 @@ export function StudioComposer({
 
   // Generation & result state
   const [stage, setStage] = useState<StageKey>('preparing_voice');
+  const [cloudRendering,setCloudRendering] = useState(false);
   const [renderFraction, setRenderFraction] = useState(0);
   const [genError, setGenError] = useState<{ message: string; suggestedDraft?: string } | null>(null);
   const [resultPlan, setResultPlan] = useState<ScenePlan | null>(null);
@@ -906,7 +908,7 @@ export function StudioComposer({
         setResultVoiceBuffer(rawVideoAudioBuffer);
 
         setStage('rendering');
-        const exported = await exportRawVideoInBrowser({
+        const exported = await exportWithCloud(exportRawVideoInBrowser, {
           videoFile: rawVideoFile,
           logoUrl: videoSources.brandLogoUrl,
           productImageUrl: videoSources.productImageUrl,
@@ -921,7 +923,7 @@ export function StudioComposer({
             setRenderFraction(frac);
             setStage(nextStage);
           },
-        });
+        }, auth.currentUser, setCloudRendering);
 
         setStage('checking_video');
         setResultExport({ url: exported.url, extension: exported.extension });
@@ -1066,7 +1068,7 @@ export function StudioComposer({
       setResultVoiceBuffer(voiceBuf);
 
       setStage('rendering');
-      const exported = await exportVideoInBrowser({
+      const exported = await exportWithCloud(exportVideoInBrowser, {
         plan,
         voiceBuffer: voiceBuf,
         musicEnabled,
@@ -1078,7 +1080,7 @@ export function StudioComposer({
           setRenderFraction(frac);
           setStage(nextStage);
         },
-      });
+      }, auth.currentUser, setCloudRendering);
 
       setStage('checking_video');
       setResultExport({ url: exported.url, extension: exported.extension });
@@ -1817,7 +1819,7 @@ export function StudioComposer({
               </h2>
               <p className="text-xs font-medium text-[#4E5369] tabular-nums">
                 {stage === 'rendering'
-                  ? `Rendering Full HD 1080×1920 · ${Math.round(renderFraction * 100)}%`
+                  ? cloudRendering ? "Rendering Full HD on server…" : `Rendering Full HD 1080×1920 · ${Math.round(renderFraction * 100)}%`
                   : STAGES[Math.max(0, stageIndex)]?.label + '… Please keep this screen open'}
               </p>
 

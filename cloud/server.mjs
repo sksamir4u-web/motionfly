@@ -1,0 +1,57 @@
+import express from 'express';
+import multer from 'multer';
+import {initializeApp} from 'firebase-admin/app';
+import {getAuth} from 'firebase-admin/auth';
+import {getFirestore} from 'firebase-admin/firestore';
+import {render} from './render.mjs';
+import {reserve,settle} from './limits.mjs';
+import {z} from 'zod';
+import {ScenePlanSchema} from '../src/shared/sceneSchema.ts';
+
+const auth=getAuth(initializeApp({projectId:'knotted-resource-b4flp'},'identity'));
+const db=getFirestore(initializeApp({projectId:process.env.QUOTA_PROJECT}));
+const origins=(process.env.APP_ORIGINS||'https://motionfly-ten.vercel.app').split(',');
+const api=express();
+const picture=z.string().max(5000000).regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/).nullish();
+const schema=z.object({plan:ScenePlanSchema,logoUrl:picture,productImageUrl:picture,
+  brandName:z.string().max(40).optional(),musicEnabled:z.boolean(),
+  showCaptions:z.boolean().optional(),framing:z.enum(['cover','blur_fit']).optional()});
+const read=multer({limits:{fileSize:30*1024*1024,fieldSize:11*1024*1024,files:2,fields:1,parts:4}})
+  .fields([{name:'video',maxCount:1},{name:'voice',maxCount:1}]);
+api.get('/health',(_,res)=>res.send('ready'));
+api.use('/render',(req,res,next)=>{
+  if(!origins.includes(req.headers.origin)) return res.sendStatus(403);
+  res.set({'Access-Control-Allow-Origin':req.headers.origin,'Vary':'Origin',
+    'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Authorization, Content-Type',
+    'Access-Control-Max-Age':'3600','Cache-Control':'no-store'});
+  if(req.method==='OPTIONS') return res.sendStatus(204);
+  next();
+});
+api.post('/render',async(req,res,next)=>{
+  try{
+    const token=await auth.verifyIdToken((req.headers.authorization||'').replace(/^Bearer /,''));
+    if(!token.email_verified || token.firebase.sign_in_provider!=='google.com') return res.sendStatus(403);
+    res.locals.uid=token.uid;
+    next();
+  }catch{return res.sendStatus(401);}
+},read,async(req,res)=>{
+  let meta;
+  try{meta=schema.parse(JSON.parse(req.body.meta));}catch{return res.sendStatus(400);}
+  const video=req.files?.video?.[0]?.buffer,voice=req.files?.voice?.[0]?.buffer;
+  if(!video && !voice || voice && (voice.length>4000000 || voice.toString('ascii',0,4)!=='RIFF')) return res.sendStatus(400);
+  const control=new AbortController();
+  const timer=setTimeout(()=>control.abort(),95000);
+  res.once('close',()=>control.abort());
+  try {
+    const month=await reserve(db,res.locals.uid);
+    if(!month) return res.sendStatus(429);
+    const bytes=await render({meta,voice:voice?.toString('base64'),video:video?.toString('base64')},control.signal);
+    await settle(db,month,bytes.length);
+    if(!res.destroyed) res.type('video/mp4').send(bytes);
+  }catch(error){
+    console.error('Render failed',error.name,error.code);
+    if(!res.destroyed) res.sendStatus(503);
+  }finally{clearTimeout(timer);}
+});
+api.use((err,req,res,next)=>res.sendStatus(400));
+api.listen(Number(process.env.PORT||8080),'0.0.0.0');
