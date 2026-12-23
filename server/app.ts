@@ -4,6 +4,7 @@ import multer from 'multer';
 import { z } from 'zod';
 import {
   APP_CONFIG,
+  prepareTimeline,
   StylePresetSchema,
   VoiceIdSchema,
 } from '../src/shared/sceneSchema.ts';
@@ -425,6 +426,7 @@ export function createApiApp(): express.Express {
       parsed.data.videoSources
     );
 
+    result.plan.scenes = result.plan.scenes.map(prepareTimeline);
     if (!await finalizeSubtitles(result, parsed.data.transcript, parsed.data.videoSources?.subtitleLanguage, parsed.data.words)) {
       res.status(502).json({code:'SUBTITLE_FAILED', message:'Could not prepare the selected subtitle language. Please retry or change language.'});
       return;

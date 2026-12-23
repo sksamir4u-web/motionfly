@@ -846,6 +846,13 @@ function drawClockScene(
   );
 }
 
+export function timelineLabels(scene: Pick<SceneItem, 'points' | 'value'>): string[] {
+  const labels = scene.points?.filter(label => typeof label === 'string' && label.trim()).slice(0, 7);
+  if (labels?.length) return labels;
+  const count = Math.min(7, Math.max(3, Math.trunc(scene.value || 5)));
+  return Array.from({length: count}, (_, i) => 'D' + (i + 1));
+}
+
 function drawTimelineScene(
   ctx: CanvasRenderingContext2D,
   scene: SceneItem,
@@ -860,8 +867,8 @@ function drawTimelineScene(
   const cx = w / 2;
   const marginX = w * APP_CONFIG.safeMarginX;
   const safeW = w - marginX * 2;
-  const count = Math.min(7, Math.max(3, scene.points?.length || scene.value || 5));
-  const labels = scene.points?.length ? scene.points.slice(0, count) : Array.from({ length: count }, (_, i) => `D${i + 1}`);
+  const labels = timelineLabels(scene);
+  const count = labels.length;
   const entry = easeOutCubic(Math.min(1, localT / 0.28));
 
   if (scene.sublabel) {
@@ -893,7 +900,7 @@ function drawTimelineScene(
   ctx.lineCap = 'round';
   ctx.beginPath();
   ctx.moveTo(startX, markerY);
-  ctx.lineTo(startX + trackW, markerY);
+  ctx.lineTo(count === 1 ? startX : startX + trackW, markerY);
   ctx.stroke();
 
   const lineProg = easeOutExpo(Math.min(1, Math.max(0, (localT - 0.08) / 0.68)));
@@ -903,7 +910,7 @@ function drawTimelineScene(
   ctx.strokeStyle = spineGrad;
   ctx.beginPath();
   ctx.moveTo(startX, markerY);
-  ctx.lineTo(startX + trackW * lineProg, markerY);
+  ctx.lineTo(count === 1 ? startX : startX + trackW * lineProg, markerY);
   ctx.stroke();
 
   const r = Math.min(w * 0.044, (trackW / count) * 0.36);
@@ -936,7 +943,7 @@ function drawTimelineScene(
     ctx.save();
     ctx.globalAlpha = 0.45 + 0.55 * lit;
     ctx.fillStyle = palette.ink;
-    const shortLbl = labels[i].replace(/^(Day|दिन)\s*/i, 'D');
+    const shortLbl = labels[i];
     drawSafeSingleLine(ctx, shortLbl, mx, markerY + r + cardH * 0.24, Math.max(w * 0.07, labelMaxW), w * 0.028, w * 0.018, 700, font);
     ctx.restore();
   }

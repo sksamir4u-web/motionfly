@@ -311,3 +311,15 @@ export function validateScenePlan(raw: unknown, audioDurationMs: number): PlanVa
     },
   };
 }
+
+// Older renderers assume a timeline contains at least three labels.
+// A shorter list fits the connected cards layout without invented steps.
+export function prepareTimeline(scene: SceneItem): SceneItem {
+  if (scene.kind !== 'timeline') return scene;
+  const points = scene.points?.map(p => p.trim()).filter(Boolean).slice(0,7);
+  if (points?.length) {
+    return {...scene, points, kind: points.length < 3 ? 'connected_points' : 'timeline'};
+  }
+  const count = Math.max(3,Math.min(7,Math.trunc(scene.value || 5)));
+  return {...scene, points: Array.from({length:count},(_,i)=>'D'+(i+1))};
+}
