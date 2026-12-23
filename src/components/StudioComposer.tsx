@@ -897,6 +897,11 @@ export function StudioComposer({
     setStage('preparing_voice');
     setRenderFraction(0);
     setResultIsRawVideo(activeTab === 'raw_video');
+    if (typeof document !== 'undefined') {
+      window.setTimeout(() => {
+        document.getElementById('studio')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 40);
+    }
     if (resultExport?.url) {
       URL.revokeObjectURL(resultExport.url);
       setResultExport(null);

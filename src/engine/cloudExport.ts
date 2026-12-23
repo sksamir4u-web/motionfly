@@ -1,6 +1,7 @@
 import {encodeAudioBufferToCompactWavBlob} from './audioMix.ts';
 import type {exportVideoInBrowser, BrowserExportResult} from './browserExporter.ts';
 import type {exportRawVideoInBrowser} from './rawVideoEditor.ts';
+import {probeDurationWithSeekMs} from './mp4Encoder.ts';
 
 type Inputs = Parameters<typeof exportVideoInBrowser>[0] | Parameters<typeof exportRawVideoInBrowser>[0];
 const endpoint = (import.meta as ImportMeta & {env: {VITE_RENDER_URL?: string}}).env.VITE_RENDER_URL;
@@ -41,10 +42,14 @@ export async function exportWithCloud<T extends Inputs>(
       throw new Error('Server export unavailable');
     const blob=await response.blob();
     if (blob.size<1024 || await blob.slice(4,8).text()!=='ftyp') throw new Error('Invalid MP4');
+    const verifiedMs=await probeDurationWithSeekMs(blob);
+    if (verifiedMs!==null && options.plan.durationMs>=3000 && verifiedMs<options.plan.durationMs*0.75) {
+      throw new Error(`Server MP4 truncated (${(verifiedMs/1000).toFixed(1)}s vs ${(options.plan.durationMs/1000).toFixed(1)}s)`);
+    }
     signal?.throwIfAborted();
     options.onProgress?.(1,'checking_video');
     return {blob,url:URL.createObjectURL(blob),extension:'mp4',mimeType:'video/mp4',
-      width:1080,height:1920,durationMs:options.plan.durationMs};
+      width:1080,height:1920,durationMs:verifiedMs && verifiedMs>=options.plan.durationMs*0.75 ? verifiedMs : options.plan.durationMs};
   } catch {
     signal?.throwIfAborted();
   } finally {

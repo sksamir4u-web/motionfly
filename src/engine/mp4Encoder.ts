@@ -181,7 +181,7 @@ export async function encodeMp4Offline(params: {
       sampleRate: audioConfig.sampleRate,
     },
     fastStart: 'in-memory',
-    firstTimestampBehavior: 'strict',
+    firstTimestampBehavior: 'offset',
   });
 
   let encodeError: Error | null = null;
@@ -212,14 +212,24 @@ export async function encodeMp4Offline(params: {
   });
 
   try {
-    videoEncoder.configure({
-      codec: videoCodec,
-      width,
-      height,
-      bitrate,
-      framerate: fps,
-      latencyMode: 'quality',
-    });
+    try {
+      videoEncoder.configure({
+        codec: videoCodec,
+        width,
+        height,
+        bitrate,
+        framerate: fps,
+      });
+    } catch {
+      videoEncoder.configure({
+        codec: videoCodec,
+        width,
+        height,
+        bitrate,
+        framerate: fps,
+        hardwareAcceleration: 'no-preference',
+      });
+    }
 
     audioEncoder.configure({
       codec: audioConfig.codec,
