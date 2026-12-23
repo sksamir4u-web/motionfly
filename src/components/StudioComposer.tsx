@@ -919,7 +919,7 @@ export function StudioComposer({
           signal: abortController.signal,
           onProgress: (frac, nextStage) => {
             setRenderFraction(frac);
-            if (nextStage === 'checking_video') setStage('checking_video');
+            setStage(nextStage);
           },
         });
 
@@ -1076,7 +1076,7 @@ export function StudioComposer({
         signal: abortController.signal,
         onProgress: (frac, nextStage) => {
           setRenderFraction(frac);
-          if (nextStage === 'checking_video') setStage('checking_video');
+          setStage(nextStage);
         },
       });
 
@@ -1896,7 +1896,7 @@ export function StudioComposer({
 
             <div className="relative flex items-center justify-between gap-3 pt-1">
               <span className="text-[11px] text-[#737890]">
-                Do not close or refresh this screen.
+                Keep this screen open and unlocked while rendering.
               </span>
               <button
                 type="button"

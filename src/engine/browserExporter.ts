@@ -1,3 +1,4 @@
+import { guardedExport, recordFrames } from './renderGuard.ts';
 import { followSpeech, sceneIndex } from '../shared/motionCues.ts';
 import { APP_CONFIG, type ScenePlan } from '../shared/sceneSchema.ts';
 import { DEFAULT_PALETTES } from '../shared/deterministicPlanner.ts';
@@ -63,6 +64,20 @@ export async function exportVideoInBrowser(params: {
   onProgress?: (fraction: number, stage: 'rendering' | 'checking_video') => void;
   signal?: AbortSignal;
 }): Promise<BrowserExportResult> {
+  return guardedExport(params.signal, params.plan.durationMs, params.onProgress,
+    (signal, progress, recovery) => renderAttempt(params, signal, progress, recovery));
+}
+
+async function renderAttempt(params: Parameters<typeof exportVideoInBrowser>[0], signal: AbortSignal,
+  progress: NonNullable<typeof params.onProgress>, recovery: boolean): Promise<BrowserExportResult> {
+  const releases: Array<()=>void> = [];
+  const cleanup = () => {
+    while (releases.length) {
+      try { releases.pop()!(); } catch (error) { console.warn('Release render resource', error); }
+    }
+  };
+  try {
+  signal.throwIfAborted();
   const codec = detectExportCodec();
   if (!codec.supported) {
     throw new Error('This browser does not support video recording export. Try Chrome, Edge, or Firefox.');
@@ -82,6 +97,7 @@ export async function exportVideoInBrowser(params: {
   const width = APP_CONFIG.defaultWidth;
   const height = APP_CONFIG.defaultHeight;
 
+  signal.throwIfAborted();
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -89,13 +105,18 @@ export async function exportVideoInBrowser(params: {
   if (!ctx) throw new Error('Could not initialize 2D canvas context.');
 
   // Dedicated Three.js 3D backdrop layer (scales cleanly to 1080x1920 output)
-  const threeLayer = new ThreeMotionLayer(540, 960);
+  const threeLayer = recovery ? null : new ThreeMotionLayer(540, 960);
+  releases.push(()=>threeLayer?.dispose());
   const palette = params.plan.palette || DEFAULT_PALETTES[params.plan.style];
 
   const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  signal.throwIfAborted();
   const audioCtx = new AudioCtx();
+  releases.push(()=>{void audioCtx.close().catch(()=>{});});
+  signal.addEventListener('abort',cleanup,{once:true});
   if (audioCtx.state === 'suspended') {
-    await audioCtx.resume().catch(() => {});
+    await audioCtx.resume();
+    signal.throwIfAborted();
   }
   const audioDest = audioCtx.createMediaStreamDestination();
 
@@ -104,7 +125,7 @@ export async function exportVideoInBrowser(params: {
     const scene = params.plan.scenes[activeIdx] || params.plan.scenes[params.plan.scenes.length - 1];
     const localT = Math.max(0, Math.min(1, (timeMs - scene.startMs) / Math.max(100, scene.endMs - scene.startMs)));
 
-    const drew3D = threeLayer.render({
+    const drew3D = threeLayer?.render({
       objectId: scene.object3d,
       particleStyle: scene.particles,
       cameraMove: scene.cameraMove,
@@ -120,7 +141,7 @@ export async function exportVideoInBrowser(params: {
       width,
       height,
       showCaptions: true,
-      threeCanvas: drew3D ? threeLayer.canvas : null,
+      threeCanvas: drew3D && threeLayer ? threeLayer.canvas : null,
       logoImage,
       productImage,
       brandName: params.brandName,
@@ -131,6 +152,7 @@ export async function exportVideoInBrowser(params: {
   paintAt(0);
 
   const videoStream = canvas.captureStream(APP_CONFIG.fps);
+  releases.push(()=>videoStream.getTracks().forEach(track=>track.stop()));
   const combined = new MediaStream([
     ...videoStream.getVideoTracks(),
     ...audioDest.stream.getAudioTracks(),
@@ -139,7 +161,7 @@ export async function exportVideoInBrowser(params: {
   const chunks: BlobPart[] = [];
   const recorder = new MediaRecorder(combined, {
     mimeType: codec.mimeType,
-    videoBitsPerSecond: 5_000_000,
+    videoBitsPerSecond: recovery ? 3_500_000 : 5_000_000,
     audioBitsPerSecond: 128_000,
   });
 
@@ -159,89 +181,19 @@ export async function exportVideoInBrowser(params: {
 
   const durationMs = params.plan.durationMs;
 
-  return new Promise<BrowserExportResult>((resolve, reject) => {
-    let rafId = 0;
-    let settled = false;
-
-    const cleanup = () => {
-      cancelAnimationFrame(rafId);
-      audioHandle.stop();
-      videoStream.getTracks().forEach((t) => t.stop());
-      threeLayer.dispose();
-      void audioCtx.close().catch(() => {});
-    };
-
-    if (params.signal) {
-      params.signal.addEventListener(
-        'abort',
-        () => {
-          if (settled) return;
-          settled = true;
-          try {
-            recorder.stop();
-          } catch {
-            // ignore
-          }
-          cleanup();
-          reject(new Error('Export cancelled.'));
-        },
-        { once: true }
-      );
-    }
-
-    recorder.onerror = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new Error('Export failed during recording. Please retry.'));
-    };
-
-    recorder.onstop = () => {
-      if (settled) return;
-      settled = true;
-      params.onProgress?.(1, 'checking_video');
-      cleanup();
-
-      const blob = new Blob(chunks, { type: codec.mimeType });
-      if (blob.size < 1024) {
-        reject(new Error('Exported video file was empty. Please retry.'));
-        return;
-      }
-
-      resolve({
-        blob,
-        url: URL.createObjectURL(blob),
-        mimeType: codec.mimeType,
-        extension: codec.extension,
-        durationMs,
-        width,
-        height,
-      });
-    };
-
-    recorder.start(150);
-    const startWall = performance.now();
-
-    const tick = () => {
-      if (settled) return;
-      const elapsed = audioCtx.state === 'running'
-        ? Math.max(0, (audioCtx.currentTime - audioHandle.startedAt) * 1000)
-        : performance.now() - startWall;
-      const t = Math.min(durationMs, elapsed);
-      paintAt(t);
-      params.onProgress?.(t / Math.max(1, durationMs), 'rendering');
-
-      if (elapsed >= durationMs + 60) {
-        params.onProgress?.(0.99, 'checking_video');
-        try {
-          recorder.stop();
-        } catch {
-          // ignore
-        }
-        return;
-      }
-      rafId = requestAnimationFrame(tick);
-    };
-    rafId = requestAnimationFrame(tick);
+  releases.push(()=>audioHandle.stop());
+  await recordFrames({
+    recorder, duration: durationMs, signal, progress, cleanup,
+    clock: () => (audioCtx.currentTime - audioHandle.startedAt) * 1000,
+    paint: paintAt,
   });
+  signal.throwIfAborted();
+  const blob = new Blob(chunks, { type: codec.mimeType });
+  if (blob.size < 1024) throw new Error('Exported file was empty. Please retry.');
+  return {blob, url: URL.createObjectURL(blob), mimeType: codec.mimeType,
+    extension: codec.extension, durationMs, width, height};
+  } finally {
+    signal.removeEventListener('abort',cleanup);
+    cleanup();
+  }
 }
