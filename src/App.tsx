@@ -20,6 +20,7 @@ import {
   PWAInstallPopup,
 } from './components/PWAInstall.tsx';
 import { trackMetaPageView } from './lib/metaPixel.ts';
+import { MobileBottomBar } from './components/MobileBottomBar.tsx';
 
 const PATH_TO_PAGE: Record<string, NavPage> = {
   '/': 'home',
@@ -154,8 +155,8 @@ function AppShell() {
         onOpenInstall={() => setForceInstallPopup(true)}
       />
 
-      {/* Main Content Area offset for Desktop Sidebar */}
-      <div className="flex-1 min-w-0 w-full flex flex-col lg:pl-[240px]">
+      {/* Main Content Area offset for Desktop Sidebar & Mobile Bottom Dock */}
+      <div className="flex-1 min-w-0 w-full flex flex-col lg:pl-[240px] pb-[calc(96px+env(safe-area-inset-bottom))] lg:pb-0">
         {/* Mobile & Tablet compact top header */}
         <header className="lg:hidden sticky top-0 z-30 h-16 px-3 bg-white/95 backdrop-blur-md border-b border-[#141624]/8 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
@@ -419,6 +420,14 @@ function AppShell() {
       <PWAInstallPopup
         forceOpen={forceInstallPopup}
         onCloseForce={() => setForceInstallPopup(false)}
+      />
+
+      <MobileBottomBar
+        activePage={activePage}
+        upgradeOpen={upgradeOpen}
+        onNavigate={navigate}
+        onBuild={scrollToStudio}
+        onOpenUpgrade={() => openUpgrade()}
       />
     </div>
   );
