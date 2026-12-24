@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Gift, LogIn, Menu, X } from 'lucide-react';
+import { Gift, LogIn, Menu, MessageSquare, X } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { FirebaseProvider, useFirebase } from './lib/firebaseContext.tsx';
 import firebaseConfig from '../firebase-applet-config.json';
@@ -65,6 +65,8 @@ function AppShell() {
     clearAuthError,
     creditBonusNotice,
     dismissCreditBonusNotice,
+    supportReplyNotice,
+    dismissSupportReplyNotice,
     plans,
     samples,
     featureVideos,
@@ -222,6 +224,44 @@ function AppShell() {
                 onClick={dismissCreditBonusNotice}
                 aria-label="Dismiss notification"
                 className="h-8 w-8 rounded-lg hover:bg-white/15 flex items-center justify-center cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {supportReplyNotice && (
+          <div className="mx-3 mt-3 lg:mx-8 rounded-2xl bg-[#EEF2FF] border border-[#C7D2FE] text-[#1E1B4B] px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3 animate-fade-up">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="h-9 w-9 rounded-xl bg-[#3730A3] text-white flex items-center justify-center shrink-0">
+                <MessageSquare className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-extrabold leading-tight truncate">
+                  New message from MotionFly AI Support
+                </p>
+                <p className="text-xs text-[#4338CA] truncate">
+                  {supportReplyNotice.subject} — {supportReplyNotice.preview}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  dismissSupportReplyNotice();
+                  navigate('support');
+                }}
+                className="min-h-[36px] px-3.5 rounded-xl bg-[#3730A3] text-white hover:bg-[#312E81] text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                Open Support
+              </button>
+              <button
+                type="button"
+                onClick={dismissSupportReplyNotice}
+                aria-label="Dismiss support notification"
+                className="h-8 w-8 rounded-lg hover:bg-[#C7D2FE]/50 flex items-center justify-center cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>

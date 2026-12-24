@@ -11,6 +11,7 @@ import {
   Subtitles,
   Type,
   Volume2,
+  VolumeX,
   Zap,
 } from 'lucide-react';
 import {
@@ -455,31 +456,28 @@ export function LandingSections({
   onOpenMode,
   onBuyPlan,
 }: LandingSectionsProps) {
-  const [activeFeatureIdx, setActiveFeatureIdx] = useState(0);
-  const [featurePaused, setFeaturePaused] = useState(false);
   const [failedSpotlightUrls, setFailedSpotlightUrls] = useState<Record<string, boolean>>({});
+  const [videoMuted, setVideoMuted] = useState(true);
+  const heroVideoRef = useRef<HTMLVideoElement | null>(null);
 
-  useEffect(() => {
-    if (featurePaused) return;
-    if (
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    ) {
-      return;
-    }
-    const id = window.setInterval(() => {
-      setActiveFeatureIdx((i) => (i + 1) % CORE_FEATURES.length);
-    }, 6200);
-    return () => window.clearInterval(id);
-  }, [featurePaused]);
-
-  const activeFeature = CORE_FEATURES[activeFeatureIdx];
   const rawSpotlightUrl =
     featureVideos?.scriptVideoUrl || featureVideos?.audioVideoUrl || featureVideos?.rawVideoUrl || '';
   const activeSpotlightUrl =
     rawSpotlightUrl && /^https?:\/\//i.test(rawSpotlightUrl.trim()) && !failedSpotlightUrls[rawSpotlightUrl.trim()]
       ? rawSpotlightUrl.trim()
       : '';
+
+  const toggleHeroSound = () => {
+    const nextMuted = !videoMuted;
+    setVideoMuted(nextMuted);
+    const el = heroVideoRef.current;
+    if (el) {
+      el.muted = nextMuted;
+      if (!nextMuted) {
+        void el.play().catch(() => {});
+      }
+    }
+  };
 
   return (
     <div className="space-y-16 sm:space-y-20 pb-16">
@@ -510,146 +508,94 @@ export function LandingSections({
         </div>
       </section>
 
-      {/* 2. Three Best Features — Interactive Motion Spotlight + Quick Switch Cards */}
-      <section
-        id="features-section"
-        className="max-w-5xl mx-auto px-4 sm:px-6 space-y-8"
-        onMouseEnter={() => setFeaturePaused(true)}
-        onMouseLeave={() => setFeaturePaused(false)}
-      >
-        <Reveal className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-          <div className="space-y-1.5 max-w-xl">
-            <p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#3730A3]">
-              <Layers className="h-3.5 w-3.5" />
-              All-in-One Video Suite
-            </p>
-            <h2 className="font-display text-3xl sm:text-4xl font-extrabold text-[#141624] leading-[1.1] tracking-tight [text-wrap:balance]">
-              Three powerful modes. One simple studio.
-            </h2>
-          </div>
-
-          {/* Interactive mode switcher tabs */}
-          <div
-            role="tablist"
-            aria-label="Explore core video features"
-            className="inline-flex items-center gap-1 p-1 rounded-xl bg-white border border-[#141624]/10 shadow-sm self-start sm:self-auto"
-          >
-            {CORE_FEATURES.map((feat, idx) => {
-              const Icon = feat.icon;
-              const active = idx === activeFeatureIdx;
-              return (
-                <button
-                  key={feat.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setActiveFeatureIdx(idx)}
-                  className={`min-h-[38px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all duration-200 cursor-pointer ${
-                    active
-                      ? 'bg-[#141624] text-white shadow-sm'
-                      : 'text-[#4E5369] hover:text-[#141624] hover:bg-[#F8F9FC]'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">{feat.label}</span>
-                  <span className="sm:hidden">{feat.index}</span>
-                </button>
-              );
-            })}
-          </div>
-        </Reveal>
-
-        {/* Active Spotlight Stage with Live Animated Preview */}
+      {/* 2. Single Landscape Auto-Play Demo Video + Clean Bullet Points (No Tabs) */}
+      <section id="features-section" className="max-w-5xl mx-auto px-4 sm:px-6 space-y-6">
         <Reveal>
-          <div
-            className={`relative overflow-hidden rounded-3xl bg-gradient-to-br ${activeFeature.panelGradient} text-white transition-all duration-500 shadow-[0_22px_50px_rgba(20,22,36,0.2)]`}
-          >
-            {/* Subtle drifting ambient light */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute -left-16 -top-20 h-64 w-64 rounded-full bg-white/10 blur-3xl animate-drift-slow"
-            />
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute -right-12 -bottom-24 h-72 w-72 rounded-full bg-black/20 blur-3xl"
-            />
+          <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#141624] via-[#1E1B4B] to-[#0F766E] text-white shadow-[0_22px_50px_rgba(20,22,36,0.18)]">
+            <div className="relative z-10 grid lg:grid-cols-12 gap-6 lg:gap-8 p-6 sm:p-8 items-center">
+              {/* Left concise headline + clean bullets */}
+              <div className="lg:col-span-5 space-y-4">
+                <h2 className="font-display text-2xl sm:text-3xl font-extrabold leading-[1.15] tracking-tight">
+                  See MotionFly AI in action
+                </h2>
 
-            <div
-              key={activeFeature.id}
-              className="relative z-10 grid lg:grid-cols-12 gap-8 lg:gap-10 p-6 sm:p-10 items-center animate-slide-in-soft"
-            >
-              {/* Left Copy */}
-              <div className="lg:col-span-7 space-y-5">
-                <div className="flex items-center gap-2 text-xs font-semibold text-white/80">
-                  <span className={`font-mono font-bold tabular-nums ${activeFeature.highlightText}`}>
-                    {activeFeature.index}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className={activeFeature.highlightText}>{activeFeature.label}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{activeFeature.shortTag}</span>
-                </div>
-
-                <h3 className="font-display text-2xl sm:text-[32px] font-extrabold leading-[1.15] tracking-tight [text-wrap:balance]">
-                  {activeFeature.headline}
-                </h3>
-
-                <p className="text-sm sm:text-[15px] text-white/80 leading-relaxed max-w-xl">
-                  {activeFeature.summary}
-                </p>
-
-                <ul className="space-y-2.5 pt-1">
-                  {activeFeature.points.map((pt) => (
-                    <li key={pt} className="flex items-start gap-2.5 text-sm text-white/92">
-                      <Check
-                        className={`h-4 w-4 shrink-0 mt-0.5 ${activeFeature.highlightText}`}
-                        strokeWidth={2.5}
-                      />
-                      <span>{pt}</span>
-                    </li>
-                  ))}
+                <ul className="space-y-2.5 text-sm text-white/90">
+                  <li className="flex items-start gap-2.5">
+                    <Check className="h-4 w-4 text-[#5EEAD4] shrink-0 mt-0.5" strokeWidth={2.5} />
+                    <span>Text to Video — AI voice &amp; motion scenes</span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <Check className="h-4 w-4 text-[#5EEAD4] shrink-0 mt-0.5" strokeWidth={2.5} />
+                    <span>Audio to Video — keep your own voice</span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <Check className="h-4 w-4 text-[#5EEAD4] shrink-0 mt-0.5" strokeWidth={2.5} />
+                    <span>AI Video Edit — hook banner &amp; captions</span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <Check className="h-4 w-4 text-[#5EEAD4] shrink-0 mt-0.5" strokeWidth={2.5} />
+                    <span>Full HD 1080×1920 · No watermark</span>
+                  </li>
                 </ul>
 
-                <div className="flex flex-wrap items-center gap-4 pt-2">
+                <div className="pt-1">
                   <button
                     type="button"
-                    onClick={() => onOpenMode(activeFeature.id)}
-                    className="min-h-[46px] px-6 rounded-xl bg-white hover:bg-[#F8F9FC] text-[#141624] text-sm font-bold inline-flex items-center gap-2 transition-transform duration-200 hover:-translate-y-0.5 cursor-pointer whitespace-nowrap"
+                    onClick={onStartFree}
+                    className="min-h-[44px] px-6 rounded-xl bg-white hover:bg-[#F8F9FC] text-[#141624] text-sm font-bold inline-flex items-center gap-2 transition-transform duration-200 hover:-translate-y-0.5 cursor-pointer whitespace-nowrap"
                   >
-                    {activeFeature.cta}
+                    Start Free
                     <ArrowRight className="h-4 w-4" />
                   </button>
-                  <span className="text-xs text-white/70">
-                    1 free Full HD video · No watermark
-                  </span>
                 </div>
               </div>
 
-              {/* Right Live Auto-Play Video (when configured in Admin) or Animated Preview */}
-              <div className="lg:col-span-5 flex items-center justify-center">
-                {activeSpotlightUrl ? (
-                  <div className="relative w-full max-w-[270px] aspect-[9/16] rounded-[26px] border border-white/20 bg-[#0B0E1D] shadow-2xl overflow-hidden">
-                    <video
-                      key={activeSpotlightUrl}
-                      src={activeSpotlightUrl}
-                      autoPlay
-                      muted
-                      loop
-                      playsInline
-                      preload="auto"
-                      onError={() =>
-                        setFailedSpotlightUrls((prev) => ({ ...prev, [activeSpotlightUrl]: true }))
-                      }
+              {/* Right Landscape (16:9) Auto-Play Video — Muted by Default with Sound On/Off Toggle */}
+              <div className="lg:col-span-7">
+                <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-[#0B0E1D] border border-white/15 shadow-2xl">
+                  {activeSpotlightUrl ? (
+                    <>
+                      <video
+                        ref={heroVideoRef}
+                        key={activeSpotlightUrl}
+                        src={activeSpotlightUrl}
+                        autoPlay
+                        muted={videoMuted}
+                        loop
+                        playsInline
+                        preload="auto"
+                        onError={() =>
+                          setFailedSpotlightUrls((prev) => ({ ...prev, [activeSpotlightUrl]: true }))
+                        }
+                        className="w-full h-full object-cover"
+                      />
+                      <button
+                        type="button"
+                        onClick={toggleHeroSound}
+                        aria-label={videoMuted ? 'Turn sound on' : 'Mute sound'}
+                        className="absolute bottom-3 right-3 min-h-[36px] px-3 rounded-full bg-black/70 hover:bg-black/85 backdrop-blur-sm border border-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        {videoMuted ? (
+                          <>
+                            <VolumeX className="h-3.5 w-3.5" />
+                            Sound On
+                          </>
+                        ) : (
+                          <>
+                            <Volume2 className="h-3.5 w-3.5 text-[#5EEAD4]" />
+                            Mute
+                          </>
+                        )}
+                      </button>
+                    </>
+                  ) : (
+                    <img
+                      src={HERO_STUDIO_IMAGE}
+                      alt="MotionFly AI Studio landscape preview"
                       className="w-full h-full object-cover"
                     />
-                  </div>
-                ) : (
-                  <>
-                    {activeFeature.id === 'script' && <TextToVideoDemo />}
-                    {activeFeature.id === 'audio' && <AudioToVideoDemo />}
-                    {activeFeature.id === 'raw_video' && <RawVideoEditDemo />}
-                  </>
-                )}
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -659,20 +605,12 @@ export function LandingSections({
         <div className="grid md:grid-cols-3 gap-4">
           {CORE_FEATURES.map((feat, idx) => {
             const Icon = feat.icon;
-            const isSelected = idx === activeFeatureIdx;
             return (
               <Reveal key={feat.id} delayMs={idx * 70}>
                 <button
                   type="button"
-                  onClick={() => {
-                    setActiveFeatureIdx(idx);
-                    onOpenMode(feat.id);
-                  }}
-                  className={`group w-full h-full text-left rounded-2xl p-5 border transition-all duration-300 cursor-pointer flex flex-col justify-between gap-4 hover:-translate-y-1 ${
-                    isSelected
-                      ? 'bg-white border-[#141624]/25 shadow-[0_14px_34px_rgba(20,22,36,0.1)]'
-                      : 'bg-white/90 border-[#141624]/10 hover:border-[#141624]/25 hover:shadow-[0_10px_28px_rgba(20,22,36,0.08)]'
-                  }`}
+                  onClick={() => onOpenMode(feat.id)}
+                  className="group w-full h-full text-left rounded-2xl p-5 border bg-white/95 border-[#141624]/10 hover:border-[#141624]/25 hover:shadow-[0_10px_28px_rgba(20,22,36,0.08)] transition-all duration-300 cursor-pointer flex flex-col justify-between gap-4 hover:-translate-y-1"
                 >
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">

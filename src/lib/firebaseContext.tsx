@@ -468,12 +468,90 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     };
   }, [ensureUserProfile]);
 
-  // Support is now email-only (zero idle Firestore reads for regular users)
+  // Live per-user notification listener for admin replies & direct support emails
+  // (0 idle docs returned for users with no tickets; fires instantly when admin replies)
   useEffect(() => {
-    setUnreadSupportCount(0);
-    setSupportReplyNotice(null);
-    ticketUpdatesRef.current.clear();
-    ticketsInitializedRef.current = false;
+    if (!authReady || !user || !user.emailVerified) {
+      setUnreadSupportCount(0);
+      setSupportReplyNotice(null);
+      ticketUpdatesRef.current.clear();
+      ticketsInitializedRef.current = false;
+      return;
+    }
+
+    const q = query(
+      collection(db, 'supportTickets'),
+      where('userId', '==', user.uid),
+      limit(20)
+    );
+
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const docs = snap.docs.map((d) => d.data() as SupportTicket);
+        const unread = docs.filter((t) => t.unreadForUser && t.lastSender === 'admin');
+        setUnreadSupportCount(unread.length);
+
+        const toMs = (ts: { toMillis?: () => number } | null | undefined) =>
+          ts && typeof ts.toMillis === 'function' ? ts.toMillis() : 0;
+
+        let newestUnread: SupportTicket | null = null;
+        let newestMs = 0;
+
+        for (const t of docs) {
+          const ms = toMs(t.updatedAt);
+          const prevMs = ticketUpdatesRef.current.get(t.id) ?? 0;
+          const isNewAdminReply =
+            ticketsInitializedRef.current &&
+            t.unreadForUser &&
+            t.lastSender === 'admin' &&
+            ms > prevMs;
+
+          if (isNewAdminReply && ms >= newestMs) {
+            newestMs = ms;
+            newestUnread = t;
+          }
+          ticketUpdatesRef.current.set(t.id, ms);
+        }
+
+        if (!ticketsInitializedRef.current) {
+          ticketsInitializedRef.current = true;
+          if (unread.length > 0) {
+            unread.sort((a, b) => toMs(b.updatedAt) - toMs(a.updatedAt));
+            const top = unread[0];
+            setSupportReplyNotice({
+              ticketId: top.id,
+              subject: top.subject,
+              preview: top.lastMessagePreview,
+            });
+          }
+          return;
+        }
+
+        if (newestUnread) {
+          setSupportReplyNotice({
+            ticketId: newestUnread.id,
+            subject: newestUnread.subject,
+            preview: newestUnread.lastMessagePreview,
+          });
+          playNotificationChime();
+          showBrowserNotification(
+            'New reply from MotionFly AI Support',
+            `${newestUnread.subject}: ${newestUnread.lastMessagePreview}`.slice(0, 140),
+            `support-${newestUnread.id}`
+          );
+        } else if (unread.length === 0) {
+          setSupportReplyNotice(null);
+        }
+      },
+      () => {
+        // Ignore gracefully if offline
+      }
+    );
+
+    return () => {
+      unsub();
+    };
   }, [authReady, user]);
 
   const isAdmin = useMemo(() => {
@@ -718,7 +796,16 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
 
   const clearAuthError = useCallback(() => setAuthError(null), []);
   const dismissCreditBonusNotice = useCallback(() => setCreditBonusNotice(null), []);
-  const dismissSupportReplyNotice = useCallback(() => setSupportReplyNotice(null), []);
+  const dismissSupportReplyNotice = useCallback(() => {
+    const notice = supportReplyNotice;
+    setSupportReplyNotice(null);
+    if (notice?.ticketId && user && user.emailVerified) {
+      void updateDoc(doc(db, 'supportTickets', notice.ticketId), {
+        unreadForUser: false,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+  }, [supportReplyNotice, user]);
   const enableNotifications = useCallback(async () => {
     const perm = await requestBrowserNotificationPermission();
     setNotificationPermission(perm);

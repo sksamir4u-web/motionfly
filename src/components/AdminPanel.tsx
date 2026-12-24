@@ -46,6 +46,7 @@ import {
   DEFAULT_SAMPLES,
   formatTimestamp,
   type ContactMessage,
+  type EmailRecord,
   type EmailSettingsPublic,
   type FeatureVideosSettings,
   type PaymentGatewayMode,
@@ -56,6 +57,7 @@ import {
   type TrialRequest,
   type UserProfile,
 } from '../lib/defaults.ts';
+import { playNotificationChime, showBrowserNotification } from '../lib/notify.ts';
 import type { StylePreset } from '../shared/sceneSchema.ts';
 import { AdminFaqsTab, AdminMailboxTab, AdminTicketsTab } from './AdminMailAndSupport.tsx';
 
@@ -112,9 +114,23 @@ export function AdminPanel() {
   const [trialRequests, setTrialRequests] = useState<TrialRequest[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [ticketsError, setTicketsError] = useState<string | null>(null);
+  const [emails, setEmails] = useState<EmailRecord[]>([]);
+  const [emailsLoaded, setEmailsLoaded] = useState(false);
+  const [liveAdminAlert, setLiveAdminAlert] = useState<{
+    tab: AdminTab;
+    title: string;
+    body: string;
+    ticketId?: string;
+  } | null>(null);
   const [focusTicketId, setFocusTicketId] = useState<string | null>(null);
   const [busyTrialId, setBusyTrialId] = useState<string | null>(null);
   const emailHydratedRef = useRef(false);
+  const seenTicketUpdatesRef = useRef<Map<string, number>>(new Map());
+  const ticketsInitRef = useRef(false);
+  const seenEmailIdsRef = useRef<Set<string>>(new Set());
+  const emailsInitRef = useRef(false);
+  const seenTrialIdsRef = useRef<Set<string>>(new Set());
+  const trialsInitRef = useRef(false);
 
   // Credit editor state
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
@@ -270,6 +286,22 @@ export function AdminPanel() {
           const rows = snap.docs.map((d) => d.data() as TrialRequest);
           rows.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
           setTrialRequests(rows);
+
+          if (!trialsInitRef.current) {
+            trialsInitRef.current = true;
+            for (const r of rows) seenTrialIdsRef.current.add(r.id);
+            return;
+          }
+          for (const r of rows) {
+            if (!seenTrialIdsRef.current.has(r.id) && r.status === 'pending') {
+              seenTrialIdsRef.current.add(r.id);
+              const title = `New Trial Request from ${r.userName || r.userEmail}`;
+              const body = r.note || r.userEmail;
+              setLiveAdminAlert({ tab: 'users', title, body });
+              playNotificationChime();
+              showBrowserNotification(title, body, `trial-${r.id}`);
+            }
+          }
         },
         (err) => console.error('Admin trialRequests error:', err)
       ),
@@ -280,10 +312,59 @@ export function AdminPanel() {
           rows.sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
           setTickets(rows);
           setTicketsError(null);
+
+          if (!ticketsInitRef.current) {
+            ticketsInitRef.current = true;
+            for (const t of rows) seenTicketUpdatesRef.current.set(t.id, toMillis(t.updatedAt));
+            return;
+          }
+          for (const t of rows) {
+            const ms = toMillis(t.updatedAt);
+            const prevMs = seenTicketUpdatesRef.current.get(t.id) ?? 0;
+            if (ms > prevMs && t.unreadForAdmin && t.lastSender === 'user') {
+              const title = `New Support Message: ${t.userName || t.userEmail}`;
+              const body = `${t.subject} — ${t.lastMessagePreview}`;
+              setLiveAdminAlert({ tab: 'tickets', title, body, ticketId: t.id });
+              playNotificationChime();
+              showBrowserNotification(title, body.slice(0, 140), `tkt-${t.id}`);
+            }
+            seenTicketUpdatesRef.current.set(t.id, ms);
+          }
         },
         (err) => {
           console.error('Admin supportTickets error:', err);
           setTicketsError(`Could not load support emails: ${err.message}`);
+        }
+      ),
+      onSnapshot(
+        query(collection(db, 'emails'), limit(100)),
+        (snap) => {
+          const rows = snap.docs.map((d) => d.data() as EmailRecord);
+          rows.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+          setEmails(rows);
+          setEmailsLoaded(true);
+
+          if (!emailsInitRef.current) {
+            emailsInitRef.current = true;
+            for (const m of rows) seenEmailIdsRef.current.add(m.id);
+            return;
+          }
+          for (const m of rows) {
+            if (!seenEmailIdsRef.current.has(m.id)) {
+              seenEmailIdsRef.current.add(m.id);
+              if (m.folder === 'inbox' && !m.read) {
+                const title = `New Inbox Email from ${m.fromName || m.fromEmail}`;
+                const body = m.subject || m.bodyText.slice(0, 120);
+                setLiveAdminAlert({ tab: 'messages', title, body });
+                playNotificationChime();
+                showBrowserNotification(title, body, `mail-${m.id}`);
+              }
+            }
+          }
+        },
+        (err) => {
+          console.error('Admin emails error:', err);
+          setEmailsLoaded(true);
         }
       ),
     ];
@@ -1112,6 +1193,7 @@ export function AdminPanel() {
   const pendingOrdersCount = orders.filter((o) => o.status === 'pending').length;
   const pendingTrials = trialRequests.filter((r) => r.status === 'pending');
   const unreadTicketsCount = tickets.filter((t) => t.unreadForAdmin && t.lastSender === 'user').length;
+  const unreadInboxCount = emails.filter((e) => e.folder === 'inbox' && !e.read).length;
 
   const tabs: Array<{ id: AdminTab; label: string; icon: typeof Users }> = [
     { id: 'overview', label: 'Overview', icon: Database },
@@ -1124,7 +1206,11 @@ export function AdminPanel() {
     { id: 'payments', label: 'Payments', icon: Settings2 },
     { id: 'plans', label: `Plans (${plans.length})`, icon: ShieldCheck },
     { id: 'samples', label: `Samples (${samples.length})`, icon: Film },
-    { id: 'messages', label: 'Mailbox', icon: Mail },
+    {
+      id: 'messages',
+      label: unreadInboxCount > 0 ? `Mailbox (${unreadInboxCount} New)` : 'Mailbox',
+      icon: Mail,
+    },
     {
       id: 'tickets',
       label:
@@ -1187,6 +1273,39 @@ export function AdminPanel() {
       {dbError && (
         <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-4 py-3 text-xs text-[#991B1B] leading-relaxed">
           {dbError}
+        </div>
+      )}
+
+      {liveAdminAlert && (
+        <div className="rounded-xl px-4 py-3 text-xs bg-[#EEF2FF] border border-[#C7D2FE] text-[#1E1B4B] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Bell className="h-4 w-4 text-[#3730A3] shrink-0" />
+            <div className="min-w-0">
+              <p className="font-bold truncate">{liveAdminAlert.title}</p>
+              <p className="text-[#4338CA] truncate">{liveAdminAlert.body}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setTab(liveAdminAlert.tab);
+                if (liveAdminAlert.ticketId) setFocusTicketId(liveAdminAlert.ticketId);
+                setLiveAdminAlert(null);
+              }}
+              className="min-h-[32px] px-3 rounded-lg bg-[#3730A3] text-white font-bold cursor-pointer"
+            >
+              Open
+            </button>
+            <button
+              type="button"
+              onClick={() => setLiveAdminAlert(null)}
+              className="h-7 w-7 rounded-lg hover:bg-[#C7D2FE]/50 flex items-center justify-center cursor-pointer"
+              aria-label="Dismiss alert"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -1842,10 +1961,10 @@ export function AdminPanel() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-lg font-extrabold text-[#141624]">
-                  Homepage Auto-Play Video
+                  Homepage Auto-Play Video (Landscape 16:9)
                 </h2>
                 <p className="text-xs text-[#4E5369] mt-0.5">
-                  Upload or paste 1 MP4/WebM video URL. It auto-plays muted on loop inside the homepage feature spotlight.
+                  Upload or paste 1 landscape (16:9) MP4/WebM video. It auto-plays muted on loop with a Sound On/Off button for users.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -1876,9 +1995,9 @@ export function AdminPanel() {
             )}
 
             <div className="grid sm:grid-cols-12 gap-5 items-center">
-              <div className="sm:col-span-4 flex justify-center">
+              <div className="sm:col-span-5 flex justify-center">
                 {featVideoUrl && /^https?:\/\//i.test(featVideoUrl.trim()) ? (
-                  <div className="aspect-[9/16] w-full max-w-[180px] rounded-2xl overflow-hidden bg-[#0B0E1D] border border-[#141624]/10 shadow-md">
+                  <div className="aspect-video w-full rounded-2xl overflow-hidden bg-[#0B0E1D] border border-[#141624]/10 shadow-md">
                     <video
                       key={featVideoUrl.trim()}
                       src={featVideoUrl.trim()}
@@ -1890,13 +2009,13 @@ export function AdminPanel() {
                     />
                   </div>
                 ) : (
-                  <div className="h-[140px] w-full rounded-2xl border border-dashed border-[#141624]/15 bg-[#F8F9FC] flex items-center justify-center text-xs text-[#737890] px-4 text-center">
-                    No video set — homepage shows animated preview
+                  <div className="aspect-video w-full rounded-2xl border border-dashed border-[#141624]/15 bg-[#F8F9FC] flex items-center justify-center text-xs text-[#737890] px-4 text-center">
+                    No landscape video set yet — upload 16:9 MP4/WebM
                   </div>
                 )}
               </div>
 
-              <div className="sm:col-span-8 space-y-3">
+              <div className="sm:col-span-7 space-y-3">
                 <div className="space-y-1">
                   <label className="text-xs font-semibold text-[#141624]">
                     Video URL (auto-filled after upload or paste direct MP4/WebM link)
@@ -2077,7 +2196,13 @@ export function AdminPanel() {
 
       {tab === 'messages' && (
         <div className="space-y-6">
-          <AdminMailboxTab pinToken={pinToken} flash={flash} />
+          <AdminMailboxTab
+            pinToken={pinToken}
+            flash={flash}
+            emails={emails}
+            emailsLoaded={emailsLoaded}
+            tickets={tickets}
+          />
 
           {messages.length > 0 && (
             <div className="space-y-2.5 pt-2 border-t border-[#141624]/10">

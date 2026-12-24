@@ -47,6 +47,7 @@ import {
   pushInboundEmail,
   sendCreditsAddedEmailViaResend,
   sendEmailViaResend,
+  sendInboundForwardAlertToAdmin,
   sendPlanPurchaseEmailViaResend,
   sendSupportAdminAlertEmailViaResend,
   sendSupportAutoReplyEmailViaResend,
@@ -749,6 +750,7 @@ export function createApiApp(): express.Express {
         subject: z.string().trim().min(1).max(220),
         bodyText: z.string().trim().min(1).max(20_000),
         attachSignature: z.boolean().optional(),
+        isAutomated: z.boolean().optional(),
         replyTo: z.string().trim().max(120).optional(),
         overrideApiKey: z.string().trim().max(200).optional(),
         overrideFrom: z.string().trim().max(120).optional(),
@@ -766,6 +768,7 @@ export function createApiApp(): express.Express {
       subject: parsed.data.subject,
       bodyText: parsed.data.bodyText,
       attachSignature: parsed.data.attachSignature,
+      isAutomated: Boolean(parsed.data.isAutomated),
       replyTo: parsed.data.replyTo,
       overrideApiKey: parsed.data.overrideApiKey || undefined,
       overrideFrom: parsed.data.overrideFrom || undefined,
@@ -899,9 +902,15 @@ export function createApiApp(): express.Express {
     res.json({ ok: true, emailed: true, id: sent.id });
   });
 
-  const handleSyncInbound = async (req: express.Request, res: express.Response, overrideApiKey?: string) => {
+  const handleSyncInbound = async (
+    req: express.Request,
+    res: express.Response,
+    overrideApiKey?: string,
+    knownIds?: string[]
+  ) => {
     const buffered = listBufferedInboundEmails();
-    const receiving = await fetchResendReceivedEmails(overrideApiKey, 20);
+    const skipSet = knownIds && knownIds.length > 0 ? new Set(knownIds) : undefined;
+    const receiving = await fetchResendReceivedEmails(overrideApiKey, 25, skipSet);
 
     const seen = new Set<string>();
     const merged = [...buffered];
@@ -919,6 +928,7 @@ export function createApiApp(): express.Express {
     res.json({
       ok: true,
       messages: merged,
+      hasMore: Boolean(receiving.hasMore),
       webhookBufferedCount: buffered.length,
       receivingCount: receiving.ok ? receiving.messages.length : 0,
       receivingError: receiving.ok ? undefined : receiving.error,
@@ -940,9 +950,15 @@ export function createApiApp(): express.Express {
       res.status(403).json({ ok: false, message: 'Admin authorization required.' });
       return;
     }
-    const parsed = z.object({ apiKey: z.string().trim().max(200).optional() }).safeParse(req.body || {});
+    const parsed = z
+      .object({
+        apiKey: z.string().trim().max(200).optional(),
+        knownIds: z.array(z.string().max(140)).max(300).optional(),
+      })
+      .safeParse(req.body || {});
     const overrideKey = parsed.success && parsed.data.apiKey ? parsed.data.apiKey : undefined;
-    await handleSyncInbound(req, res, overrideKey);
+    const knownIds = parsed.success ? parsed.data.knownIds : undefined;
+    await handleSyncInbound(req, res, overrideKey, knownIds);
   });
 
   app.post('/api/admin/email/inbound/ack', async (req, res) => {
@@ -1024,8 +1040,29 @@ export function createApiApp(): express.Express {
 
     if (evt.type === 'email.received' && evt.data) {
       const emailId = String(evt.data.email_id || evt.data.id || `wh_${Date.now()}`);
-      let bodyText = String(evt.data.text || '').trim();
-      let fromRaw = String(evt.data.from || 'unknown@sender');
+      const stripHtml = (s: string) =>
+        s
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<br\s*\/?>/gi, '\n')
+          .replace(/<\/p>/gi, '\n\n')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/&nbsp;/gi, ' ')
+          .replace(/&amp;/gi, '&')
+          .replace(/[ \t]+\n/g, '\n')
+          .trim();
+      let bodyText =
+        String(evt.data.text || '').trim() ||
+        (evt.data.html ? stripHtml(String(evt.data.html)) : '');
+      const normalizeFrom = (f: unknown): string => {
+        if (!f) return 'unknown@sender';
+        if (typeof f === 'string') return f;
+        if (typeof f === 'object' && f !== null && 'email' in f) {
+          const obj = f as { email?: string; name?: string };
+          return obj.email ? `${obj.name || ''} <${obj.email}>`.trim() : 'unknown@sender';
+        }
+        return String(f);
+      };
+      let fromRaw = normalizeFrom(evt.data.from);
       let toRaw = Array.isArray(evt.data.to) ? String(evt.data.to[0] || '') : String(evt.data.to || '');
       let subject = String(evt.data.subject || '(No subject)');
 
@@ -1039,12 +1076,15 @@ export function createApiApp(): express.Express {
           if (r.ok) {
             const full = (await r.json().catch(() => ({}))) as {
               text?: string;
-              from?: string;
+              html?: string;
+              from?: string | { email?: string; name?: string };
               to?: string[] | string;
               subject?: string;
             };
-            bodyText = String(full.text || '').trim();
-            if (full.from) fromRaw = String(full.from);
+            bodyText =
+              String(full.text || '').trim() ||
+              (full.html ? stripHtml(String(full.html)) : '');
+            if (full.from) fromRaw = normalizeFrom(full.from);
             if (full.to) toRaw = Array.isArray(full.to) ? String(full.to[0] || '') : String(full.to);
             if (full.subject) subject = String(full.subject);
           }
@@ -1056,17 +1096,28 @@ export function createApiApp(): express.Express {
       const nameMatch = fromRaw.match(/^(.*?)<([^>]+)>/);
       const fromName = nameMatch ? nameMatch[1].trim().replace(/^"|"$/g, '') : fromRaw.split('@')[0];
       const fromEmail = nameMatch ? nameMatch[2].trim() : fromRaw.trim();
+      const finalTo = (toRaw || cfg.fromEmail || SUPPORT_EMAIL).slice(0, 160);
+      const finalBody = (bodyText || '(Empty message body)').slice(0, 20_000);
 
       pushInboundEmail({
         id: `in_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
         resendId: emailId.slice(0, 120),
         fromEmail: fromEmail.slice(0, 160),
         fromName: fromName.slice(0, 120),
-        toEmail: (toRaw || cfg.fromEmail || SUPPORT_EMAIL).slice(0, 160),
+        toEmail: finalTo,
         subject: subject.slice(0, 220),
-        bodyText: (bodyText || '(Empty message body)').slice(0, 20_000),
+        bodyText: finalBody,
         receivedAtIso: evt.created_at || new Date().toISOString(),
       });
+
+      // Immediately alert admin's real Gmail (loop-safe) so admin is notified even when /arman tab is closed
+      await sendInboundForwardAlertToAdmin({
+        fromEmail,
+        fromName,
+        toEmail: finalTo,
+        subject,
+        bodyText: finalBody,
+      }).catch(() => {});
     }
 
     res.json({ ok: true });

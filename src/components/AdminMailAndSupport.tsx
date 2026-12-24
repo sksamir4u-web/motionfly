@@ -190,12 +190,28 @@ function BrandedSignaturePreview({
 interface AdminMailboxTabProps {
   pinToken: string | null;
   flash: (kind: 'ok' | 'err', text: string) => void;
+  emails?: EmailRecord[];
+  emailsLoaded?: boolean;
+  tickets?: SupportTicket[];
 }
 
-export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
+export function AdminMailboxTab({
+  pinToken,
+  flash,
+  emails: liftedEmails,
+  emailsLoaded: liftedEmailsLoaded,
+  tickets: liftedTickets,
+}: AdminMailboxTabProps) {
   const { isAdmin, getIdToken } = useFirebase();
   const [view, setView] = useState<'inbox' | 'sent' | 'compose' | 'settings'>('inbox');
-  const [emails, setEmails] = useState<EmailRecord[]>([]);
+  const [localEmails, setLocalEmails] = useState<EmailRecord[]>([]);
+  const [localEmailsLoaded, setLocalEmailsLoaded] = useState(false);
+  const emails = liftedEmails ?? localEmails;
+  const emailsLoaded = liftedEmailsLoaded ?? localEmailsLoaded;
+  const emailsRef = useRef<EmailRecord[]>(emails);
+  useEffect(() => {
+    emailsRef.current = emails;
+  }, [emails]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [syncingInbound, setSyncingInbound] = useState(false);
@@ -248,18 +264,22 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
   };
 
   useEffect(() => {
-    if (!isAdmin) return;
+    if (liftedEmails !== undefined || !isAdmin) return;
     const unsub = onSnapshot(
       query(collection(db, 'emails'), limit(100)),
       (snap) => {
         const rows = snap.docs.map((d) => d.data() as EmailRecord);
         rows.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-        setEmails(rows);
+        setLocalEmails(rows);
+        setLocalEmailsLoaded(true);
       },
-      (err) => console.error('Emails snapshot error:', err)
+      (err) => {
+        console.error('Emails snapshot error:', err);
+        setLocalEmailsLoaded(true);
+      }
     );
     return () => unsub();
-  }, [isAdmin]);
+  }, [isAdmin, liftedEmails]);
 
   useEffect(() => {
     let active = true;
@@ -360,19 +380,27 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
     webhookUrl ||
     (typeof window !== 'undefined' ? `${window.location.origin}/api/webhooks/resend` : '/api/webhooks/resend');
 
-  const syncInboundEmails = async (opts?: { silentIfEmpty?: boolean }) => {
+  const syncInboundEmails = async (opts?: { silentIfEmpty?: boolean; pass?: number }) => {
     const silent = Boolean(opts?.silentIfEmpty);
+    const pass = opts?.pass ?? 1;
     setSyncingInbound(true);
     try {
       const headers = await authHeaders();
+      const knownIds = emailsRef.current
+        .map((e) => e.resendId)
+        .filter((id): id is string => Boolean(id));
       const res = await fetch('/api/admin/email/inbound/sync', {
         method: 'POST',
         credentials: 'same-origin',
         headers,
-        body: JSON.stringify({ apiKey: resendApiKey.trim() || undefined }),
+        body: JSON.stringify({
+          apiKey: resendApiKey.trim() || undefined,
+          knownIds: knownIds.slice(0, 300),
+        }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
+        hasMore?: boolean;
         message?: string;
         receivingError?: string;
         messages?: Array<{
@@ -401,7 +429,7 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
         } else {
           setInboxDiag({
             ok: true,
-            text: 'Resend Receiving API connected — no new inbound emails found yet.',
+            text: 'Resend Receiving API connected — no new inbound emails waiting.',
           });
           if (!silent) {
             flash('ok', 'Inbox is up to date — no new received emails waiting.');
@@ -416,17 +444,17 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
         return;
       }
 
-      const existingResendIds = new Set(emails.map((e) => e.resendId).filter(Boolean));
+      const existingResendIds = new Set(emailsRef.current.map((e) => e.resendId).filter(Boolean));
       const newItems = items.filter((m) => !m.resendId || !existingResendIds.has(m.resendId));
       if (!newItems.length) {
         if (!data.receivingError) {
           setInboxDiag({
             ok: true,
-            text: `Resend Receiving API connected (${items.length} checked, Inbox up to date).`,
+            text: 'Resend Receiving API connected — Inbox is up to date.',
           });
         }
         if (!silent) {
-          flash('ok', `Inbox is up to date (${items.length} checked, no new mail).`);
+          flash('ok', 'Inbox is up to date — no new mail.');
         }
         return;
       }
@@ -452,6 +480,24 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
         ackIds.push(m.id);
       }
       await batch.commit();
+      // Update ref immediately so chained passes never re-fetch the same IDs
+      emailsRef.current = [
+        ...emailsRef.current,
+        ...newItems.map((m) => ({
+          id: `in_${m.resendId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}`,
+          direction: 'inbound' as const,
+          folder: 'inbox' as const,
+          fromEmail: m.fromEmail,
+          fromName: m.fromName,
+          toEmail: m.toEmail,
+          subject: m.subject,
+          bodyText: m.bodyText,
+          resendId: m.resendId,
+          read: false,
+          status: 'received' as const,
+          createdAt: null,
+        })),
+      ];
       await fetch('/api/admin/email/inbound/ack', {
         method: 'POST',
         credentials: 'same-origin',
@@ -461,24 +507,32 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
       const okMsg = `Synced ${newItems.length} new email${newItems.length === 1 ? '' : 's'} into Inbox.`;
       setInboxDiag({ ok: true, text: okMsg });
       flash('ok', okMsg);
+
+      // Automatically fetch remaining batch if >6 brand-new emails arrived at once (max 3 passes)
+      if (data.hasMore && pass < 3) {
+        await syncInboundEmails({ silentIfEmpty: true, pass: pass + 1 });
+      }
     } catch {
       const msg = 'Failed to sync incoming emails. Check server connection and try again.';
       setInboxDiag({ ok: false, text: msg });
       flash('err', msg);
     } finally {
-      setSyncingInbound(false);
+      if (pass === 1) {
+        setSyncingInbound(false);
+      }
     }
   };
 
-  // Auto-sync Inbox once when opening Inbox (no polling loop)
+  // Auto-sync Inbox once AFTER Firestore emails snapshot finishes loading (prevents stale closure / duplicate fetches)
   useEffect(() => {
     if (view !== 'inbox') return;
     if (!isAdmin && !pinToken) return;
+    if (isAdmin && !emailsLoaded) return;
     if (inboxAutoSyncedRef.current) return;
     inboxAutoSyncedRef.current = true;
     void syncInboundEmails({ silentIfEmpty: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, isAdmin, pinToken]);
+  }, [view, isAdmin, pinToken, emailsLoaded]);
 
   const handleVerifyResend = async () => {
     setVerifyingResend(true);
@@ -689,7 +743,44 @@ export function AdminMailboxTab({ pinToken, flash }: AdminMailboxTabProps) {
         return;
       }
 
-      flash('ok', `Email sent to ${params.to}!`);
+      // If recipient matches an existing user support ticket, notify the user immediately in-app + push + chime
+      let notifiedInApp = false;
+      if (isAdmin && liftedTickets && liftedTickets.length > 0) {
+        const targetLower = params.to.trim().toLowerCase();
+        const matchTicket = params.ticketId
+          ? liftedTickets.find((t) => t.id === params.ticketId)
+          : liftedTickets.find((t) => (t.userEmail || '').trim().toLowerCase() === targetLower);
+        if (matchTicket) {
+          const tMsgId = makeId('tmsg');
+          const tBatch = writeBatch(db);
+          tBatch.set(doc(db, 'supportTickets', matchTicket.id, 'messages', tMsgId), {
+            id: tMsgId,
+            ticketId: matchTicket.id,
+            senderRole: 'admin',
+            senderEmail: (settings.fromEmail || 'support@motionflyai.com').slice(0, 120),
+            senderName: (settings.fromName || 'MotionFly AI Support').slice(0, 100),
+            body: params.bodyText.trim().slice(0, 4000),
+            emailed: true,
+            createdAt: serverTimestamp(),
+          });
+          tBatch.update(doc(db, 'supportTickets', matchTicket.id), {
+            status: 'replied',
+            lastMessagePreview: params.bodyText.trim().slice(0, 220),
+            lastSender: 'admin',
+            unreadForAdmin: false,
+            unreadForUser: true,
+            updatedAt: serverTimestamp(),
+          });
+          await tBatch.commit().then(() => { notifiedInApp = true; }).catch(() => {});
+        }
+      }
+
+      flash(
+        'ok',
+        notifiedInApp
+          ? `Email sent to ${params.to} and user notified in-app!`
+          : `Email sent to ${params.to}!`
+      );
       if (params.clearCompose) {
         setComposeTo('');
         setComposeSubject('');

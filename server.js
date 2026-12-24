@@ -2316,7 +2316,11 @@ function createPayUCheckoutParams(params) {
 import crypto3 from "node:crypto";
 var SUPPORT_EMAIL = "support@motionflyai.com";
 var NO_REPLY_EMAIL = "no-reply@motionflyai.com";
+var DEFAULT_ADMIN_ALERT_EMAIL = "motionflyai@gmail.com";
 var DEFAULT_APP_URL = "https://motionflyai.com";
+function getAdminAlertEmail() {
+  return cleanEnvVal(process.env.ADMIN_ALERT_EMAIL) || DEFAULT_ADMIN_ALERT_EMAIL;
+}
 var DEFAULT_SIGNATURE = {
   enabled: true,
   layout: "side-by-side",
@@ -2343,6 +2347,8 @@ var runtimeConfig = {
 };
 var inboundBuffer = [];
 var MAX_INBOUND_BUFFER = 100;
+var MAX_DETAIL_CACHE = 100;
+var receivedDetailCache = /* @__PURE__ */ new Map();
 function setRuntimeEmailConfig(partial) {
   const nextApiKey = partial.apiKey !== void 0 ? partial.apiKey.trim() : runtimeConfig.apiKey;
   const autoEnableOutbound = partial.outboundEnabled === void 0 && nextApiKey.length > 0 ? true : void 0;
@@ -2416,12 +2422,15 @@ function escapeHtml(raw) {
 function sanitizeHexColor(input) {
   return /^#[0-9a-fA-F]{6}$/.test(input.trim()) ? input.trim() : "#0D9488";
 }
-function sanitizeSafeLogoUrl(raw) {
+function sanitizeSafeLogoUrl(raw, opts) {
   if (!raw) return "";
   const trimmed = raw.trim();
   if (trimmed.length > 22e4) return "";
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (/^data:image\/(png|jpeg|jpg|webp);base64,[a-zA-Z0-9+/=]+$/i.test(trimmed)) return trimmed;
+  if (/^https:\/\//i.test(trimmed)) return trimmed;
+  if (!opts?.forOutboundEmail && /^http:\/\//i.test(trimmed)) return trimmed;
+  if (!opts?.forOutboundEmail && /^data:image\/(png|jpeg|jpg|webp);base64,[a-zA-Z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
   return "";
 }
 function sanitizeWebsiteHref(raw) {
@@ -2441,7 +2450,7 @@ function sanitizeWebsiteHref(raw) {
 function buildBrandedSignatureHtml(sig) {
   if (!sig.enabled) return "";
   const accent = sanitizeHexColor(sig.color);
-  const logoSrc = sanitizeSafeLogoUrl(sig.logoUrl);
+  const logoSrc = sanitizeSafeLogoUrl(sig.logoUrl, { forOutboundEmail: true });
   const name = escapeHtml(sig.businessName || "MotionFly AI");
   const tagline = escapeHtml(sig.tagline || "");
   const phone = escapeHtml(sig.phone || "");
@@ -2450,19 +2459,19 @@ function buildBrandedSignatureHtml(sig) {
   const websiteHref = sanitizeWebsiteHref(sig.website || DEFAULT_APP_URL);
   const address = escapeHtml(sig.address || "");
   const lines = [];
-  if (phone) lines.push(`<div style="margin:2px 0;color:#334155;font-size:13px;">\u{1F4DE} ${phone}</div>`);
+  if (phone) lines.push(`<div style="margin:2px 0;color:#334155;font-size:13px;">Phone: ${phone}</div>`);
   if (email) {
     lines.push(
-      `<div style="margin:2px 0;color:#334155;font-size:13px;">\u2709\uFE0F <a href="mailto:${email}" style="color:#334155;text-decoration:none;">${email}</a></div>`
+      `<div style="margin:2px 0;color:#334155;font-size:13px;">Email: <a href="mailto:${email}" style="color:#334155;text-decoration:none;">${email}</a></div>`
     );
   }
   if (websiteLabel && websiteHref) {
     lines.push(
-      `<div style="margin:2px 0;color:#334155;font-size:13px;">\u{1F310} <a href="${escapeHtml(websiteHref)}" style="color:${accent};text-decoration:none;">${websiteLabel}</a></div>`
+      `<div style="margin:2px 0;color:#334155;font-size:13px;">Web: <a href="${escapeHtml(websiteHref)}" style="color:${accent};text-decoration:none;">${websiteLabel}</a></div>`
     );
   }
   if (address) {
-    lines.push(`<div style="margin:3px 0 0;color:#475569;font-size:12px;line-height:1.45;">\u{1F4CD} ${address}</div>`);
+    lines.push(`<div style="margin:3px 0 0;color:#475569;font-size:12px;line-height:1.45;">${address}</div>`);
   }
   const logoImg = logoSrc ? `<img src="${escapeHtml(logoSrc)}" alt="${name}" style="max-width:120px;max-height:60px;object-fit:contain;border-radius:8px;display:block;" />` : "";
   if (sig.layout === "minimal") {
@@ -2506,49 +2515,69 @@ function buildBrandedSignatureHtml(sig) {
     </div>
   `.trim();
 }
+function buildPlainTextSignature(sig) {
+  if (!sig.enabled) return "";
+  const lines = ["", "Thanks & regards,", sig.businessName || "MotionFly AI"];
+  if (sig.tagline) lines.push(sig.tagline);
+  if (sig.phone) lines.push(`Phone: ${sig.phone}`);
+  if (sig.email) lines.push(`Email: ${sig.email}`);
+  if (sig.website) lines.push(`Web: ${sig.website.replace(/^https?:\/\//i, "")}`);
+  if (sig.address) lines.push(sig.address);
+  return "\n" + lines.join("\n");
+}
 function wrapMotionFlyEmailTemplate(params) {
-  const gradient = params.headerGradient || "linear-gradient(135deg,#3730A3 0%,#0D9488 100%)";
-  return `
-    <div style="margin:0;padding:28px 12px;background:#f4f5fb;font-family:Arial,Helvetica,sans-serif;color:#141624;">
-      <table cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:20px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 12px 32px rgba(20,22,36,0.08);">
-        <tr>
-          <td style="background:${gradient};padding:34px 28px;text-align:center;color:#ffffff;">
-            <div style="display:inline-block;padding:6px 14px;border-radius:999px;background:rgba(255,255,255,0.18);font-size:11px;font-weight:700;letter-spacing:0.9px;text-transform:uppercase;margin-bottom:14px;">
-              ${escapeHtml(params.badge)}
-            </div>
-            <h1 style="margin:0;font-size:25px;line-height:1.22;font-weight:800;color:#ffffff;">
-              ${escapeHtml(params.title)}
-            </h1>
-            <p style="margin:10px 0 0;font-size:14px;line-height:1.5;color:rgba(255,255,255,0.92);">
-              ${escapeHtml(params.subtitle)}
-            </p>
-          </td>
-        </tr>
-        <tr>
-          <td style="padding:28px;">
-            ${params.bodyHtml}
-            ${params.signatureHtml || ""}
-          </td>
-        </tr>
-        <tr>
-          <td style="background:#f8f9fc;padding:16px 24px;text-align:center;font-size:11.5px;line-height:1.5;color:#64748b;border-top:1px solid #e2e8f0;">
-            Need help? Contact us at
-            <a href="mailto:${SUPPORT_EMAIL}" style="color:#3730A3;font-weight:700;text-decoration:none;">${SUPPORT_EMAIL}</a><br />
-            \xA9 ${(/* @__PURE__ */ new Date()).getFullYear()} MotionFly AI \xB7 All-in-One AI Video Studio
-          </td>
-        </tr>
-      </table>
-    </div>
-  `.trim();
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${escapeHtml(params.title)}</title>
+</head>
+<body style="margin:0;padding:24px 12px;background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;color:#111827;">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:580px;margin:0 auto;border:1px solid #e5e7eb;border-top:3px solid #3730A3;border-radius:8px;">
+    <tr>
+      <td style="padding:22px 26px 14px;border-bottom:1px solid #f1f5f9;">
+        <div style="font-size:12px;font-weight:700;color:#3730A3;letter-spacing:0.4px;margin-bottom:6px;">
+          MotionFly AI
+        </div>
+        <h1 style="margin:0;font-size:20px;line-height:1.3;font-weight:700;color:#111827;">
+          ${escapeHtml(params.title)}
+        </h1>
+        ${params.subtitle ? `<p style="margin:6px 0 0;font-size:13.5px;line-height:1.5;color:#4b5563;">${escapeHtml(params.subtitle)}</p>` : ""}
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:22px 26px;">
+        ${params.bodyHtml}
+        ${params.signatureHtml || ""}
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:14px 26px;font-size:12px;line-height:1.5;color:#6b7280;border-top:1px solid #f1f5f9;">
+        Questions? Reply to this email or write to
+        <a href="mailto:${SUPPORT_EMAIL}" style="color:#3730A3;text-decoration:none;">${SUPPORT_EMAIL}</a>.
+        <br />MotionFly AI \xB7 motionflyai.com
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`.trim();
 }
 function buildEmailHtml(bodyText, signatureHtml) {
   const safeBody = escapeHtml(bodyText).replace(/\r?\n/g, "<br />");
-  return `
-    <div style="font-family:Arial,Helvetica,sans-serif;color:#0f172a;font-size:14px;line-height:1.6;max-width:600px;">
-      <div>${safeBody}</div>
-      ${signatureHtml || ""}
-    </div>
-  `.trim();
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+</head>
+<body style="margin:0;padding:12px 0;background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;color:#111827;font-size:14.5px;line-height:1.6;">
+  <div style="max-width:600px;">
+    <div>${safeBody}</div>
+    ${signatureHtml || ""}
+  </div>
+</body>
+</html>`.trim();
 }
 function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -2631,14 +2660,28 @@ async function sendEmailViaResend(params) {
       error: "Resend API key or verified From Email is not configured yet."
     };
   }
+  const recipients = (Array.isArray(params.to) ? params.to : [params.to]).map((e) => e.trim()).filter((e) => e.includes("@"));
+  const uniqueRecipients = Array.from(new Set(recipients.map((e) => e.toLowerCase())));
+  if (!uniqueRecipients.length) {
+    return { ok: false, error: "Missing valid recipient email address." };
+  }
   const sig = params.overrideSignature || cfg.signature;
-  const sigHtml = params.attachSignature === false ? "" : params.attachSignature === true || sig.enabled ? buildBrandedSignatureHtml(sig) : "";
+  const shouldAttachSig = params.attachSignature === false ? false : params.attachSignature === true || sig.enabled;
+  const sigHtml = shouldAttachSig ? buildBrandedSignatureHtml(sig) : "";
+  const finalText = shouldAttachSig ? `${params.bodyText}${buildPlainTextSignature(sig)}` : params.bodyText;
+  const headers = {
+    "X-Entity-Ref-ID": crypto3.randomUUID()
+  };
+  if (params.isAutomated) {
+    headers["Auto-Submitted"] = "auto-generated";
+  }
   const payload = {
     from: resolveFromHeader(cfg, params.overrideFrom, params.overrideFromName),
-    to: [params.to.trim()],
+    to: uniqueRecipients,
     subject: params.subject.trim().slice(0, 220),
-    text: params.bodyText,
-    html: params.html || buildEmailHtml(params.bodyText, sigHtml)
+    text: finalText,
+    html: params.html || buildEmailHtml(params.bodyText, sigHtml),
+    headers
   };
   const replyTo = (params.replyTo || cfg.replyTo || SUPPORT_EMAIL).trim();
   if (replyTo && replyTo.includes("@")) {
@@ -2738,13 +2781,14 @@ Start creating right now: ${appUrl}
 Need help? Email us at ${SUPPORT_EMAIL}`;
   return sendEmailViaResend({
     to: params.to,
-    subject: `\u2705 ${params.planName} Activated! +${safeCredits} Credits Added \u2014 MotionFly AI`,
+    subject: `Order confirmed: ${params.planName} (+${safeCredits} credits) \u2014 MotionFly AI`,
     bodyText: textBody,
     html: buildPlanPurchaseEmailHtml({ ...params, appUrl, signatureHtml: sigHtml }),
     overrideFrom: updatesFrom,
     overrideFromName: cfg.updatesFromName || "MotionFly AI",
     replyTo: SUPPORT_EMAIL,
-    attachSignature: false
+    attachSignature: false,
+    isAutomated: true
   });
 }
 function buildTrialCongratsEmailHtml(params) {
@@ -2821,7 +2865,7 @@ Create your next Reel right now:
 ${appUrl}
 
 Need help? Email us at ${SUPPORT_EMAIL}`;
-  const subject = params.isBonusTrial ? `\u{1F389} Congratulations! +${safeCredits} Bonus Video ${creditWord} Added \u2014 MotionFly AI` : `\u2728 +${safeCredits} Video ${creditWord} Added to Your Account \u2014 MotionFly AI`;
+  const subject = params.isBonusTrial ? `Update: +${safeCredits} trial video ${creditWord.toLowerCase()} added to your MotionFly AI account` : `Account update: +${safeCredits} video ${creditWord.toLowerCase()} added \u2014 MotionFly AI`;
   return sendEmailViaResend({
     to: params.to,
     subject,
@@ -2838,7 +2882,8 @@ Need help? Email us at ${SUPPORT_EMAIL}`;
     overrideFrom: updatesFrom,
     overrideFromName: cfg.updatesFromName || "MotionFly AI",
     replyTo: SUPPORT_EMAIL,
-    attachSignature: false
+    attachSignature: false,
+    isAutomated: true
   });
 }
 async function sendTrialCreditCongratsEmailViaResend(params) {
@@ -2925,7 +2970,8 @@ MotionFly AI Support Team`;
     overrideFrom: updatesFrom,
     overrideFromName: cfg.updatesFromName || "MotionFly AI",
     replyTo: SUPPORT_EMAIL,
-    attachSignature: false
+    attachSignature: false,
+    isAutomated: true
   });
 }
 async function sendSupportAdminAlertEmailViaResend(params) {
@@ -2967,15 +3013,70 @@ Message:
 ${params.message}
 
 Reply directly to respond to the user.`;
+  const alertRecipient = getAdminAlertEmail();
+  const recipients = Array.from(/* @__PURE__ */ new Set([alertRecipient, SUPPORT_EMAIL]));
   return sendEmailViaResend({
-    to: SUPPORT_EMAIL,
+    to: recipients,
     subject: `[Support #${params.ticketRef}] ${params.subject}`.slice(0, 220),
     bodyText: textBody,
     html,
     overrideFrom: updatesFrom,
     overrideFromName: cfg.updatesFromName || "MotionFly AI",
     replyTo: params.userEmail,
-    attachSignature: false
+    attachSignature: false,
+    isAutomated: true
+  });
+}
+async function sendInboundForwardAlertToAdmin(params) {
+  const fromLower = (params.fromEmail || "").trim().toLowerCase();
+  const alertEmail = getAdminAlertEmail().toLowerCase();
+  if (!fromLower || fromLower === NO_REPLY_EMAIL || fromLower === SUPPORT_EMAIL || fromLower === alertEmail || fromLower.endsWith("@resend.dev")) {
+    return { ok: true, skipped: true };
+  }
+  const cfg = getEffectiveEmailConfig();
+  const updatesFrom = (cfg.updatesFromEmail || NO_REPLY_EMAIL).trim();
+  if (!cfg.apiKey || !updatesFrom) {
+    return { ok: false, error: "Resend API key missing." };
+  }
+  const safeName = escapeHtml(params.fromName || fromLower);
+  const safeFrom = escapeHtml(params.fromEmail);
+  const safeTo = escapeHtml(params.toEmail || SUPPORT_EMAIL);
+  const safeMsg = escapeHtml(params.bodyText || "").replace(/\r?\n/g, "<br />");
+  const html = wrapMotionFlyEmailTemplate({
+    badge: "New Inbound Mail",
+    title: params.subject || "(No subject)",
+    subtitle: `New email from ${params.fromName || params.fromEmail} (${params.fromEmail})`,
+    bodyHtml: `
+      <p style="margin:0 0 12px;font-size:13px;color:#4b5563;">
+        <strong>From:</strong> ${safeName} &lt;${safeFrom}&gt;<br />
+        <strong>To:</strong> ${safeTo}
+      </p>
+      <div style="font-size:14px;line-height:1.6;color:#111827;padding:12px 14px;border-left:3px solid #3730A3;background:#f9fafb;">
+        ${safeMsg}
+      </div>
+      <p style="margin:14px 0 0;font-size:12.5px;color:#4b5563;">
+        Reply directly to this email or open <a href="${DEFAULT_APP_URL}/arman" style="color:#3730A3;">MotionFly AI Admin Mailbox</a>.
+      </p>
+    `
+  });
+  const textBody = `New email received at ${params.toEmail || SUPPORT_EMAIL}
+
+From: ${params.fromName || fromLower} <${params.fromEmail}>
+Subject: ${params.subject || "(No subject)"}
+
+${params.bodyText || ""}
+
+Open Admin Mailbox: ${DEFAULT_APP_URL}/arman`;
+  return sendEmailViaResend({
+    to: alertEmail,
+    subject: `[Inbox] ${params.subject || "(No subject)"}`.slice(0, 220),
+    bodyText: textBody,
+    html,
+    overrideFrom: updatesFrom,
+    overrideFromName: "MotionFly AI Inbox",
+    replyTo: params.fromEmail,
+    attachSignature: false,
+    isAutomated: true
   });
 }
 function buildVideoReadyEmailHtml(params) {
@@ -3064,7 +3165,7 @@ Create another Reel: ${appUrl}
 Need help? Write to ${SUPPORT_EMAIL}`;
   return sendEmailViaResend({
     to: params.to,
-    subject: `\u{1F3AC} Your video "${safeTitle.slice(0, 60)}" is ready to download \u2014 MotionFly AI`,
+    subject: `Your video "${safeTitle.slice(0, 60)}" is ready to download \u2014 MotionFly AI`,
     bodyText: textBody,
     html: buildVideoReadyEmailHtml({
       userName: params.userName,
@@ -3078,7 +3179,8 @@ Need help? Write to ${SUPPORT_EMAIL}`;
     overrideFrom: updatesFrom,
     overrideFromName: cfg.updatesFromName || "MotionFly AI",
     replyTo: SUPPORT_EMAIL,
-    attachSignature: false
+    attachSignature: false,
+    isAutomated: true
   });
 }
 function timingSafeHexOrStrEqual(a, b) {
@@ -3226,16 +3328,49 @@ async function verifyResendDomainsAndKey(overrideApiKey) {
     };
   }
 }
-async function fetchResendReceivedEmails(overrideApiKey, limit = 25) {
+function htmlToPlainText(raw) {
+  return raw.replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>/gi, "\n\n").replace(/<[^>]+>/g, " ").replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#39;/gi, "'").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+function normalizeResendFrom(raw) {
+  if (!raw) return "unknown@sender";
+  if (typeof raw === "string") return raw;
+  if (typeof raw === "object" && raw !== null) {
+    const obj = raw;
+    if (obj.email) {
+      return `${obj.name || ""} <${obj.email}>`.trim();
+    }
+  }
+  return String(raw);
+}
+async function fetchJsonWithRetry(url, apiKey, maxAttempts = 3) {
+  let lastRes = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${apiKey}` }
+    });
+    lastRes = res;
+    if ((res.status === 429 || res.status >= 500) && attempt < maxAttempts) {
+      const retryAfter = Number(res.headers.get("retry-after") || "");
+      const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(2e3, retryAfter * 1e3) : 550 * attempt;
+      await sleepMs(waitMs);
+      continue;
+    }
+    return res;
+  }
+  return lastRes;
+}
+async function fetchResendReceivedEmails(overrideApiKey, limit = 25, skipIds) {
   const cfg = getEffectiveEmailConfig();
   const apiKey = cleanEnvVal(overrideApiKey) || cfg.apiKey;
   if (!apiKey) {
     return { ok: false, messages: [], error: "RESEND_API_KEY is missing in Vercel Environment Variables." };
   }
   try {
-    const listRes = await fetch(`https://api.resend.com/emails/receiving?limit=${Math.min(50, Math.max(1, limit))}`, {
-      headers: { Authorization: `Bearer ${apiKey}` }
-    });
+    const listRes = await fetchJsonWithRetry(
+      `https://api.resend.com/emails/receiving?limit=${Math.min(50, Math.max(1, limit))}`,
+      apiKey,
+      3
+    );
     const listData = await listRes.json().catch(() => ({}));
     if (!listRes.ok) {
       const msg = listData.name === "restricted_api_key" || /restricted/i.test(listData.message || "") ? 'Your RESEND_API_KEY is "Sending access" only! Replace it with a "Full access" API key from Resend \u2192 API Keys to receive/sync emails.' : listData.message || `Resend receiving API returned HTTP ${listRes.status}.`;
@@ -3247,25 +3382,53 @@ async function fetchResendReceivedEmails(overrideApiKey, limit = 25) {
     }
     const rawItems = Array.isArray(listData.data) ? listData.data : [];
     const results = [];
-    for (const item of rawItems.slice(0, 20)) {
+    let detailFetchesDone = 0;
+    let hasMore = false;
+    const MAX_DETAIL_FETCHES = 6;
+    for (const item of rawItems.slice(0, 25)) {
       const emailId = String(item.id || "").trim();
       if (!emailId) continue;
-      let bodyText = String(item.text || "").trim() || String(item.html || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-      let fromRaw = typeof item.from === "string" ? item.from : item.from?.email ? `${item.from.name || ""} <${item.from.email}>`.trim() : "unknown@sender";
+      if (skipIds?.has(emailId)) {
+        continue;
+      }
+      let bodyText = String(item.text || "").trim() || (item.html ? htmlToPlainText(String(item.html)) : "");
+      let fromRaw = normalizeResendFrom(item.from);
       let toRaw = Array.isArray(item.to) ? String(item.to[0] || "") : String(item.to || "");
       let subject = String(item.subject || "(No subject)");
-      if (!bodyText) {
+      const cached = receivedDetailCache.get(emailId);
+      if (!bodyText && cached) {
+        bodyText = cached.bodyText;
+        if (cached.fromRaw) fromRaw = cached.fromRaw;
+        if (cached.toRaw) toRaw = cached.toRaw;
+        if (cached.subject) subject = cached.subject;
+      } else if (!bodyText) {
+        if (detailFetchesDone >= MAX_DETAIL_FETCHES) {
+          hasMore = true;
+          continue;
+        }
+        if (detailFetchesDone > 0) {
+          await sleepMs(550);
+        }
+        detailFetchesDone++;
         try {
-          const detailRes = await fetch(
+          const detailRes = await fetchJsonWithRetry(
             `https://api.resend.com/emails/receiving/${encodeURIComponent(emailId)}`,
-            { headers: { Authorization: `Bearer ${apiKey}` } }
+            apiKey,
+            3
           );
           if (detailRes.ok) {
             const detail = await detailRes.json().catch(() => ({}));
-            bodyText = String(detail.text || "").trim() || String(detail.html || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-            if (detail.from) fromRaw = String(detail.from);
+            bodyText = String(detail.text || "").trim() || (detail.html ? htmlToPlainText(String(detail.html)) : "");
+            if (detail.from) fromRaw = normalizeResendFrom(detail.from);
             if (detail.to) toRaw = Array.isArray(detail.to) ? String(detail.to[0] || "") : String(detail.to);
             if (detail.subject) subject = String(detail.subject);
+            if (bodyText) {
+              receivedDetailCache.set(emailId, { bodyText, fromRaw, toRaw, subject });
+              if (receivedDetailCache.size > MAX_DETAIL_CACHE) {
+                const oldestKey = receivedDetailCache.keys().next().value;
+                if (oldestKey) receivedDetailCache.delete(oldestKey);
+              }
+            }
           }
         } catch {
         }
@@ -3284,7 +3447,7 @@ async function fetchResendReceivedEmails(overrideApiKey, limit = 25) {
         receivedAtIso: item.created_at || (/* @__PURE__ */ new Date()).toISOString()
       });
     }
-    return { ok: true, messages: results };
+    return { ok: true, messages: results, hasMore };
   } catch (err) {
     return {
       ok: false,
@@ -3938,6 +4101,7 @@ function createApiApp() {
       subject: z2.string().trim().min(1).max(220),
       bodyText: z2.string().trim().min(1).max(2e4),
       attachSignature: z2.boolean().optional(),
+      isAutomated: z2.boolean().optional(),
       replyTo: z2.string().trim().max(120).optional(),
       overrideApiKey: z2.string().trim().max(200).optional(),
       overrideFrom: z2.string().trim().max(120).optional(),
@@ -3952,6 +4116,7 @@ function createApiApp() {
       subject: parsed.data.subject,
       bodyText: parsed.data.bodyText,
       attachSignature: parsed.data.attachSignature,
+      isAutomated: Boolean(parsed.data.isAutomated),
       replyTo: parsed.data.replyTo,
       overrideApiKey: parsed.data.overrideApiKey || void 0,
       overrideFrom: parsed.data.overrideFrom || void 0,
@@ -4060,9 +4225,10 @@ function createApiApp() {
     }
     res.json({ ok: true, emailed: true, id: sent.id });
   });
-  const handleSyncInbound = async (req, res, overrideApiKey) => {
+  const handleSyncInbound = async (req, res, overrideApiKey, knownIds) => {
     const buffered = listBufferedInboundEmails();
-    const receiving = await fetchResendReceivedEmails(overrideApiKey, 20);
+    const skipSet = knownIds && knownIds.length > 0 ? new Set(knownIds) : void 0;
+    const receiving = await fetchResendReceivedEmails(overrideApiKey, 25, skipSet);
     const seen = /* @__PURE__ */ new Set();
     const merged = [...buffered];
     for (const m of buffered) {
@@ -4078,6 +4244,7 @@ function createApiApp() {
     res.json({
       ok: true,
       messages: merged,
+      hasMore: Boolean(receiving.hasMore),
       webhookBufferedCount: buffered.length,
       receivingCount: receiving.ok ? receiving.messages.length : 0,
       receivingError: receiving.ok ? void 0 : receiving.error
@@ -4097,9 +4264,13 @@ function createApiApp() {
       res.status(403).json({ ok: false, message: "Admin authorization required." });
       return;
     }
-    const parsed = z2.object({ apiKey: z2.string().trim().max(200).optional() }).safeParse(req.body || {});
+    const parsed = z2.object({
+      apiKey: z2.string().trim().max(200).optional(),
+      knownIds: z2.array(z2.string().max(140)).max(300).optional()
+    }).safeParse(req.body || {});
     const overrideKey = parsed.success && parsed.data.apiKey ? parsed.data.apiKey : void 0;
-    await handleSyncInbound(req, res, overrideKey);
+    const knownIds = parsed.success ? parsed.data.knownIds : void 0;
+    await handleSyncInbound(req, res, overrideKey, knownIds);
   });
   app2.post("/api/admin/email/inbound/ack", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -4147,8 +4318,18 @@ function createApiApp() {
     const evt = req.body || {};
     if (evt.type === "email.received" && evt.data) {
       const emailId = String(evt.data.email_id || evt.data.id || `wh_${Date.now()}`);
-      let bodyText = String(evt.data.text || "").trim();
-      let fromRaw = String(evt.data.from || "unknown@sender");
+      const stripHtml = (s) => s.replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>/gi, "\n\n").replace(/<[^>]+>/g, " ").replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/[ \t]+\n/g, "\n").trim();
+      let bodyText = String(evt.data.text || "").trim() || (evt.data.html ? stripHtml(String(evt.data.html)) : "");
+      const normalizeFrom = (f) => {
+        if (!f) return "unknown@sender";
+        if (typeof f === "string") return f;
+        if (typeof f === "object" && f !== null && "email" in f) {
+          const obj = f;
+          return obj.email ? `${obj.name || ""} <${obj.email}>`.trim() : "unknown@sender";
+        }
+        return String(f);
+      };
+      let fromRaw = normalizeFrom(evt.data.from);
       let toRaw = Array.isArray(evt.data.to) ? String(evt.data.to[0] || "") : String(evt.data.to || "");
       let subject = String(evt.data.subject || "(No subject)");
       if (!bodyText && cfg.apiKey && evt.data.email_id) {
@@ -4159,8 +4340,8 @@ function createApiApp() {
           );
           if (r.ok) {
             const full = await r.json().catch(() => ({}));
-            bodyText = String(full.text || "").trim();
-            if (full.from) fromRaw = String(full.from);
+            bodyText = String(full.text || "").trim() || (full.html ? stripHtml(String(full.html)) : "");
+            if (full.from) fromRaw = normalizeFrom(full.from);
             if (full.to) toRaw = Array.isArray(full.to) ? String(full.to[0] || "") : String(full.to);
             if (full.subject) subject = String(full.subject);
           }
@@ -4170,15 +4351,25 @@ function createApiApp() {
       const nameMatch = fromRaw.match(/^(.*?)<([^>]+)>/);
       const fromName = nameMatch ? nameMatch[1].trim().replace(/^"|"$/g, "") : fromRaw.split("@")[0];
       const fromEmail = nameMatch ? nameMatch[2].trim() : fromRaw.trim();
+      const finalTo = (toRaw || cfg.fromEmail || SUPPORT_EMAIL).slice(0, 160);
+      const finalBody = (bodyText || "(Empty message body)").slice(0, 2e4);
       pushInboundEmail({
         id: `in_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
         resendId: emailId.slice(0, 120),
         fromEmail: fromEmail.slice(0, 160),
         fromName: fromName.slice(0, 120),
-        toEmail: (toRaw || cfg.fromEmail || SUPPORT_EMAIL).slice(0, 160),
+        toEmail: finalTo,
         subject: subject.slice(0, 220),
-        bodyText: (bodyText || "(Empty message body)").slice(0, 2e4),
+        bodyText: finalBody,
         receivedAtIso: evt.created_at || (/* @__PURE__ */ new Date()).toISOString()
+      });
+      await sendInboundForwardAlertToAdmin({
+        fromEmail,
+        fromName,
+        toEmail: finalTo,
+        subject,
+        bodyText: finalBody
+      }).catch(() => {
       });
     }
     res.json({ ok: true });
