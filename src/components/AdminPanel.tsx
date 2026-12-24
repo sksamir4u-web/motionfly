@@ -36,7 +36,7 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import { ADMIN_BOOTSTRAP_EMAIL, db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
 import { useFirebase } from '../lib/firebaseContext.tsx';
 import {
   DEFAULT_EMAIL_SETTINGS,
@@ -135,6 +135,12 @@ export function AdminPanel() {
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [editCredits, setEditCredits] = useState('1');
   const [editPlanId, setEditPlanId] = useState('free');
+
+  // Inline delete confirm & busy state for Users and Orders
+  const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
+  const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
+  const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
+  const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null);
 
   // Plan creator state
   const [planName, setPlanName] = useState('');
@@ -614,6 +620,44 @@ export function AdminPanel() {
       flash('ok', `Marked order for ${order.userEmail} as rejected.`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `subscriptions/${order.id}`);
+    }
+  };
+
+  const handleDeleteOrder = async (order: SubscriptionOrder) => {
+    setDeletingOrderId(order.id);
+    try {
+      await deleteDoc(doc(db, 'subscriptions', order.id));
+      setConfirmDeleteOrderId(null);
+      flash('ok', `Deleted ${order.planName} order for ${order.userEmail}.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `subscriptions/${order.id}`);
+    } finally {
+      setDeletingOrderId(null);
+    }
+  };
+
+  const handleDeleteUser = async (target: UserProfile) => {
+    const isProtectedAdmin =
+      target.uid === user?.uid ||
+      (target.email || '').toLowerCase() === ADMIN_BOOTSTRAP_EMAIL.toLowerCase();
+    if (isProtectedAdmin) {
+      flash('err', 'Cannot delete the active admin account.');
+      setConfirmDeleteUserId(null);
+      return;
+    }
+    setDeletingUserId(target.uid);
+    try {
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'users', target.uid));
+      batch.delete(doc(db, 'trialRequests', target.uid));
+      await batch.commit();
+      setConfirmDeleteUserId(null);
+      if (editingUserId === target.uid) setEditingUserId(null);
+      flash('ok', `Deleted user ${target.email || target.displayName} from Admin Panel.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `users/${target.uid}`);
+    } finally {
+      setDeletingUserId(null);
     }
   };
 
@@ -1517,23 +1561,59 @@ export function AdminPanel() {
                             <button
                               type="button"
                               onClick={() => setEditingUserId(null)}
+                              aria-label="Cancel edit"
                               className="min-h-[34px] px-2 rounded-lg text-[#737890] cursor-pointer"
                             >
                               <X className="h-4 w-4" />
                             </button>
                           </div>
+                        ) : confirmDeleteUserId === u.uid ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={deletingUserId === u.uid}
+                              onClick={() => void handleDeleteUser(u)}
+                              className="min-h-[32px] px-2.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                            >
+                              {deletingUserId === u.uid ? 'Deleting…' : 'Delete'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingUserId === u.uid}
+                              onClick={() => setConfirmDeleteUserId(null)}
+                              aria-label="Cancel delete user"
+                              className="h-8 w-8 rounded-lg flex items-center justify-center text-[#737890] hover:bg-[#F1F5F9] cursor-pointer"
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          </div>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingUserId(u.uid);
-                              setEditCredits(String(u.creditsRemaining));
-                              setEditPlanId(u.planId);
-                            }}
-                            className="text-xs font-semibold text-[#3730A3] hover:underline cursor-pointer whitespace-nowrap"
-                          >
-                            Edit Credits
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteUserId(null);
+                                setEditingUserId(u.uid);
+                                setEditCredits(String(u.creditsRemaining));
+                                setEditPlanId(u.planId);
+                              }}
+                              className="text-xs font-semibold text-[#3730A3] hover:underline cursor-pointer whitespace-nowrap"
+                            >
+                              Edit Credits
+                            </button>
+                            {u.uid !== user?.uid &&
+                              (u.email || '').toLowerCase() !== ADMIN_BOOTSTRAP_EMAIL.toLowerCase() && (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteUserId(u.uid)}
+                                  aria-label={`Delete user ${u.email}`}
+                                  title="Delete user"
+                                  className="h-8 w-8 rounded-lg flex items-center justify-center text-[#737890] hover:text-[#DC2626] hover:bg-[#FEF2F2] transition-colors cursor-pointer shrink-0"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              )}
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -1591,7 +1671,27 @@ export function AdminPanel() {
                       </span>
                     </td>
                     <td className="py-3 px-4">
-                      {o.status === 'pending' ? (
+                      {confirmDeleteOrderId === o.id ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={deletingOrderId === o.id}
+                            onClick={() => void handleDeleteOrder(o)}
+                            className="min-h-[32px] px-2.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            {deletingOrderId === o.id ? 'Deleting…' : 'Delete'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingOrderId === o.id}
+                            onClick={() => setConfirmDeleteOrderId(null)}
+                            aria-label="Cancel delete order"
+                            className="h-8 w-8 rounded-lg flex items-center justify-center text-[#737890] hover:bg-[#F1F5F9] cursor-pointer"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </div>
+                      ) : o.status === 'pending' ? (
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
@@ -1608,9 +1708,31 @@ export function AdminPanel() {
                           >
                             Reject
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteOrderId(o.id)}
+                            aria-label={`Delete order for ${o.userEmail}`}
+                            title="Delete order"
+                            className="h-8 w-8 rounded-lg flex items-center justify-center text-[#737890] hover:text-[#DC2626] hover:bg-[#FEF2F2] transition-colors cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
                         </div>
                       ) : (
-                        <span className="text-xs text-[#737890]">{formatTimestamp(o.updatedAt)}</span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs text-[#737890] whitespace-nowrap">
+                            {formatTimestamp(o.updatedAt)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteOrderId(o.id)}
+                            aria-label={`Delete order for ${o.userEmail}`}
+                            title="Delete order"
+                            className="h-8 w-8 rounded-lg flex items-center justify-center text-[#737890] hover:text-[#DC2626] hover:bg-[#FEF2F2] transition-colors cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>
