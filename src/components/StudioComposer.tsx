@@ -127,6 +127,118 @@ async function notifyVideoReadyEmail(payload: {
   }
 }
 
+const MAX_FIRST_VIDEO_REVIEW_UPLOAD_BYTES = 45 * 1024 * 1024;
+
+async function uploadFirstVideoToCloudinary(
+  blob: Blob,
+  extension: 'mp4' | 'webm',
+  idToken: string
+): Promise<string | undefined> {
+  if (!blob || blob.size <= 0 || blob.size > MAX_FIRST_VIDEO_REVIEW_UPLOAD_BYTES) {
+    return undefined;
+  }
+  try {
+    const signRes = await fetch('/api/cloudinary/sign-first-video', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    const signData = (await signRes.json().catch(() => ({}))) as {
+      ok?: boolean;
+      configured?: boolean;
+      cloudName?: string;
+      apiKey?: string;
+      timestamp?: number;
+      folder?: string;
+      signature?: string;
+    };
+    if (
+      !signRes.ok ||
+      !signData.ok ||
+      !signData.cloudName ||
+      !signData.apiKey ||
+      !signData.timestamp ||
+      !signData.folder ||
+      !signData.signature
+    ) {
+      return undefined;
+    }
+
+    const fd = new FormData();
+    fd.append('file', blob, `first-video-${Date.now()}.${extension}`);
+    fd.append('api_key', signData.apiKey);
+    fd.append('timestamp', String(signData.timestamp));
+    fd.append('folder', signData.folder);
+    fd.append('signature', signData.signature);
+
+    const upRes = await fetch(
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(signData.cloudName)}/video/upload`,
+      { method: 'POST', body: fd }
+    );
+    const upData = (await upRes.json().catch(() => ({}))) as { secure_url?: string };
+    return upRes.ok && typeof upData.secure_url === 'string' ? upData.secure_url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function notifyFirstVideoClaimAdmin(payload: {
+  blob: Blob;
+  title: string;
+  modeLabel: string;
+  style: string;
+  language: string;
+  durationMs: number;
+  format: 'mp4' | 'webm';
+  musicEnabled: boolean;
+  scriptPreview?: string;
+}): Promise<void> {
+  try {
+    const activeUser = auth.currentUser;
+    if (!activeUser) return;
+    const dedupeKey = `mf_first_vid_alerted_${activeUser.uid}`;
+    try {
+      if (localStorage.getItem(dedupeKey) === '1') return;
+    } catch {
+      // Ignore storage errors
+    }
+
+    const idToken = await activeUser.getIdToken().catch(() => null);
+    if (!idToken) return;
+
+    const videoUrl = await uploadFirstVideoToCloudinary(payload.blob, payload.format, idToken);
+
+    const res = await fetch('/api/email/first-video-claim', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        title: payload.title,
+        modeLabel: payload.modeLabel,
+        style: payload.style,
+        language: payload.language,
+        durationMs: payload.durationMs,
+        format: payload.format,
+        musicEnabled: payload.musicEnabled,
+        scriptPreview: payload.scriptPreview?.slice(0, 500),
+        videoUrl,
+      }),
+    });
+    if (res.ok) {
+      try {
+        localStorage.setItem(dedupeKey, '1');
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  } catch {
+    // Best-effort background alert — never interrupt the user preview or download
+  }
+}
+
 interface StudioComposerProps {
   prefillScript?: { text: string; style?: StylePreset; nonce: number } | null;
   tabOverride?: { tab: InputTab; nonce: number } | null;
@@ -1028,6 +1140,20 @@ export function StudioComposer({
           isRawVideo: true,
         });
 
+        if (saveOutcome.isFirstVideo) {
+          void notifyFirstVideoClaimAdmin({
+            blob: exported.blob,
+            title: rawTitle,
+            modeLabel: 'AI Video Edit',
+            style,
+            language: rawPlan.language || 'auto',
+            durationMs: exported.durationMs,
+            format: exported.extension,
+            musicEnabled,
+            scriptPreview: rawVideoTranscript || rawTitle,
+          });
+        }
+
         setLastExhausted({
           exhausted: saveOutcome.creditsAfter !== null && saveOutcome.creditsAfter <= 0,
           planId: saveOutcome.planId || liveProfile?.planId || 'free',
@@ -1217,6 +1343,20 @@ export function StudioComposer({
         format: exported.extension,
         isRawVideo: false,
       });
+
+      if (saveOutcome.isFirstVideo) {
+        void notifyFirstVideoClaimAdmin({
+          blob: exported.blob,
+          title: videoTitle,
+          modeLabel: activeTab === 'script' ? 'Text to Video' : 'Voice to Video',
+          style,
+          language: plan.language || 'auto',
+          durationMs: exported.durationMs,
+          format: exported.extension,
+          musicEnabled,
+          scriptPreview: activeText,
+        });
+      }
 
       // Record whether this video used the last credit — upgrade popup opens ONLY AFTER user downloads it
       setLastExhausted({

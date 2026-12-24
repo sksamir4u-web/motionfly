@@ -26,6 +26,8 @@ import {
 } from './adapters/openai.ts';
 import {
   createCloudinaryUploadSignature,
+  createFirstVideoUploadSignature,
+  isAllowedCloudinaryVideoUrl,
   isCloudinaryConfigured,
   verifyFirebaseAdminBearer,
   verifyFirebaseUserBearer,
@@ -47,6 +49,7 @@ import {
   pushInboundEmail,
   sendCreditsAddedEmailViaResend,
   sendEmailViaResend,
+  sendFirstVideoClaimAdminAlertViaResend,
   sendInboundForwardAlertToAdmin,
   sendPlanPurchaseEmailViaResend,
   sendSupportAdminAlertEmailViaResend,
@@ -83,6 +86,10 @@ const SUPPORT_MAX_PER_WINDOW = 6;
 const videoReadyHitsByUser = new Map<string, number[]>();
 const VIDEO_READY_WINDOW_MS = 60_000;
 const VIDEO_READY_MAX_PER_WINDOW = 10;
+
+const firstVideoHitsByUser = new Map<string, number[]>();
+const FIRST_VIDEO_WINDOW_MS = 60 * 60_000;
+const FIRST_VIDEO_MAX_PER_WINDOW = 3;
 
 // Ephemeral fallback signing secret used only when ADMIN_PANEL_PIN is unset.
 // When ADMIN_PANEL_PIN is set, derive a stable key so Vercel serverless instances verify tokens consistently.
@@ -593,6 +600,30 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    res.json({ ok: true, configured: true, ...signed });
+  });
+
+  // Authenticated user signed Cloudinary upload credentials for their first claimed video review clip
+  app.post('/api/cloudinary/sign-first-video', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOrigin(req)) {
+      res.status(403).json({ ok: false, message: 'Same-origin request required.' });
+      return;
+    }
+    const userCheck = await verifyFirebaseUserBearer(req.headers.authorization);
+    if (!userCheck.ok || !userCheck.uid) {
+      res.status(401).json({ ok: false, message: userCheck.reason || 'Please sign in first.' });
+      return;
+    }
+    if (!isCloudinaryConfigured()) {
+      res.json({ ok: false, configured: false });
+      return;
+    }
+    const signed = createFirstVideoUploadSignature();
+    if (!signed) {
+      res.json({ ok: false, configured: false });
+      return;
+    }
     res.json({ ok: true, configured: true, ...signed });
   });
 
@@ -1322,6 +1353,94 @@ export function createApiApp(): express.Express {
     }
 
     res.json({ ok: true, emailed: true, id: sent.id });
+  });
+
+  // Automated Admin Alert when a user claims/creates their very first free video
+  // Sent FROM no-reply@motionflyai.com TO motionflyai@gmail.com with a direct Cloudinary video review link
+  app.post('/api/email/first-video-claim', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOrigin(req)) {
+      res.status(403).json({ ok: false, message: 'Same-origin request required.' });
+      return;
+    }
+    const userCheck = await verifyFirebaseUserBearer(req.headers.authorization);
+    if (!userCheck.ok || !userCheck.uid || !userCheck.email) {
+      res.status(401).json({ ok: false, message: userCheck.reason || 'Please sign in first.' });
+      return;
+    }
+
+    const now = Date.now();
+    const recent = (firstVideoHitsByUser.get(userCheck.uid) || []).filter(
+      (ts) => now - ts < FIRST_VIDEO_WINDOW_MS
+    );
+    if (recent.length >= FIRST_VIDEO_MAX_PER_WINDOW) {
+      res.status(429).json({ ok: false, message: 'First-video alert already sent recently.' });
+      return;
+    }
+    recent.push(now);
+    firstVideoHitsByUser.set(userCheck.uid, recent);
+
+    const parsed = z
+      .object({
+        title: z.string().trim().min(1).max(120),
+        modeLabel: z.string().trim().min(1).max(50).default('AI Video'),
+        style: z.string().trim().min(1).max(30).default('auto'),
+        language: z.string().trim().min(1).max(20).default('auto'),
+        durationMs: z.number().min(500).max(60_000).default(15_000),
+        format: z.enum(['mp4', 'webm']).default('mp4'),
+        musicEnabled: z.boolean().default(true),
+        scriptPreview: z.string().max(600).optional(),
+        videoUrl: z.string().max(600).optional(),
+      })
+      .safeParse(req.body);
+
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Invalid first-video alert payload.' });
+      return;
+    }
+
+    const safeVideoUrl =
+      parsed.data.videoUrl && isAllowedCloudinaryVideoUrl(parsed.data.videoUrl)
+        ? parsed.data.videoUrl.trim()
+        : undefined;
+
+    const cfg = getEffectiveEmailConfig();
+    if (!cfg.apiKey) {
+      res.json({ ok: true, emailed: false, notConfigured: true });
+      return;
+    }
+
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const safeProto = proto === 'http' || proto === 'https' ? proto : 'https';
+    const resolvedAppUrl =
+      rawHost && /^[a-z0-9.-]+(?::\d+)?$/i.test(rawHost) ? `${safeProto}://${rawHost}` : DEFAULT_APP_URL;
+
+    const sent = await sendFirstVideoClaimAdminAlertViaResend({
+      userName: userCheck.name || userCheck.email.split('@')[0] || 'Creator',
+      userEmail: userCheck.email,
+      videoTitle: parsed.data.title,
+      modeLabel: parsed.data.modeLabel,
+      style: parsed.data.style,
+      language: parsed.data.language,
+      durationMs: parsed.data.durationMs,
+      format: parsed.data.format,
+      musicEnabled: parsed.data.musicEnabled,
+      scriptPreview: parsed.data.scriptPreview,
+      videoUrl: safeVideoUrl,
+      appUrl: resolvedAppUrl,
+    });
+
+    if (!sent.ok) {
+      res.status(sent.notConfigured ? 503 : 502).json({
+        ok: false,
+        emailed: false,
+        message: sent.error || 'Could not send first-video admin email.',
+      });
+      return;
+    }
+
+    res.json({ ok: true, emailed: true, id: sent.id, hasVideoLink: Boolean(safeVideoUrl) });
   });
 
   // ---- Direct Payment Gateway Routes (Server-verified Razorpay & PayU) ----

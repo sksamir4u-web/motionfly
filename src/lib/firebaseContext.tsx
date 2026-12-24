@@ -97,6 +97,7 @@ interface FirebaseContextValue {
     record: VideoRecord | null;
     creditsAfter: number | null;
     planId: string | null;
+    isFirstVideo?: boolean;
     error?: string;
   }>;
   getIdToken: (forceRefresh?: boolean) => Promise<string | null>;
@@ -654,6 +655,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       record: VideoRecord | null;
       creditsAfter: number | null;
       planId: string | null;
+      isFirstVideo?: boolean;
       error?: string;
     }> => {
       // Read live auth.currentUser rather than possibly-stale React closure state
@@ -682,6 +684,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
           let currentCredits = 1;
           let currentTotal = 0;
           let currentPlanId = 'free';
+          let wasFreeVideoUsed = false;
           let docExists = userSnap.exists();
 
           if (docExists) {
@@ -689,6 +692,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
             currentCredits = typeof data.creditsRemaining === 'number' ? Math.floor(data.creditsRemaining) : 0;
             currentTotal = typeof data.totalVideosCreated === 'number' ? Math.floor(data.totalVideosCreated) : 0;
             currentPlanId = typeof data.planId === 'string' && data.planId ? data.planId : 'free';
+            wasFreeVideoUsed = Boolean(data.freeVideoUsed);
           }
 
           if (currentCredits < 1) {
@@ -696,10 +700,12 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
               saved: false,
               creditsAfter: 0,
               planId: currentPlanId,
+              isFirstVideo: false,
               error: 'No video credits remaining on your account.',
             };
           }
 
+          const isFirstVideo = !wasFreeVideoUsed && currentTotal === 0;
           const nextCredits = currentCredits - 1;
           const nextTotal = currentTotal + 1;
 
@@ -732,6 +738,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
             saved: true,
             creditsAfter: nextCredits,
             planId: currentPlanId,
+            isFirstVideo,
             docExists,
           };
         });
@@ -787,6 +794,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
           record: createdSnap?.exists() ? (createdSnap.data() as VideoRecord) : null,
           creditsAfter: txResult.creditsAfter,
           planId: txResult.planId,
+          isFirstVideo: Boolean(txResult.isFirstVideo),
         };
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Could not save video record.';

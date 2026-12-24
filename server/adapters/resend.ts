@@ -1154,6 +1154,172 @@ export async function sendVideoReadyEmailViaResend(params: {
   });
 }
 
+function buildFirstVideoClaimEmailHtml(params: {
+  userName: string;
+  userEmail: string;
+  videoTitle: string;
+  modeLabel: string;
+  style: string;
+  language: string;
+  durationSec: number;
+  format: string;
+  musicEnabled: boolean;
+  scriptPreview?: string;
+  videoUrl?: string;
+  appUrl: string;
+}): string {
+  const safeName = escapeHtml(params.userName || 'Creator');
+  const safeEmail = escapeHtml(params.userEmail || 'Unknown email');
+  const safeTitle = escapeHtml(params.videoTitle || 'MotionFly AI Video');
+  const safeMode = escapeHtml(params.modeLabel || 'AI Video');
+  const safeStyle = escapeHtml(params.style || 'auto');
+  const safeLang = escapeHtml(params.language || 'auto');
+  const safeFormat = escapeHtml((params.format || 'mp4').toUpperCase());
+  const safeDur = params.durationSec.toFixed(1);
+  const safeMusic = params.musicEnabled ? 'On' : 'Off';
+  const adminHref = `${params.appUrl.replace(/\/+$/, '')}/arman`;
+  const hasVideoLink = Boolean(params.videoUrl && /^https:\/\/res\.cloudinary\.com\//i.test(params.videoUrl));
+  const safeVideoHref = hasVideoLink ? escapeHtml(params.videoUrl!) : '';
+  const safeScript = params.scriptPreview?.trim()
+    ? escapeHtml(params.scriptPreview.trim().slice(0, 420))
+    : '';
+
+  const videoActionBlock = hasVideoLink
+    ? `
+      <div style="text-align:center;margin:20px 0 14px;">
+        <a href="${safeVideoHref}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#3730A3;color:#ffffff;text-decoration:none;font-size:15px;font-weight:700;padding:13px 30px;border-radius:10px;">
+          Watch User's First Video →
+        </a>
+      </div>
+      <p style="margin:0 0 16px;font-size:12px;line-height:1.5;color:#64748b;text-align:center;word-break:break-all;">
+        Direct link: <a href="${safeVideoHref}" style="color:#3730A3;text-decoration:underline;">${safeVideoHref}</a>
+      </p>
+    `
+    : `
+      <div style="margin:18px 0;padding:12px 14px;background:#fffbeb;border:1px solid #fde68a;border-radius:10px;font-size:12.5px;color:#92400e;line-height:1.5;">
+        Video preview link was not uploaded (Cloudinary may not be configured or the file exceeded the upload cap). Check Cloudinary env vars in Vercel to receive playable video links for future claims.
+      </div>
+    `;
+
+  const scriptBlock = safeScript
+    ? `
+      <div style="margin:16px 0 0;padding:12px 14px;background:#f8f9fc;border:1px solid #e2e8f0;border-radius:10px;">
+        <div style="font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:6px;">Script / Transcript Preview</div>
+        <div style="font-size:13px;line-height:1.55;color:#334155;white-space:pre-wrap;">${safeScript}</div>
+      </div>
+    `
+    : '';
+
+  const bodyHtml = `
+    <p style="margin:0 0 14px;font-size:14px;line-height:1.65;color:#1e293b;">
+      <strong>${safeName}</strong> (<a href="mailto:${safeEmail}" style="color:#3730A3;text-decoration:none;">${safeEmail}</a>) just claimed and generated their <strong>first free video</strong> on MotionFly AI.
+    </p>
+
+    <table cellpadding="0" cellspacing="0" border="0" width="100%" style="background:#f8f9fc;border:1px solid #e2e8f0;border-radius:12px;padding:8px 14px;margin-bottom:14px;">
+      <tr>
+        <td style="padding:7px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Video Title</td>
+        <td style="padding:7px 0;color:#141624;font-size:13px;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">${safeTitle}</td>
+      </tr>
+      <tr>
+        <td style="padding:7px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Mode</td>
+        <td style="padding:7px 0;color:#3730A3;font-size:13px;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">${safeMode}</td>
+      </tr>
+      <tr>
+        <td style="padding:7px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Style / Language</td>
+        <td style="padding:7px 0;color:#141624;font-size:13px;font-weight:600;text-align:right;border-bottom:1px solid #f1f5f9;text-transform:capitalize;">${safeStyle} · ${safeLang}</td>
+      </tr>
+      <tr>
+        <td style="padding:7px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Duration / Format</td>
+        <td style="padding:7px 0;color:#141624;font-size:13px;font-weight:600;text-align:right;border-bottom:1px solid #f1f5f9;">${safeDur}s · ${safeFormat}</td>
+      </tr>
+      <tr>
+        <td style="padding:7px 0;color:#64748b;font-size:13px;">Background Music</td>
+        <td style="padding:7px 0;color:#0D9488;font-size:13px;font-weight:700;text-align:right;">${safeMusic}</td>
+      </tr>
+    </table>
+
+    ${videoActionBlock}
+    ${scriptBlock}
+
+    <p style="margin:18px 0 0;font-size:12px;line-height:1.5;color:#64748b;text-align:center;">
+      <a href="${escapeHtml(adminHref)}" style="color:#3730A3;font-weight:700;text-decoration:none;">Open Admin Panel →</a>
+    </p>
+  `;
+
+  return wrapMotionFlyEmailTemplate({
+    badge: 'First Video Claim',
+    title: 'User Claimed Their First Video',
+    subtitle: 'Review the output quality below to help improve MotionFly AI.',
+    headerGradient: 'linear-gradient(135deg,#1E1B4B 0%,#3730A3 60%,#0D9488 100%)',
+    bodyHtml,
+    signatureHtml: '',
+  });
+}
+
+export async function sendFirstVideoClaimAdminAlertViaResend(params: {
+  userName: string;
+  userEmail: string;
+  videoTitle: string;
+  modeLabel: string;
+  style: string;
+  language: string;
+  durationMs: number;
+  format: string;
+  musicEnabled: boolean;
+  scriptPreview?: string;
+  videoUrl?: string;
+  appUrl?: string;
+}): Promise<{ ok: boolean; id?: string; error?: string; notConfigured?: boolean }> {
+  const cfg = getEffectiveEmailConfig();
+  const updatesFrom = (cfg.updatesFromEmail || NO_REPLY_EMAIL).trim();
+  const adminRecipient = getAdminAlertEmail();
+  if (!cfg.apiKey || !updatesFrom || !adminRecipient) {
+    return { ok: false, notConfigured: true, error: 'Resend API key is not configured yet.' };
+  }
+
+  const appUrl = (sanitizeWebsiteHref(params.appUrl || '') || DEFAULT_APP_URL).replace(/\/+$/, '');
+  const durationSec = Math.max(1, (Number(params.durationMs) || 15_000) / 1000);
+  const format = (params.format || 'mp4').toUpperCase();
+  const safeTitle = (params.videoTitle || 'MotionFly AI Video').trim().slice(0, 100);
+  const safeUserName = (params.userName || params.userEmail || 'Creator').trim().slice(0, 80);
+
+  const textBody =
+    `First Video Claimed — MotionFly AI\n\n` +
+    `User: ${safeUserName} (${params.userEmail})\n` +
+    `Title: ${safeTitle}\n` +
+    `Mode: ${params.modeLabel}\n` +
+    `Style: ${params.style} · Language: ${params.language}\n` +
+    `Duration: ${durationSec.toFixed(1)}s · Format: ${format} · Music: ${params.musicEnabled ? 'On' : 'Off'}\n` +
+    (params.videoUrl ? `\nWatch Video:\n${params.videoUrl}\n` : `\n(Video link was not uploaded.)\n`) +
+    (params.scriptPreview?.trim() ? `\nScript Preview:\n${params.scriptPreview.trim().slice(0, 420)}\n` : '') +
+    `\nAdmin Panel: ${appUrl}/arman`;
+
+  return sendEmailViaResend({
+    to: adminRecipient,
+    subject: `First Video Claimed: ${safeUserName.slice(0, 40)} — ${safeTitle.slice(0, 50)}`,
+    bodyText: textBody,
+    html: buildFirstVideoClaimEmailHtml({
+      userName: safeUserName,
+      userEmail: params.userEmail,
+      videoTitle: safeTitle,
+      modeLabel: params.modeLabel,
+      style: params.style,
+      language: params.language,
+      durationSec,
+      format,
+      musicEnabled: params.musicEnabled,
+      scriptPreview: params.scriptPreview,
+      videoUrl: params.videoUrl,
+      appUrl,
+    }),
+    overrideFrom: updatesFrom,
+    overrideFromName: cfg.updatesFromName || 'MotionFly AI',
+    replyTo: params.userEmail || SUPPORT_EMAIL,
+    attachSignature: false,
+    isAutomated: true,
+  });
+}
+
 function timingSafeHexOrStrEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a);
   const bufB = Buffer.from(b);

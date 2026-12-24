@@ -4,6 +4,7 @@ import path from 'node:path';
 
 const ADMIN_EMAIL = 'motionflyai@gmail.com';
 const SAMPLE_FOLDER = 'aimotionfly/samples';
+const FIRST_VIDEO_FOLDER = 'aimotionfly/first-videos';
 const GOOGLE_CERTS_URL = 'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
 let certCache: { expiresAt: number; certs: Record<string, string> } | null = null;
@@ -129,21 +130,45 @@ export interface CloudinarySignPayload {
   signature: string;
 }
 
-export function createCloudinaryUploadSignature(): CloudinarySignPayload | null {
+function createSignedUploadForFolder(folder: string): CloudinarySignPayload | null {
   const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
   const apiKey = process.env.CLOUDINARY_API_KEY?.trim();
   const apiSecret = process.env.CLOUDINARY_API_SECRET?.trim();
   if (!cloudName || !apiKey || !apiSecret) return null;
 
   const timestamp = Math.floor(Date.now() / 1000);
-  const toSign = `folder=${SAMPLE_FOLDER}&timestamp=${timestamp}${apiSecret}`;
+  const toSign = `folder=${folder}&timestamp=${timestamp}${apiSecret}`;
   const signature = crypto.createHash('sha1').update(toSign).digest('hex');
 
   return {
     cloudName,
     apiKey,
     timestamp,
-    folder: SAMPLE_FOLDER,
+    folder,
     signature,
   };
+}
+
+export function createCloudinaryUploadSignature(): CloudinarySignPayload | null {
+  return createSignedUploadForFolder(SAMPLE_FOLDER);
+}
+
+export function createFirstVideoUploadSignature(): CloudinarySignPayload | null {
+  return createSignedUploadForFolder(FIRST_VIDEO_FOLDER);
+}
+
+export function isAllowedCloudinaryVideoUrl(rawUrl: string | undefined | null): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (trimmed.length > 600) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.hostname === 'res.cloudinary.com' &&
+      parsed.pathname.includes('/video/upload/')
+    );
+  } catch {
+    return false;
+  }
 }
