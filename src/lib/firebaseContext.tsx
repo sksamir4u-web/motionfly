@@ -58,6 +58,7 @@ import {
   requestBrowserNotificationPermission,
   showBrowserNotification,
 } from './notify.ts';
+import { trackMetaCustomEvent, trackMetaEvent } from './metaPixel.ts';
 
 interface FirebaseContextValue {
   user: User | null;
@@ -338,6 +339,11 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
 
         const created = await getDoc(ref).catch(() => null);
         if (created?.exists()) {
+          trackMetaEvent(
+            'CompleteRegistration',
+            { content_name: 'Google Sign Up', status: true },
+            `signup_${firebaseUser.uid}`
+          );
           return created.data() as UserProfile;
         }
         return null;
@@ -760,6 +766,19 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
                 totalVideosCreated: (prev.totalVideosCreated || 0) + 1,
               }
             : prev
+        );
+
+        trackMetaCustomEvent(
+          'VideoGenerated',
+          {
+            input_type: safeInputType,
+            style: safeStyle,
+            language: safeLang,
+            duration_seconds: Math.round(clampedDuration / 1000),
+            format: safeFormat,
+            plan_id: txResult.planId,
+          },
+          videoId
         );
 
         const createdSnap = await getDoc(videoRef).catch(() => null);

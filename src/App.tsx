@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Gift, LogIn, Menu, MessageSquare, X } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { FirebaseProvider, useFirebase } from './lib/firebaseContext.tsx';
@@ -19,6 +19,7 @@ import {
   PWAInstallFooterButton,
   PWAInstallPopup,
 } from './components/PWAInstall.tsx';
+import { trackMetaPageView } from './lib/metaPixel.ts';
 
 const PATH_TO_PAGE: Record<string, NavPage> = {
   '/': 'home',
@@ -92,6 +93,17 @@ function AppShell() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  // Track Meta Pixel PageView on SPA route changes only (index.html fires the initial PageView)
+  const hasTrackedInitialPageRef = useRef(false);
+  useEffect(() => {
+    if (!hasTrackedInitialPageRef.current) {
+      hasTrackedInitialPageRef.current = true;
+      return;
+    }
+    if (activePage === 'admin') return;
+    trackMetaPageView(PAGE_TO_PATH[activePage] || '/');
+  }, [activePage]);
 
   const navigate = (page: NavPage) => {
     const targetPath = PAGE_TO_PATH[page] || '/';

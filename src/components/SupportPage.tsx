@@ -18,6 +18,7 @@ import { collection, doc, getDocs, limit, query, serverTimestamp, setDoc, writeB
 import { db } from '../lib/firebase.ts';
 import { useFirebase } from '../lib/firebaseContext.tsx';
 import { DEFAULT_FAQS, SUPPORT_EMAIL, type FaqItem } from '../lib/defaults.ts';
+import { trackMetaEvent } from '../lib/metaPixel.ts';
 
 const FAQ_CACHE_KEY = 'mf_faqs_cache_v1';
 const FAQ_CACHE_TTL_MS = 30 * 60 * 1000;
@@ -217,6 +218,14 @@ export function SupportPage() {
         userEmail: cleanEmail,
         emailed: Boolean(data.emailed),
       });
+      trackMetaEvent(
+        'Lead',
+        {
+          content_name: 'Support Request',
+          currency: 'INR',
+        },
+        ticketId
+      );
       setSubject('');
       setMessage('');
     } catch {

@@ -3,6 +3,7 @@ import { AlertCircle, CheckCircle2, Mail, Send, Shield, Sparkles, Video } from '
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase.ts';
 import { SUPPORT_EMAIL, type NavPage } from '../lib/defaults.ts';
+import { trackMetaEvent } from '../lib/metaPixel.ts';
 
 export function AboutPage({ onNavigate }: { onNavigate: (page: NavPage) => void }) {
   return (
@@ -118,6 +119,14 @@ export function ContactPage() {
         }),
       }).catch(() => {});
       setSent(true);
+      trackMetaEvent(
+        'Lead',
+        {
+          content_name: 'Contact Form Inquiry',
+          currency: 'INR',
+        },
+        msgId
+      );
       setName('');
       setEmail('');
       setMessage('');

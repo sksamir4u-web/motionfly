@@ -19,6 +19,7 @@ import {
   type TrialRequest,
   type UserProfile,
 } from '../lib/defaults.ts';
+import { trackMetaEvent } from '../lib/metaPixel.ts';
 
 interface UpgradeModalProps {
   open: boolean;
@@ -84,13 +85,29 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
 
   useEffect(() => {
     if (open) {
-      setSelectedId(initialPlanId || 'pro');
+      const targetId = initialPlanId || 'pro';
+      setSelectedId(targetId);
       setError(null);
       setActivatedOrder(null);
       setTrialReqError(null);
       setTrialReqSentNow(false);
       setShowEmailOnlyFallback(false);
+
+      const viewedPlan =
+        paidPlans.find((p) => p.id === targetId) ||
+        paidPlans.find((p) => p.id === 'pro') ||
+        paidPlans[0];
+      if (viewedPlan) {
+        trackMetaEvent('ViewContent', {
+          content_type: 'product',
+          content_ids: [viewedPlan.id],
+          content_name: viewedPlan.name,
+          value: viewedPlan.priceInr,
+          currency: 'INR',
+        });
+      }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialPlanId]);
 
   useEffect(() => {
@@ -167,6 +184,15 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
       }
       setTrialReqStatus('sent');
       setTrialReqSentNow(true);
+      trackMetaEvent(
+        'Lead',
+        {
+          content_name: 'Extra Trial Video Request',
+          value: 0,
+          currency: 'INR',
+        },
+        `trial_${activeUser.uid}`
+      );
       if (notificationsEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
         try {
           new Notification('Trial Request Sent — MotionFly AI', {
@@ -264,6 +290,7 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
     const subRef = doc(db, 'subscriptions', subId);
     const userRef = doc(db, 'users', activeUser.uid);
 
+    let activatedNew = false;
     await runTransaction(db, async (tx) => {
       const existingSub = await tx.get(subRef);
       if (existingSub.exists()) {
@@ -299,7 +326,24 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
         creditsRemaining: prevCredits + Math.round(params.creditsGranted),
         updatedAt: serverTimestamp(),
       });
+      activatedNew = true;
     });
+
+    if (activatedNew) {
+      trackMetaEvent(
+        'Purchase',
+        {
+          content_type: 'product',
+          content_ids: [params.planId],
+          content_name: params.planName,
+          value: Math.round(params.priceInr),
+          currency: 'INR',
+          num_items: 1,
+          order_id: params.orderId,
+        },
+        params.paymentId
+      );
+    }
 
     await refreshProfile().catch(() => null);
     setActivatedOrder({
@@ -329,6 +373,14 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
 
       // 1. Direct Razorpay Checkout with server-side Order + HMAC verification + Instant Auto-Activation
       if (razorpayReady) {
+        trackMetaEvent('InitiateCheckout', {
+          content_type: 'product',
+          content_ids: [selectedPlan.id],
+          content_name: selectedPlan.name,
+          value: selectedPlan.priceInr,
+          currency: 'INR',
+          num_items: 1,
+        });
         const orderRes = await fetch('/api/payments/razorpay/create-order', {
           method: 'POST',
           credentials: 'same-origin',
@@ -448,6 +500,14 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
 
       // 2. Direct PayU Checkout (server-signed SHA-512 redirect)
       if (payuReady) {
+        trackMetaEvent('InitiateCheckout', {
+          content_type: 'product',
+          content_ids: [selectedPlan.id],
+          content_name: selectedPlan.name,
+          value: selectedPlan.priceInr,
+          currency: 'INR',
+          num_items: 1,
+        });
         const initRes = await fetch('/api/payments/payu/init', {
           method: 'POST',
           credentials: 'same-origin',
