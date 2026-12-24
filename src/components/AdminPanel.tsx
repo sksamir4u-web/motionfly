@@ -58,7 +58,7 @@ import {
 } from '../lib/defaults.ts';
 import { playNotificationChime, showBrowserNotification } from '../lib/notify.ts';
 import type { StylePreset } from '../shared/sceneSchema.ts';
-import { AdminFaqsTab, AdminMailboxTab, AdminTicketsTab } from './AdminMailAndSupport.tsx';
+import { AdminFaqsTab, AdminMailboxTab, AdminTicketsTab, isDeletedEmail } from './AdminMailAndSupport.tsx';
 
 function toCloudinaryFramePoster(url: string | undefined | null): string {
   if (!url) return '';
@@ -342,7 +342,7 @@ export function AdminPanel() {
         }
       ),
       onSnapshot(
-        query(collection(db, 'emails'), limit(100)),
+        query(collection(db, 'emails'), limit(200)),
         (snap) => {
           const rows = snap.docs.map((d) => d.data() as EmailRecord);
           rows.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
@@ -357,7 +357,7 @@ export function AdminPanel() {
           for (const m of rows) {
             if (!seenEmailIdsRef.current.has(m.id)) {
               seenEmailIdsRef.current.add(m.id);
-              if (m.folder === 'inbox' && !m.read) {
+              if (!isDeletedEmail(m) && m.folder === 'inbox' && !m.read) {
                 const title = `New Inbox Email from ${m.fromName || m.fromEmail}`;
                 const body = m.subject || m.bodyText.slice(0, 120);
                 setLiveAdminAlert({ tab: 'messages', title, body });
@@ -1227,7 +1227,7 @@ export function AdminPanel() {
   const pendingOrdersCount = orders.filter((o) => o.status === 'pending').length;
   const pendingTrials = trialRequests.filter((r) => r.status === 'pending');
   const unreadTicketsCount = tickets.filter((t) => t.unreadForAdmin && t.lastSender === 'user').length;
-  const unreadInboxCount = emails.filter((e) => e.folder === 'inbox' && !e.read).length;
+  const unreadInboxCount = emails.filter((e) => !isDeletedEmail(e) && e.folder === 'inbox' && !e.read).length;
 
   const tabs: Array<{ id: AdminTab; label: string; icon: typeof Users }> = [
     { id: 'overview', label: 'Overview', icon: Database },

@@ -55,6 +55,35 @@ import { ORIGINAL_LOGO_SRC } from './MotionMark.tsx';
 
 const SIGNATURE_COLORS = ['#0F172A', '#059669', '#2563EB', '#B45309', '#475569'];
 const EMAIL_DRAFTS_KEY = 'mf_admin_email_drafts_v1';
+const DELETED_RESEND_IDS_KEY = 'mf_deleted_email_resend_ids_v1';
+export const DELETED_EMAIL_TOMBSTONE = '__mf_deleted__';
+
+export function isDeletedEmail(item: EmailRecord): boolean {
+  return item.errorMessage === DELETED_EMAIL_TOMBSTONE;
+}
+
+function readDeletedResendIds(): string[] {
+  try {
+    const raw = localStorage.getItem(DELETED_RESEND_IDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function addDeletedResendId(resendId?: string): void {
+  if (!resendId || !resendId.trim()) return;
+  try {
+    const existing = readDeletedResendIds();
+    const next = Array.from(new Set([resendId.trim(), ...existing])).slice(0, 300);
+    localStorage.setItem(DELETED_RESEND_IDS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 interface EmailDraft {
   id: string;
@@ -321,7 +350,7 @@ export function AdminMailboxTab({
   useEffect(() => {
     if (liftedEmails !== undefined || !isAdmin) return;
     const unsub = onSnapshot(
-      query(collection(db, 'emails'), limit(100)),
+      query(collection(db, 'emails'), limit(200)),
       (snap) => {
         const rows = snap.docs.map((d) => d.data() as EmailRecord);
         rows.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
@@ -441,9 +470,12 @@ export function AdminMailboxTab({
     setSyncingInbound(true);
     try {
       const headers = await authHeaders();
-      const knownIds = emailsRef.current
-        .map((e) => e.resendId)
-        .filter((id): id is string => Boolean(id));
+      const deletedLocal = readDeletedResendIds();
+      const knownIdSet = new Set<string>(deletedLocal);
+      for (const e of emailsRef.current) {
+        if (e.resendId) knownIdSet.add(e.resendId);
+      }
+      const knownIds = Array.from(knownIdSet);
       const res = await fetch('/api/admin/email/inbound/sync', {
         method: 'POST',
         credentials: 'same-origin',
@@ -499,7 +531,10 @@ export function AdminMailboxTab({
         return;
       }
 
-      const existingResendIds = new Set(emailsRef.current.map((e) => e.resendId).filter(Boolean));
+      const existingResendIds = new Set<string>(deletedLocal);
+      for (const e of emailsRef.current) {
+        if (e.resendId) existingResendIds.add(e.resendId);
+      }
       const newItems = items.filter((m) => !m.resendId || !existingResendIds.has(m.resendId));
       if (!newItems.length) {
         if (!data.receivingError) {
@@ -975,6 +1010,7 @@ export function AdminMailboxTab({
   const folderEmails = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return emails.filter((e) => {
+      if (isDeletedEmail(e)) return false;
       if (view === 'inbox' && e.folder !== 'inbox') return false;
       if (view === 'sent' && e.folder !== 'sent') return false;
       if (!q) return true;
@@ -987,8 +1023,8 @@ export function AdminMailboxTab({
     });
   }, [emails, view, searchTerm]);
 
-  const unreadInbox = emails.filter((e) => e.folder === 'inbox' && !e.read).length;
-  const sentCount = emails.filter((e) => e.folder === 'sent').length;
+  const unreadInbox = emails.filter((e) => !isDeletedEmail(e) && e.folder === 'inbox' && !e.read).length;
+  const sentCount = emails.filter((e) => !isDeletedEmail(e) && e.folder === 'sent').length;
   const filteredDrafts = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     if (!q) return drafts;
@@ -1000,7 +1036,48 @@ export function AdminMailboxTab({
     );
   }, [drafts, searchTerm]);
 
-  const selectedEmail = emails.find((e) => e.id === selectedId) || null;
+  const selectedEmail = emails.find((e) => e.id === selectedId && !isDeletedEmail(e)) || null;
+
+  const handleDeleteEmail = async (target: EmailRecord) => {
+    if (selectedId === target.id) setSelectedId(null);
+    if (!isAdmin) return;
+
+    const ackIds = [target.id];
+    if (target.resendId) {
+      addDeletedResendId(target.resendId);
+      ackIds.push(target.resendId);
+    }
+
+    try {
+      if (target.direction === 'inbound' && target.resendId) {
+        // Keep a tiny content-wiped tombstone doc in Firestore so Resend Sync never re-imports this message on any device
+        emailsRef.current = emailsRef.current.map((e) =>
+          e.id === target.id
+            ? { ...e, subject: '(Deleted)', bodyText: '', fromName: '', read: true, errorMessage: DELETED_EMAIL_TOMBSTONE }
+            : e
+        );
+        await updateDoc(doc(db, 'emails', target.id), {
+          subject: '(Deleted)',
+          bodyText: '',
+          fromName: '',
+          read: true,
+          errorMessage: DELETED_EMAIL_TOMBSTONE,
+        });
+        const headers = await authHeaders();
+        await fetch('/api/admin/email/inbound/ack', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers,
+          body: JSON.stringify({ ids: ackIds }),
+        }).catch(() => {});
+      } else {
+        await deleteDoc(doc(db, 'emails', target.id));
+      }
+      flash('ok', 'Email deleted permanently.');
+    } catch {
+      flash('err', 'Could not delete email. Please try again.');
+    }
+  };
 
   const openEmail = (item: EmailRecord) => {
     setSelectedId(item.id);
@@ -1315,8 +1392,7 @@ export function AdminMailboxTab({
                     <button
                       type="button"
                       onClick={() => {
-                        if (isAdmin) void deleteDoc(doc(db, 'emails', selectedEmail.id));
-                        setSelectedId(null);
+                        void handleDeleteEmail(selectedEmail);
                       }}
                       aria-label="Delete email"
                       title="Delete email"
