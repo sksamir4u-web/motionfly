@@ -481,32 +481,34 @@ export function LandingSections({
 
   return (
     <div className="space-y-16 sm:space-y-20 pb-16">
-      {/* 1. Sample Reels Showcase — Right below Studio Composer in true 9:16 Reel ratio */}
-      <section id="samples-section" className="max-w-5xl mx-auto px-4 sm:px-6 space-y-5">
-        <Reveal className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <p className="text-xs font-bold uppercase tracking-wider text-[#3730A3]">
-              Sample Videos
+      {/* 1. Sample Reels Showcase — Hidden cleanly when no samples exist */}
+      {samples.length > 0 && (
+        <section id="samples-section" className="max-w-5xl mx-auto px-4 sm:px-6 space-y-5">
+          <Reveal className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-[#3730A3]">
+                Sample Videos
+              </p>
+              <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-[#141624] mt-1 tracking-tight">
+                See what creators make with MotionFly AI
+              </h2>
+            </div>
+            <p className="text-xs text-[#4E5369]">
+              <span className="sm:hidden">Swipe left/right · </span>Tap play to preview
             </p>
-            <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-[#141624] mt-1 tracking-tight">
-              See what creators make with MotionFly AI
-            </h2>
-          </div>
-          <p className="text-xs text-[#4E5369]">
-            <span className="sm:hidden">Swipe left/right · </span>Tap play to preview
-          </p>
-        </Reveal>
+          </Reveal>
 
-        <div className="flex overflow-x-auto snap-x snap-mandatory gap-3.5 -mx-4 px-4 pb-3 thin-scroll sm:mx-0 sm:px-0 sm:pb-0 sm:overflow-visible sm:flex-wrap sm:justify-center sm:gap-5">
-          {samples.map((sample, idx) => (
-            <SampleVideoCard
-              key={sample.id}
-              sample={sample}
-              fallbackPoster={idx % 2 === 0 ? SAMPLE_HINDI_IMAGE : SAMPLE_BUSINESS_IMAGE}
-            />
-          ))}
-        </div>
-      </section>
+          <div className="flex overflow-x-auto snap-x snap-mandatory gap-3.5 -mx-4 px-4 pb-3 thin-scroll sm:mx-0 sm:px-0 sm:pb-0 sm:overflow-visible sm:flex-wrap sm:justify-center sm:gap-5">
+            {samples.map((sample, idx) => (
+              <SampleVideoCard
+                key={sample.id}
+                sample={sample}
+                fallbackPoster={idx % 2 === 0 ? SAMPLE_HINDI_IMAGE : SAMPLE_BUSINESS_IMAGE}
+              />
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* 2. Single Landscape Auto-Play Demo Video + Clean Bullet Points (No Tabs) */}
       <section id="features-section" className="max-w-5xl mx-auto px-4 sm:px-6 space-y-6">

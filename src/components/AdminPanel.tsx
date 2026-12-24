@@ -43,7 +43,6 @@ import {
   DEFAULT_FEATURE_VIDEOS,
   DEFAULT_PAYMENT_SETTINGS,
   DEFAULT_PLANS,
-  DEFAULT_SAMPLES,
   formatTimestamp,
   type ContactMessage,
   type EmailRecord,
@@ -548,27 +547,17 @@ export function AdminPanel() {
           { merge: true }
         );
       }
-      for (const s of DEFAULT_SAMPLES) {
-        batch.set(
-          doc(db, 'samples', s.id),
-          {
-            ...s,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
-      }
       await batch.commit();
       try {
         localStorage.removeItem('mf_plans_cache_v1');
         localStorage.removeItem('mf_samples_cache_v1');
+        localStorage.removeItem('mf_samples_cache_v2');
       } catch {
         // ignore storage errors
       }
-      flash('ok', 'Default 4 pricing plans and 2 sample reels seeded to Firestore.');
+      flash('ok', 'Default pricing plans synced to Firestore.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'plans/samples');
+      handleFirestoreError(err, OperationType.WRITE, 'plans');
     } finally {
       setSeeding(false);
     }
@@ -1174,6 +1163,7 @@ export function AdminPanel() {
       await setDoc(doc(db, 'samples', id), payload);
       try {
         localStorage.removeItem('mf_samples_cache_v1');
+        localStorage.removeItem('mf_samples_cache_v2');
       } catch {
         // ignore
       }
@@ -1259,7 +1249,7 @@ export function AdminPanel() {
             className="min-h-[42px] px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
           >
             <Database className="h-4 w-4" />
-            {seeding ? 'Syncing…' : 'Sync Plans (5 / 25 / 60) & Samples'}
+            {seeding ? 'Syncing…' : 'Sync Plans (5 / 25 / 60)'}
           </button>
         </div>
       </div>
@@ -2179,7 +2169,19 @@ export function AdminPanel() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => void deleteDoc(doc(db, 'samples', s.id))}
+                    onClick={() => {
+                      void deleteDoc(doc(db, 'samples', s.id))
+                        .then(() => {
+                          try {
+                            localStorage.removeItem('mf_samples_cache_v1');
+                            localStorage.removeItem('mf_samples_cache_v2');
+                          } catch {
+                            // ignore
+                          }
+                          flash('ok', `Sample video "${s.title}" deleted.`);
+                        })
+                        .catch(() => flash('err', `Could not delete "${s.title}".`));
+                    }}
                     aria-label={`Delete ${s.title}`}
                     className="h-9 w-9 rounded-lg flex items-center justify-center text-[#737890] hover:text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer shrink-0"
                   >

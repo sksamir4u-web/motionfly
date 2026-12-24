@@ -44,7 +44,6 @@ import {
   DEFAULT_FEATURE_VIDEOS,
   DEFAULT_PAYMENT_SETTINGS,
   DEFAULT_PLANS,
-  DEFAULT_SAMPLES,
   type FeatureVideosSettings,
   type PaymentSettingsPublic,
   type SampleVideo,
@@ -138,9 +137,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   const [plans, setPlans] = useState<SubscriptionPlan[]>(
     DEFAULT_PLANS.map((p) => ({ ...p, updatedAt: null }))
   );
-  const [samples, setSamples] = useState<SampleVideo[]>(
-    DEFAULT_SAMPLES.map((s) => ({ ...s, createdAt: null, updatedAt: null }))
-  );
+  const [samples, setSamples] = useState<SampleVideo[]>([]);
   const [featureVideos, setFeatureVideos] = useState<FeatureVideosSettings>({
     ...DEFAULT_FEATURE_VIDEOS,
     updatedAt: null,
@@ -208,27 +205,26 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         });
     }
 
-    const cachedSamples = readCache<SampleVideo[]>('mf_samples_cache_v1');
-    if (cachedSamples && cachedSamples.length > 0) {
+    // Purge legacy default-seeded cache key permanently
+    try {
+      localStorage.removeItem('mf_samples_cache_v1');
+    } catch {
+      // Ignore storage errors
+    }
+
+    const cachedSamples = readCache<SampleVideo[]>('mf_samples_cache_v2');
+    if (cachedSamples) {
       setSamples(cachedSamples);
     } else {
       void getDocs(query(collection(db, 'samples'), orderBy('createdAt', 'desc'), limit(20)))
         .then((snap) => {
           if (!active) return;
-          if (!snap.empty) {
-            const items = snap.docs.map((d) => d.data() as SampleVideo);
-            setSamples(items);
-            writeCache('mf_samples_cache_v1', items);
-          } else {
-            const defaults = DEFAULT_SAMPLES.map((s) => ({ ...s, createdAt: null, updatedAt: null }));
-            setSamples(defaults);
-            writeCache('mf_samples_cache_v1', defaults);
-          }
+          const items = snap.empty ? [] : snap.docs.map((d) => d.data() as SampleVideo);
+          setSamples(items);
+          writeCache('mf_samples_cache_v2', items);
         })
         .catch(() => {
-          if (active) {
-            setSamples(DEFAULT_SAMPLES.map((s) => ({ ...s, createdAt: null, updatedAt: null })));
-          }
+          if (active) setSamples([]);
         });
     }
 

@@ -373,29 +373,7 @@ export const DEFAULT_PLANS: Array<Omit<SubscriptionPlan, 'updatedAt'>> = [
   },
 ];
 
-export const DEFAULT_SAMPLES: Array<Omit<SampleVideo, 'createdAt' | 'updatedAt'>> = [
-  {
-    id: 'daily-habit-hinglish',
-    title: '10 Minute Habit Rule',
-    description: 'Warm kinetic typography and animated counters for Hinglish creators.',
-    script: 'Har din sirf 10 minute padhoge, toh ek hafte mein 70 minute ho jayenge. Aaj se shuru karo.',
-    style: 'clean',
-    durationSec: 12,
-    category: 'Creator Tip',
-    thumbnailUrl: sampleHindiImg,
-  },
-  {
-    id: 'small-business-hindi',
-    title: 'Service Tracking in Hindi',
-    description: 'Structured explainer Reel built from a spoken Hindi business script.',
-    script:
-      'Kya customer ki service complaint diary mein likhkar bhool jaate hain? Ek jagah sab pending aur completed kaam track karo aur din bhar confusion khatam karo.',
-    style: 'infographic',
-    durationSec: 18,
-    category: 'Business Explainer',
-    thumbnailUrl: sampleBusinessImg,
-  },
-];
+export const DEFAULT_SAMPLES: Array<Omit<SampleVideo, 'createdAt' | 'updatedAt'>> = [];
 
 export function formatTimestamp(ts?: Timestamp | null): string {
   if (!ts || typeof ts.toDate !== 'function') return 'Just now';
