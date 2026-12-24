@@ -1,5 +1,14 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  browserPopupRedirectResolver,
+  browserSessionPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  initializeAuth,
+  inMemoryPersistence,
+  type Auth,
+} from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
@@ -37,8 +46,26 @@ function createOptimizedDb(): Firestore {
     return dbId ? getFirestore(app, dbId) : getFirestore(app);
   }
 }
+
+// Use synchronous localStorage persistence FIRST (avoiding IndexedDB lock contention
+// with Firestore's persistentLocalCache, which triggers auth/internal-error: DB_TIMEOUT on mobile/PWA).
+function createResilientAuth(): Auth {
+  try {
+    return initializeAuth(app, {
+      persistence: [
+        browserLocalPersistence,
+        browserSessionPersistence,
+        inMemoryPersistence,
+      ],
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+  } catch {
+    return getAuth(app);
+  }
+}
+
 export const db = createOptimizedDb();
-export const auth = getAuth(app);
+export const auth = createResilientAuth();
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 

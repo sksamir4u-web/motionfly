@@ -70,46 +70,38 @@ export function MobileBottomBar({
           </span>
         </button>
 
-        {/* Center Floating Round Action Button: Admin Panel (when admin) OR Build */}
-        <div className="relative flex flex-col items-center justify-end w-[68px] h-full shrink-0">
+        {/* Center Round Action Button: Admin Panel (when admin) OR Build */}
+        <div className="flex flex-col items-center justify-center w-[60px] h-full shrink-0 gap-0.5">
           {isAdmin ? (
             <button
               type="button"
               onClick={() => onNavigate('admin')}
               aria-label="Admin Panel"
               aria-current={activePage === 'admin' ? 'page' : undefined}
-              className="group relative -top-5 h-[58px] w-[58px] rounded-full overflow-hidden flex flex-col items-center justify-center text-white bg-gradient-to-br from-[#0F766E] via-[#0D9488] to-[#3730A3] ring-4 ring-white/95 shadow-[0_12px_28px_rgba(13,148,136,0.45),0_4px_12px_rgba(55,48,163,0.32),inset_0_2px_2px_rgba(255,255,255,0.45)] transition-transform duration-200 hover:-translate-y-0.5 active:scale-95 cursor-pointer"
+              className="relative h-[42px] w-[42px] rounded-full overflow-hidden flex items-center justify-center text-white bg-gradient-to-br from-[#0F766E] to-[#3730A3] shadow-[0_6px_16px_rgba(13,148,136,0.34)] transition-transform duration-150 active:scale-95 cursor-pointer"
             >
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/38 to-transparent rounded-t-full"
+                className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/28 to-transparent rounded-t-full"
               />
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 -left-1/2 w-1/2 bg-gradient-to-r from-transparent via-white/35 to-transparent animate-gloss-sweep"
-              />
-              <ShieldCheck className="relative z-10 h-6 w-6 drop-shadow-sm" strokeWidth={2.3} />
+              <ShieldCheck className="relative z-10 h-[19px] w-[19px]" strokeWidth={2.2} />
             </button>
           ) : (
             <button
               type="button"
               onClick={onBuild}
               aria-label="Build video"
-              className="group relative -top-5 h-[58px] w-[58px] rounded-full overflow-hidden flex flex-col items-center justify-center text-white bg-gradient-to-br from-[#4F46E5] via-[#3730A3] to-[#0D9488] ring-4 ring-white/95 shadow-[0_12px_28px_rgba(55,48,163,0.48),0_4px_12px_rgba(13,148,136,0.32),inset_0_2px_2px_rgba(255,255,255,0.45)] transition-transform duration-200 hover:-translate-y-0.5 active:scale-95 cursor-pointer"
+              className="relative h-[42px] w-[42px] rounded-full overflow-hidden flex items-center justify-center text-white bg-gradient-to-br from-[#4F46E5] to-[#0D9488] shadow-[0_6px_16px_rgba(55,48,163,0.34)] transition-transform duration-150 active:scale-95 cursor-pointer"
             >
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/38 to-transparent rounded-t-full"
+                className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/28 to-transparent rounded-t-full"
               />
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 -left-1/2 w-1/2 bg-gradient-to-r from-transparent via-white/35 to-transparent animate-gloss-sweep"
-              />
-              <Sparkles className="relative z-10 h-6 w-6 drop-shadow-sm" strokeWidth={2.3} />
+              <Sparkles className="relative z-10 h-[19px] w-[19px]" strokeWidth={2.2} />
             </button>
           )}
           <span
-            className={`absolute bottom-1.5 text-[10px] font-extrabold tracking-tight leading-none whitespace-nowrap ${
+            className={`text-[10px] font-bold tracking-tight leading-none whitespace-nowrap ${
               isAdmin
                 ? activePage === 'admin'
                   ? 'text-[#0F766E]'

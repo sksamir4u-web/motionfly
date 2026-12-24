@@ -9,7 +9,10 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  browserLocalPersistence,
+  inMemoryPersistence,
   onAuthStateChanged,
+  setPersistence,
   signInWithPopup,
   signOut,
   type User,
@@ -567,7 +570,24 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     setAuthError(null);
     setAuthBusy(true);
     try {
-      const cred = await signInWithPopup(auth, googleProvider);
+      let cred;
+      try {
+        cred = await signInWithPopup(auth, googleProvider);
+      } catch (firstErr) {
+        const firstCode = (firstErr as { code?: string })?.code || '';
+        const firstMsg = firstErr instanceof Error ? firstErr.message : '';
+        const isDbTimeout =
+          firstMsg.includes('DB_TIMEOUT') || firstCode === 'auth/internal-error';
+        if (!isDbTimeout) throw firstErr;
+
+        // Recover gracefully from stalled browser storage (common on mobile PWAs / WebViews)
+        await setPersistence(auth, browserLocalPersistence).catch(() =>
+          setPersistence(auth, inMemoryPersistence).catch(() => {})
+        );
+        await new Promise((r) => setTimeout(r, 250));
+        cred = await signInWithPopup(auth, googleProvider);
+      }
+
       if (!cred.user.emailVerified) {
         setAuthError('Your Google account email must be verified to continue.');
         await signOut(auth);
@@ -578,6 +598,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       return cred.user;
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
+      const raw = err instanceof Error ? err.message : '';
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         return null;
       }
@@ -588,8 +609,9 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         setAuthError(
           `Domain "${host}" is not authorized in Firebase project "${firebaseConfig.projectId}". Add "${host}" (without https://) under Firebase Console → Project "${firebaseConfig.projectId}" → Authentication → Settings → Authorized domains.`
         );
+      } else if (raw.includes('DB_TIMEOUT') || code === 'auth/internal-error') {
+        setAuthError('Browser storage took too long while signing in. Please tap Sign in again (no data was lost).');
       } else {
-        const raw = err instanceof Error ? err.message : '';
         const friendly = raw.startsWith('{')
           ? 'Could not complete sign-in right now. Please try again.'
           : raw || 'Google sign-in failed. Please try again.';

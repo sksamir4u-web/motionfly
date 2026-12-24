@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   Check,
   CheckCircle2,
   Copy,
   Eye,
   EyeOff,
+  FileText,
   HelpCircle,
   ImagePlus,
   Inbox,
@@ -16,6 +18,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Save,
   Search,
   Send,
   Settings2,
@@ -51,6 +54,52 @@ import {
 import { ORIGINAL_LOGO_SRC } from './MotionMark.tsx';
 
 const SIGNATURE_COLORS = ['#0F172A', '#059669', '#2563EB', '#B45309', '#475569'];
+const EMAIL_DRAFTS_KEY = 'mf_admin_email_drafts_v1';
+
+interface EmailDraft {
+  id: string;
+  to: string;
+  subject: string;
+  bodyText: string;
+  attachSig: boolean;
+  updatedAt: number;
+}
+
+function readLocalDrafts(): EmailDraft[] {
+  try {
+    const raw = localStorage.getItem(EMAIL_DRAFTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((d): d is EmailDraft => Boolean(d && typeof d === 'object' && typeof (d as EmailDraft).id === 'string'))
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalDrafts(items: EmailDraft[]): void {
+  try {
+    localStorage.setItem(EMAIL_DRAFTS_KEY, JSON.stringify(items.slice(0, 50)));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function formatDraftTime(ms: number): string {
+  if (!ms) return '';
+  try {
+    return new Date(ms).toLocaleString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '';
+  }
+}
 
 function toMillis(ts: { toMillis?: () => number } | null | undefined): number {
   return ts && typeof ts.toMillis === 'function' ? ts.toMillis() : 0;
@@ -203,7 +252,7 @@ export function AdminMailboxTab({
   tickets: liftedTickets,
 }: AdminMailboxTabProps) {
   const { isAdmin, getIdToken } = useFirebase();
-  const [view, setView] = useState<'inbox' | 'sent' | 'compose' | 'settings'>('inbox');
+  const [view, setView] = useState<'inbox' | 'sent' | 'drafts' | 'compose' | 'settings'>('inbox');
   const [localEmails, setLocalEmails] = useState<EmailRecord[]>([]);
   const [localEmailsLoaded, setLocalEmailsLoaded] = useState(false);
   const emails = liftedEmails ?? localEmails;
@@ -215,6 +264,12 @@ export function AdminMailboxTab({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [syncingInbound, setSyncingInbound] = useState(false);
+
+  // Local Gmail-style Drafts state (auto-saved, survives refresh, zero extra Firestore rules/writes)
+  const [drafts, setDrafts] = useState<EmailDraft[]>(() => readLocalDrafts());
+  const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
+  const [draftStatus, setDraftStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const draftTimerRef = useRef<number | null>(null);
 
   // Compose & reply state
   const [composeTo, setComposeTo] = useState('');
@@ -782,6 +837,15 @@ export function AdminMailboxTab({
           : `Email sent to ${params.to}!`
       );
       if (params.clearCompose) {
+        if (activeDraftId) {
+          setDrafts((prev) => {
+            const next = prev.filter((d) => d.id !== activeDraftId);
+            writeLocalDrafts(next);
+            return next;
+          });
+          setActiveDraftId(null);
+        }
+        setDraftStatus('idle');
         setComposeTo('');
         setComposeSubject('');
         setComposeBody('');
@@ -796,6 +860,98 @@ export function AdminMailboxTab({
       setSendingMail(false);
     }
   };
+
+  const persistCurrentDraft = (explicit?: boolean) => {
+    const hasContent =
+      composeTo.trim().length > 0 ||
+      composeSubject.trim().length > 0 ||
+      composeBody.trim().length > 0;
+    if (!hasContent) {
+      if (explicit) flash('err', 'Type a recipient, subject, or message before saving a draft.');
+      return;
+    }
+    const id = activeDraftId || makeId('drf');
+    const record: EmailDraft = {
+      id,
+      to: composeTo.trim().slice(0, 160),
+      subject: composeSubject.trim().slice(0, 220),
+      bodyText: composeBody.slice(0, 20000),
+      attachSig,
+      updatedAt: Date.now(),
+    };
+    setDrafts((prev) => {
+      const next = [record, ...prev.filter((d) => d.id !== id)].sort((a, b) => b.updatedAt - a.updatedAt);
+      writeLocalDrafts(next);
+      return next;
+    });
+    if (!activeDraftId) setActiveDraftId(id);
+    setDraftStatus('saved');
+    if (explicit) flash('ok', 'Draft saved.');
+  };
+
+  const deleteDraft = (id: string) => {
+    setDrafts((prev) => {
+      const next = prev.filter((d) => d.id !== id);
+      writeLocalDrafts(next);
+      return next;
+    });
+    if (activeDraftId === id) {
+      setActiveDraftId(null);
+      setComposeTo('');
+      setComposeSubject('');
+      setComposeBody('');
+      setDraftStatus('idle');
+    }
+  };
+
+  const openDraftInCompose = (draft: EmailDraft) => {
+    setActiveDraftId(draft.id);
+    setComposeTo(draft.to);
+    setComposeSubject(draft.subject);
+    setComposeBody(draft.bodyText);
+    setAttachSig(draft.attachSig);
+    setDraftStatus('saved');
+    setView('compose');
+  };
+
+  const startFreshCompose = () => {
+    // Save existing non-empty compose as draft automatically before starting a fresh one
+    if (
+      view === 'compose' &&
+      (composeTo.trim() || composeSubject.trim() || composeBody.trim())
+    ) {
+      persistCurrentDraft(false);
+    }
+    setActiveDraftId(null);
+    setComposeTo('');
+    setComposeSubject('');
+    setComposeBody('');
+    setDraftStatus('idle');
+    setSelectedId(null);
+    setView('compose');
+  };
+
+  // Auto-save draft while composing (debounced 650ms)
+  useEffect(() => {
+    if (view !== 'compose') return;
+    const hasContent =
+      composeTo.trim().length > 0 ||
+      composeSubject.trim().length > 0 ||
+      composeBody.trim().length > 0;
+    if (!hasContent) {
+      setDraftStatus('idle');
+      return;
+    }
+    setDraftStatus('saving');
+    if (draftTimerRef.current) window.clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = window.setTimeout(() => {
+      persistCurrentDraft(false);
+    }, 650);
+    return () => {
+      if (draftTimerRef.current) window.clearTimeout(draftTimerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, composeTo, composeSubject, composeBody, attachSig]);
 
   const handleSendTest = async () => {
     if (!testToEmail.includes('@')) {
@@ -832,6 +988,18 @@ export function AdminMailboxTab({
   }, [emails, view, searchTerm]);
 
   const unreadInbox = emails.filter((e) => e.folder === 'inbox' && !e.read).length;
+  const sentCount = emails.filter((e) => e.folder === 'sent').length;
+  const filteredDrafts = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return drafts;
+    return drafts.filter(
+      (d) =>
+        d.to.toLowerCase().includes(q) ||
+        d.subject.toLowerCase().includes(q) ||
+        d.bodyText.toLowerCase().includes(q)
+    );
+  }, [drafts, searchTerm]);
+
   const selectedEmail = emails.find((e) => e.id === selectedId) || null;
 
   const openEmail = (item: EmailRecord) => {
@@ -841,311 +1009,566 @@ export function AdminMailboxTab({
     }
   };
 
+  const switchFolder = (next: 'inbox' | 'sent' | 'drafts' | 'settings') => {
+    setView(next);
+    setSelectedId(null);
+  };
+
   const effectiveLogoPreview = settings.signatureLogoUrl || ORIGINAL_LOGO_SRC;
 
+  const navButtons: Array<{
+    id: 'inbox' | 'drafts' | 'sent' | 'settings';
+    label: string;
+    shortLabel: string;
+    icon: typeof Inbox;
+    count?: number;
+    highlight?: boolean;
+  }> = [
+    { id: 'inbox', label: 'Inbox', shortLabel: 'Inbox', icon: Inbox, count: unreadInbox, highlight: unreadInbox > 0 },
+    { id: 'drafts', label: 'Drafts', shortLabel: 'Drafts', icon: FileText, count: drafts.length },
+    { id: 'sent', label: 'Sent', shortLabel: 'Sent', icon: Send, count: sentCount },
+    { id: 'settings', label: 'Email Settings', shortLabel: 'Settings', icon: Settings2 },
+  ];
+
   return (
-    <div className="space-y-4">
-      {/* Top Mail Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-2xl border border-[#141624]/10 p-2.5">
-        <div className="flex items-center gap-1.5 overflow-x-auto">
+    <div className="w-full max-w-full min-w-0 overflow-x-clip space-y-3">
+      {/* Mobile / Tablet Compact Gmail Toolbar (< lg) */}
+      <div className="lg:hidden bg-white rounded-2xl border border-[#141624]/10 p-2.5 space-y-2.5 min-w-0">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
           <button
             type="button"
-            onClick={() => setView('compose')}
-            className="min-h-[38px] px-3.5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            onClick={startFreshCompose}
+            className="min-h-[36px] px-3 rounded-xl bg-[#3730A3] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
             <PenLine className="h-3.5 w-3.5" />
             Compose
           </button>
-          <button
-            type="button"
-            onClick={() => setView('inbox')}
-            className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
-              view === 'inbox' ? 'bg-[#141624] text-white' : 'text-[#4E5369] hover:bg-[#F8F9FC]'
-            }`}
-          >
-            <Inbox className="h-3.5 w-3.5" />
-            Inbox {unreadInbox > 0 ? `(${unreadInbox})` : ''}
-          </button>
-          <button
-            type="button"
-            onClick={() => setView('sent')}
-            className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
-              view === 'sent' ? 'bg-[#141624] text-white' : 'text-[#4E5369] hover:bg-[#F8F9FC]'
-            }`}
-          >
-            <Send className="h-3.5 w-3.5" />
-            Sent ({emails.filter((e) => e.folder === 'sent').length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setView('settings')}
-            className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
-              view === 'settings' ? 'bg-[#0D9488] text-white' : 'text-[#4E5369] hover:bg-[#F8F9FC]'
-            }`}
-          >
-            <Settings2 className="h-3.5 w-3.5" />
-            Email Settings &amp; Signature
-          </button>
+          {navButtons.map((btn) => {
+            const Icon = btn.icon;
+            const active = view === btn.id;
+            return (
+              <button
+                key={btn.id}
+                type="button"
+                onClick={() => switchFolder(btn.id)}
+                className={`min-h-[36px] px-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+                  active
+                    ? btn.id === 'settings'
+                      ? 'bg-[#0D9488] text-white'
+                      : 'bg-[#141624] text-white'
+                    : 'text-[#4E5369] bg-[#F8F9FC]'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                <span>{btn.shortLabel}</span>
+                {typeof btn.count === 'number' && btn.count > 0 && (
+                  <span
+                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full leading-none tabular-nums ${
+                      active
+                        ? 'bg-white/20 text-white'
+                        : btn.highlight
+                        ? 'bg-[#3730A3] text-white'
+                        : 'bg-[#141624]/8 text-[#4E5369]'
+                    }`}
+                  >
+                    {btn.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
 
-        {(view === 'inbox' || view === 'sent') && (
-          <div className="flex items-center gap-2 w-full sm:w-auto">
-            <div className="relative flex-1 sm:w-52">
+        {(view === 'inbox' || view === 'sent' || view === 'drafts') && !selectedEmail && (
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="relative flex-1 min-w-0">
               <Search className="h-3.5 w-3.5 text-[#737890] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                placeholder="Search mail…"
+                placeholder={`Search ${view}…`}
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full min-h-[36px] pl-8 pr-3 rounded-lg border border-[#141624]/12 bg-[#F8F9FC] text-xs"
+                className="w-full min-w-0 min-h-[38px] pl-8 pr-3 rounded-xl border border-[#141624]/12 bg-[#F8F9FC] text-base sm:text-xs"
               />
             </div>
-            <button
-              type="button"
-              disabled={syncingInbound}
-              onClick={() => void syncInboundEmails()}
-              title="Sync incoming webhook emails"
-              className="min-h-[36px] px-3 rounded-lg border border-[#141624]/12 bg-white hover:bg-[#F8F9FC] text-xs font-semibold text-[#141624] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${syncingInbound ? 'animate-spin' : ''}`} />
-              Sync
-            </button>
+            {view !== 'drafts' && (
+              <button
+                type="button"
+                disabled={syncingInbound}
+                onClick={() => void syncInboundEmails()}
+                aria-label="Sync emails"
+                className="min-h-[38px] px-3 rounded-xl border border-[#141624]/12 bg-white text-xs font-semibold text-[#141624] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncingInbound ? 'animate-spin' : ''}`} />
+                Sync
+              </button>
+            )}
           </div>
         )}
       </div>
 
-      {/* Gmail-Style Split Mailbox View */}
-      {(view === 'inbox' || view === 'sent') && (
-        <div className="grid lg:grid-cols-12 gap-4 min-h-[420px]">
-          <div className="lg:col-span-5 bg-white rounded-2xl border border-[#141624]/10 overflow-hidden flex flex-col">
-            <div className="px-4 py-2.5 border-b border-[#141624]/8 text-xs font-bold uppercase tracking-wider text-[#737890]">
-              {view === 'inbox' ? 'Inbox' : 'Sent Mail'}
-            </div>
-            {view === 'inbox' && inboxDiag && (
-              <div
-                className={`px-4 py-2.5 border-b text-xs leading-relaxed flex items-start gap-2 ${
-                  inboxDiag.ok
-                    ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
-                    : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+      {/* Gmail-Style Main Shell: Desktop 3-Pane / Mobile Full-Screen Master-Detail */}
+      <div className="flex flex-col lg:flex-row gap-3.5 min-w-0 max-w-full lg:min-h-[580px]">
+        {/* Desktop Left Folder Rail (lg+) */}
+        <aside className="hidden lg:flex lg:flex-col w-[200px] shrink-0 bg-white rounded-2xl border border-[#141624]/10 p-3 gap-1.5">
+          <button
+            type="button"
+            onClick={startFreshCompose}
+            className="w-full min-h-[44px] px-4 rounded-2xl bg-[#3730A3] hover:bg-[#312E81] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-[0_6px_16px_rgba(55,48,163,0.22)] cursor-pointer mb-1.5"
+          >
+            <PenLine className="h-4 w-4" />
+            Compose
+          </button>
+          {navButtons.map((btn) => {
+            const Icon = btn.icon;
+            const active = view === btn.id;
+            return (
+              <button
+                key={btn.id}
+                type="button"
+                onClick={() => switchFolder(btn.id)}
+                className={`w-full min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                  active
+                    ? btn.id === 'settings'
+                      ? 'bg-[#0D9488] text-white'
+                      : 'bg-[#EEF2FF] text-[#3730A3] font-bold'
+                    : 'text-[#4E5369] hover:bg-[#F8F9FC] hover:text-[#141624]'
                 }`}
               >
-                {inboxDiag.ok ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                ) : (
-                  <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                <span className="flex items-center gap-2.5 min-w-0 truncate">
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{btn.label}</span>
+                </span>
+                {typeof btn.count === 'number' && btn.count > 0 && (
+                  <span
+                    className={`text-[11px] font-bold tabular-nums shrink-0 ${
+                      active
+                        ? btn.id === 'settings'
+                          ? 'text-white'
+                          : 'text-[#3730A3]'
+                        : btn.highlight
+                        ? 'text-[#3730A3]'
+                        : 'text-[#737890]'
+                    }`}
+                  >
+                    {btn.count}
+                  </span>
                 )}
-                <span className="break-words">{inboxDiag.text}</span>
-              </div>
-            )}
-            <div className="divide-y divide-[#141624]/6 overflow-y-auto max-h-[520px]">
-              {folderEmails.length === 0 ? (
-                <div className="p-10 text-center space-y-2">
-                  <Mail className="h-7 w-7 text-[#737890] mx-auto" />
-                  <p className="text-sm font-semibold text-[#141624]">
-                    {view === 'inbox' ? 'No emails in Inbox' : 'No sent emails yet'}
-                  </p>
-                  <p className="text-xs text-[#737890] leading-relaxed">
-                    {view === 'inbox'
-                      ? 'Go to Email Settings → Check Key & Domain to verify Full Access API key, and confirm your domain MX record points to Resend Receiving.'
-                      : 'Click Compose to send your first email via Resend.'}
-                  </p>
-                </div>
-              ) : (
-                folderEmails.map((m) => {
-                  const active = selectedId === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => openEmail(m)}
-                      className={`w-full text-left px-4 py-3.5 hover:bg-[#F8F9FC] transition-colors cursor-pointer space-y-1 ${
-                        active ? 'bg-[#EEF2FF]/70 border-l-3 border-l-[#3730A3]' : ''
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className={`text-xs truncate ${!m.read ? 'font-extrabold text-[#141624]' : 'font-semibold text-[#4E5369]'}`}>
-                          {view === 'inbox' ? m.fromName || m.fromEmail : `To: ${m.toEmail}`}
-                        </span>
-                        <span className="flex items-center gap-1.5 shrink-0">
-                          {view === 'sent' && m.status === 'failed' && (
-                            <span className="text-[10px] font-bold uppercase tracking-wide text-[#B91C1C]">
-                              Failed
-                            </span>
-                          )}
-                          <span className="text-[11px] text-[#737890]">
-                            {formatTimestamp(m.createdAt)}
-                          </span>
-                        </span>
-                      </div>
-                      <p className={`text-xs truncate ${!m.read ? 'font-bold text-[#141624]' : 'font-medium text-[#141624]'}`}>
-                        {m.subject}
-                      </p>
-                      <p className="text-[11px] text-[#737890] truncate">{m.bodyText}</p>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
+              </button>
+            );
+          })}
+        </aside>
 
-          <div className="lg:col-span-7 bg-white rounded-2xl border border-[#141624]/10 p-5 flex flex-col">
-            {!selectedEmail ? (
-              <div className="flex-1 flex flex-col items-center justify-center text-center py-14 text-sm text-[#737890]">
-                <Mail className="h-8 w-8 mb-2 opacity-50" />
-                Select an email from the left to read or reply.
-              </div>
-            ) : (
-              <div className="flex flex-col h-full space-y-4">
-                <div className="flex items-start justify-between gap-3 border-b border-[#141624]/8 pb-3">
-                  <div className="min-w-0 space-y-1">
-                    <h3 className="font-display text-lg font-extrabold text-[#141624] break-words">
-                      {selectedEmail.subject}
-                    </h3>
-                    <p className="text-xs text-[#4E5369]">
-                      <span className="font-semibold">From:</span> {selectedEmail.fromEmail} ·{' '}
-                      <span className="font-semibold">To:</span> {selectedEmail.toEmail}
-                    </p>
-                    {selectedEmail.status === 'failed' && selectedEmail.errorMessage && (
-                      <p className="text-xs text-[#B91C1C]">Delivery failed: {selectedEmail.errorMessage}</p>
-                    )}
+        {/* Inbox / Sent View */}
+        {(view === 'inbox' || view === 'sent') && (
+          <div className="flex-1 min-w-0 max-w-full grid grid-cols-1 lg:grid-cols-12 gap-3.5">
+            {/* Message List Pane (hidden on mobile when an email is open) */}
+            <div
+              className={`${
+                selectedEmail ? 'hidden lg:flex' : 'flex'
+              } lg:col-span-5 min-w-0 bg-white rounded-2xl border border-[#141624]/10 overflow-hidden flex-col`}
+            >
+              <div className="px-3.5 py-2.5 border-b border-[#141624]/8 flex items-center justify-between gap-2 min-w-0">
+                <span className="text-xs font-bold uppercase tracking-wider text-[#737890] shrink-0">
+                  {view === 'inbox' ? 'Inbox' : 'Sent Mail'}
+                </span>
+                <div className="hidden lg:flex items-center gap-1.5 flex-1 justify-end min-w-0">
+                  <div className="relative flex-1 max-w-[180px] min-w-0">
+                    <Search className="h-3.5 w-3.5 text-[#737890] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      placeholder="Search…"
+                      value={searchTerm}
+                      onChange={(e) => setSearchTerm(e.target.value)}
+                      className="w-full min-w-0 min-h-[32px] pl-7 pr-2 rounded-lg border border-[#141624]/12 bg-[#F8F9FC] text-xs"
+                    />
                   </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      if (isAdmin) void deleteDoc(doc(db, 'emails', selectedEmail.id));
-                      setSelectedId(null);
-                    }}
-                    aria-label="Delete email"
-                    className="h-9 w-9 rounded-lg flex items-center justify-center text-[#737890] hover:text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer shrink-0"
+                    disabled={syncingInbound}
+                    onClick={() => void syncInboundEmails()}
+                    title="Sync incoming emails"
+                    className="min-h-[32px] px-2.5 rounded-lg border border-[#141624]/12 bg-white hover:bg-[#F8F9FC] text-xs font-semibold text-[#141624] inline-flex items-center gap-1 cursor-pointer shrink-0"
                   >
-                    <Trash2 className="h-4 w-4" />
+                    <RefreshCw className={`h-3.5 w-3.5 ${syncingInbound ? 'animate-spin' : ''}`} />
+                    Sync
                   </button>
                 </div>
+              </div>
 
-                <div className="flex-1 whitespace-pre-wrap text-sm text-[#141624] leading-relaxed overflow-y-auto max-h-[280px]">
-                  {selectedEmail.bodyText}
-                </div>
-
-                {/* Inline Reply box */}
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (!replyBody.trim()) return;
-                    const target = selectedEmail.direction === 'inbound' ? selectedEmail.fromEmail : selectedEmail.toEmail;
-                    const subj = selectedEmail.subject.startsWith('Re:')
-                      ? selectedEmail.subject
-                      : `Re: ${selectedEmail.subject}`;
-                    void handleSendEmail({
-                      to: target,
-                      subject: subj,
-                      bodyText: replyBody,
-                      attachSignature: attachSig,
-                    });
-                  }}
-                  className="border-t border-[#141624]/8 pt-3 space-y-2.5"
+              {view === 'inbox' && inboxDiag && (
+                <div
+                  className={`px-3.5 py-2 border-b text-xs leading-relaxed flex items-start gap-2 min-w-0 ${
+                    inboxDiag.ok
+                      ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
+                      : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                  }`}
                 >
-                  <textarea
-                    rows={3}
-                    placeholder={`Reply to ${selectedEmail.direction === 'inbound' ? selectedEmail.fromEmail : selectedEmail.toEmail}…`}
-                    value={replyBody}
-                    onChange={(e) => setReplyBody(e.target.value)}
-                    className="w-full rounded-xl border border-[#141624]/14 bg-[#F8F9FC] p-3 text-sm resize-none"
-                  />
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="inline-flex items-center gap-2 text-xs text-[#4E5369] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={attachSig}
-                        onChange={(e) => setAttachSig(e.target.checked)}
-                        className="accent-[#0D9488]"
-                      />
-                      Attach branded signature
-                    </label>
+                  {inboxDiag.ok ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                  )}
+                  <span className="min-w-0 break-words [overflow-wrap:anywhere]">{inboxDiag.text}</span>
+                </div>
+              )}
+
+              <div className="divide-y divide-[#141624]/6 overflow-y-auto lg:max-h-[540px] flex-1 min-w-0">
+                {folderEmails.length === 0 ? (
+                  <div className="p-8 sm:p-10 text-center space-y-2">
+                    <Mail className="h-7 w-7 text-[#737890] mx-auto" />
+                    <p className="text-sm font-semibold text-[#141624]">
+                      {view === 'inbox' ? 'No emails in Inbox' : 'No sent emails yet'}
+                    </p>
+                    <p className="text-xs text-[#737890] leading-relaxed">
+                      {view === 'inbox'
+                        ? 'Go to Email Settings → Check Key & Domain to verify Full Access API key and MX receiving.'
+                        : 'Tap Compose to send your first email via Resend.'}
+                    </p>
+                  </div>
+                ) : (
+                  folderEmails.map((m) => {
+                    const active = selectedId === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => openEmail(m)}
+                        className={`w-full min-w-0 text-left px-3.5 py-3 hover:bg-[#F8F9FC] transition-colors cursor-pointer space-y-0.5 ${
+                          active ? 'bg-[#EEF2FF]/75 border-l-3 border-l-[#3730A3]' : ''
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 min-w-0">
+                          <span
+                            className={`text-xs truncate min-w-0 ${
+                              !m.read ? 'font-extrabold text-[#141624]' : 'font-semibold text-[#4E5369]'
+                            }`}
+                          >
+                            {view === 'inbox' ? m.fromName || m.fromEmail : `To: ${m.toEmail}`}
+                          </span>
+                          <span className="flex items-center gap-1.5 shrink-0">
+                            {view === 'sent' && m.status === 'failed' && (
+                              <span className="text-[10px] font-bold uppercase tracking-wide text-[#B91C1C]">
+                                Failed
+                              </span>
+                            )}
+                            <span className="text-[11px] text-[#737890] whitespace-nowrap">
+                              {formatTimestamp(m.createdAt)}
+                            </span>
+                          </span>
+                        </div>
+                        <p
+                          className={`text-xs truncate min-w-0 ${
+                            !m.read ? 'font-bold text-[#141624]' : 'font-medium text-[#141624]'
+                          }`}
+                        >
+                          {m.subject}
+                        </p>
+                        <p className="text-[11px] text-[#737890] truncate min-w-0">{m.bodyText}</p>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* Email Detail Pane (full-screen on mobile when selected, split right on desktop) */}
+            <div
+              className={`${
+                selectedEmail ? 'flex' : 'hidden lg:flex'
+              } lg:col-span-7 min-w-0 max-w-full bg-white rounded-2xl border border-[#141624]/10 p-3.5 sm:p-5 flex-col overflow-hidden`}
+            >
+              {!selectedEmail ? (
+                <div className="flex-1 flex flex-col items-center justify-center text-center py-14 text-sm text-[#737890]">
+                  <Mail className="h-8 w-8 mb-2 opacity-50" />
+                  Select an email from the list to read or reply.
+                </div>
+              ) : (
+                <div className="flex flex-col h-full space-y-3.5 min-w-0 max-w-full">
+                  <div className="flex items-start justify-between gap-2 border-b border-[#141624]/8 pb-3 min-w-0">
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(null)}
+                        className="lg:hidden inline-flex items-center gap-1.5 text-xs font-bold text-[#3730A3] hover:text-[#312E81] mb-1 cursor-pointer"
+                      >
+                        <ArrowLeft className="h-4 w-4" />
+                        Back to {view === 'inbox' ? 'Inbox' : 'Sent'}
+                      </button>
+                      <h3 className="font-display text-base sm:text-lg font-extrabold text-[#141624] break-words [overflow-wrap:anywhere] leading-snug">
+                        {selectedEmail.subject}
+                      </h3>
+                      <div className="text-xs text-[#4E5369] space-y-0.5 min-w-0">
+                        <p className="break-all [overflow-wrap:anywhere]">
+                          <span className="font-semibold text-[#141624]">From:</span> {selectedEmail.fromEmail}
+                        </p>
+                        <p className="break-all [overflow-wrap:anywhere]">
+                          <span className="font-semibold text-[#141624]">To:</span> {selectedEmail.toEmail}
+                        </p>
+                      </div>
+                      {selectedEmail.status === 'failed' && selectedEmail.errorMessage && (
+                        <p className="text-xs text-[#B91C1C] break-words [overflow-wrap:anywhere]">
+                          Delivery failed: {selectedEmail.errorMessage}
+                        </p>
+                      )}
+                    </div>
                     <button
-                      type="submit"
-                      disabled={sendingMail || !replyBody.trim()}
-                      className="min-h-[38px] px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      type="button"
+                      onClick={() => {
+                        if (isAdmin) void deleteDoc(doc(db, 'emails', selectedEmail.id));
+                        setSelectedId(null);
+                      }}
+                      aria-label="Delete email"
+                      title="Delete email"
+                      className="h-9 w-9 rounded-lg flex items-center justify-center text-[#737890] hover:text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer shrink-0"
                     >
-                      <Send className="h-3.5 w-3.5" />
-                      {sendingMail ? 'Sending…' : 'Send Reply'}
+                      <Trash2 className="h-4 w-4" />
                     </button>
                   </div>
-                </form>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
 
-      {/* Compose Mail View */}
-      {view === 'compose' && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!composeTo.includes('@') || !composeSubject.trim() || !composeBody.trim()) return;
-            void handleSendEmail({
-              to: composeTo,
-              subject: composeSubject,
-              bodyText: composeBody,
-              attachSignature: attachSig,
-              clearCompose: true,
-            });
-          }}
-          className="bg-white rounded-2xl border border-[#141624]/10 p-5 sm:p-6 space-y-4 max-w-3xl"
-        >
-          <h2 className="font-display text-lg font-extrabold text-[#141624]">New Email</h2>
-          <div className="grid sm:grid-cols-2 gap-3">
-            <input
-              type="email"
-              required
-              placeholder="Recipient email (to@example.com)"
-              value={composeTo}
-              onChange={(e) => setComposeTo(e.target.value)}
-              className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
-            />
-            <input
-              type="text"
-              required
-              maxLength={220}
-              placeholder="Subject"
-              value={composeSubject}
-              onChange={(e) => setComposeSubject(e.target.value)}
-              className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
-            />
+                  <div className="flex-1 min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-sm text-[#141624] leading-relaxed overflow-y-auto lg:max-h-[300px] pr-1">
+                    {selectedEmail.bodyText}
+                  </div>
+
+                  {/* Inline Reply box */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!replyBody.trim()) return;
+                      const target =
+                        selectedEmail.direction === 'inbound' ? selectedEmail.fromEmail : selectedEmail.toEmail;
+                      const subj = selectedEmail.subject.startsWith('Re:')
+                        ? selectedEmail.subject
+                        : `Re: ${selectedEmail.subject}`;
+                      void handleSendEmail({
+                        to: target,
+                        subject: subj,
+                        bodyText: replyBody,
+                        attachSignature: attachSig,
+                      });
+                    }}
+                    className="border-t border-[#141624]/8 pt-3 space-y-2.5 min-w-0"
+                  >
+                    <textarea
+                      rows={3}
+                      placeholder={`Reply to ${
+                        selectedEmail.direction === 'inbound' ? selectedEmail.fromEmail : selectedEmail.toEmail
+                      }…`}
+                      value={replyBody}
+                      onChange={(e) => setReplyBody(e.target.value)}
+                      className="w-full min-w-0 rounded-xl border border-[#141624]/14 bg-[#F8F9FC] p-3 text-base sm:text-sm resize-y"
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs text-[#4E5369] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={attachSig}
+                          onChange={(e) => setAttachSig(e.target.checked)}
+                          className="accent-[#0D9488]"
+                        />
+                        Attach signature
+                      </label>
+                      <button
+                        type="submit"
+                        disabled={sendingMail || !replyBody.trim()}
+                        className="w-full sm:w-auto min-h-[40px] px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        {sendingMail ? 'Sending…' : 'Send Reply'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
+            </div>
           </div>
-          <textarea
-            rows={7}
-            required
-            placeholder="Write your message…"
-            value={composeBody}
-            onChange={(e) => setComposeBody(e.target.value)}
-            className="w-full rounded-xl border border-[#141624]/14 bg-[#F8F9FC] p-3.5 text-sm resize-y"
-          />
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-[#4E5369] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={attachSig}
-                onChange={(e) => setAttachSig(e.target.checked)}
-                className="accent-[#0D9488]"
+        )}
+
+        {/* Drafts Folder View */}
+        {view === 'drafts' && (
+          <div className="flex-1 min-w-0 max-w-full bg-white rounded-2xl border border-[#141624]/10 overflow-hidden flex flex-col">
+            <div className="px-4 py-3 border-b border-[#141624]/8 flex items-center justify-between gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-[#737890]">
+                Drafts ({filteredDrafts.length})
+              </span>
+              <span className="text-[11px] text-[#737890]">Auto-saved on this device</span>
+            </div>
+            <div className="divide-y divide-[#141624]/6 flex-1 min-w-0">
+              {filteredDrafts.length === 0 ? (
+                <div className="p-10 text-center space-y-2">
+                  <FileText className="h-7 w-7 text-[#737890] mx-auto" />
+                  <p className="text-sm font-semibold text-[#141624]">No saved drafts</p>
+                  <p className="text-xs text-[#737890]">
+                    Start typing in Compose and your message is saved automatically as a draft.
+                  </p>
+                </div>
+              ) : (
+                filteredDrafts.map((d) => (
+                  <div
+                    key={d.id}
+                    className="flex items-start justify-between gap-2 px-4 py-3.5 hover:bg-[#F8F9FC] transition-colors min-w-0"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => openDraftInCompose(d)}
+                      className="flex-1 min-w-0 text-left space-y-0.5 cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <span className="text-xs font-bold text-[#DC2626] shrink-0">Draft</span>
+                        <span className="text-[11px] text-[#737890] whitespace-nowrap">
+                          {formatDraftTime(d.updatedAt)}
+                        </span>
+                      </div>
+                      <p className="text-xs font-bold text-[#141624] truncate">
+                        {d.subject || '(No subject)'}
+                      </p>
+                      <p className="text-[11px] text-[#4E5369] truncate">
+                        To: {d.to || '(No recipient)'}
+                      </p>
+                      {d.bodyText && (
+                        <p className="text-[11px] text-[#737890] truncate">{d.bodyText}</p>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteDraft(d.id)}
+                      aria-label="Delete draft"
+                      title="Delete draft"
+                      className="h-8 w-8 rounded-lg flex items-center justify-center text-[#737890] hover:text-[#DC2626] hover:bg-[#FEF2F2] shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Compose Mail View (full-width Gmail composer, zero overflow on mobile) */}
+        {view === 'compose' && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!composeTo.includes('@') || !composeSubject.trim() || !composeBody.trim()) return;
+              void handleSendEmail({
+                to: composeTo,
+                subject: composeSubject,
+                bodyText: composeBody,
+                attachSignature: attachSig,
+                clearCompose: true,
+              });
+            }}
+            className="flex-1 min-w-0 max-w-full bg-white rounded-2xl border border-[#141624]/10 p-4 sm:p-6 space-y-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#141624]/8 pb-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <h2 className="font-display text-base sm:text-lg font-extrabold text-[#141624]">
+                  {activeDraftId ? 'Edit Draft' : 'New Message'}
+                </h2>
+                {draftStatus === 'saving' && (
+                  <span className="text-[11px] font-medium text-[#737890]">Saving draft…</span>
+                )}
+                {draftStatus === 'saved' && (
+                  <span className="text-[11px] font-semibold text-[#0D9488]">Draft saved</span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeDraftId) deleteDraft(activeDraftId);
+                  else {
+                    setComposeTo('');
+                    setComposeSubject('');
+                    setComposeBody('');
+                    setDraftStatus('idle');
+                  }
+                  setView('drafts');
+                }}
+                aria-label="Discard draft"
+                title="Discard draft"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#737890] hover:text-[#DC2626] px-2.5 py-1.5 rounded-lg hover:bg-[#FEF2F2] cursor-pointer shrink-0"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Discard
+              </button>
+            </div>
+
+            <div className="space-y-3 min-w-0">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-3 border-b border-[#141624]/8 pb-2.5 min-w-0">
+                <label htmlFor="compose-to" className="text-xs font-semibold text-[#737890] sm:w-16 shrink-0">
+                  To
+                </label>
+                <input
+                  id="compose-to"
+                  type="email"
+                  required
+                  placeholder="recipient@example.com"
+                  value={composeTo}
+                  onChange={(e) => setComposeTo(e.target.value)}
+                  className="flex-1 min-w-0 w-full min-h-[40px] rounded-xl border border-[#141624]/12 bg-[#F8F9FC] px-3 text-base sm:text-sm focus:bg-white focus:border-[#3730A3] outline-none"
+                />
+              </div>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-3 border-b border-[#141624]/8 pb-2.5 min-w-0">
+                <label htmlFor="compose-subject" className="text-xs font-semibold text-[#737890] sm:w-16 shrink-0">
+                  Subject
+                </label>
+                <input
+                  id="compose-subject"
+                  type="text"
+                  required
+                  maxLength={220}
+                  placeholder="Email subject"
+                  value={composeSubject}
+                  onChange={(e) => setComposeSubject(e.target.value)}
+                  className="flex-1 min-w-0 w-full min-h-[40px] rounded-xl border border-[#141624]/12 bg-[#F8F9FC] px-3 text-base sm:text-sm focus:bg-white focus:border-[#3730A3] outline-none"
+                />
+              </div>
+              <textarea
+                rows={8}
+                required
+                placeholder="Write your message…"
+                value={composeBody}
+                onChange={(e) => setComposeBody(e.target.value)}
+                className="w-full min-w-0 rounded-xl border border-[#141624]/12 bg-[#F8F9FC] p-3.5 text-base sm:text-sm leading-relaxed resize-y focus:bg-white focus:border-[#3730A3] outline-none"
               />
-              Auto-attach branded signature
-            </label>
-            <button
-              type="submit"
-              disabled={sendingMail}
-              className="min-h-[42px] px-6 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
-            >
-              <Send className="h-4 w-4" />
-              {sendingMail ? 'Sending via Resend…' : 'Send Email'}
-            </button>
-          </div>
-        </form>
-      )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-[#4E5369] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={attachSig}
+                  onChange={(e) => setAttachSig(e.target.checked)}
+                  className="accent-[#0D9488]"
+                />
+                Auto-attach branded signature
+              </label>
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => persistCurrentDraft(true)}
+                  className="flex-1 sm:flex-none min-h-[42px] px-4 rounded-xl border border-[#141624]/14 bg-white hover:bg-[#F8F9FC] text-[#141624] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  Save Draft
+                </button>
+                <button
+                  type="submit"
+                  disabled={sendingMail}
+                  className="flex-1 sm:flex-none min-h-[42px] px-5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Send className="h-4 w-4" />
+                  {sendingMail ? 'Sending…' : 'Send Email'}
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
 
       {/* Email Settings (Resend API + Webhook + Branded Signature) */}
       {view === 'settings' && (
-        <div className="space-y-6">
+        <div className="flex-1 min-w-0 max-w-full space-y-6">
           {/* Resend Connection Card */}
           <div className="bg-white rounded-2xl border border-[#141624]/10 p-5 sm:p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1177,7 +1600,7 @@ export function AdminMailboxTab({
                     Background emails (Video Ready, Support Auto-Reply) and Resend Webhooks run on separate serverless instances.
                     Add these Environment Variables in <strong>Vercel → Project Settings → Environment Variables</strong> and redeploy:
                     {' '}
-                    <span className="font-mono font-bold">
+                    <span className="font-mono font-bold break-all">
                       {serverKeyStatus.apiKeySource !== 'env' ? 'RESEND_API_KEY ' : ''}
                       {serverKeyStatus.webhookSecretSource !== 'env' ? 'RESEND_WEBHOOK_SECRET ' : ''}
                       RESEND_FROM_EMAIL=support@motionflyai.com RESEND_UPDATES_FROM_EMAIL=no-reply@motionflyai.com
@@ -1357,7 +1780,7 @@ export function AdminMailboxTab({
                     type="text"
                     readOnly
                     value={computedWebhookUrl}
-                    className="flex-1 min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#EEF2FF]/60 px-3 text-xs font-mono text-[#141624]"
+                    className="flex-1 min-w-0 min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#EEF2FF]/60 px-3 text-xs font-mono text-[#141624]"
                   />
                   <button
                     type="button"
@@ -1375,20 +1798,20 @@ export function AdminMailboxTab({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#141624]/8">
-              <div className="flex items-center gap-2">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 pt-2 border-t border-[#141624]/8">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
                 <input
                   type="email"
                   placeholder="Test recipient email"
                   value={testToEmail}
                   onChange={(e) => setTestToEmail(e.target.value)}
-                  className="min-h-[40px] w-56 rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3 text-xs"
+                  className="min-h-[40px] w-full sm:w-56 min-w-0 rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3 text-base sm:text-xs"
                 />
                 <button
                   type="button"
                   disabled={sendingTest || savingSettings}
                   onClick={() => void handleSendTest()}
-                  className="min-h-[40px] px-3.5 rounded-xl border border-[#3730A3]/30 text-[#3730A3] hover:bg-[#EEF2FF] text-xs font-bold cursor-pointer"
+                  className="min-h-[40px] px-3.5 rounded-xl border border-[#3730A3]/30 text-[#3730A3] hover:bg-[#EEF2FF] text-xs font-bold cursor-pointer whitespace-nowrap"
                 >
                   {sendingTest ? 'Sending…' : 'Send Test'}
                 </button>
@@ -1396,7 +1819,7 @@ export function AdminMailboxTab({
                   type="button"
                   disabled={verifyingResend}
                   onClick={() => void handleVerifyResend()}
-                  className="min-h-[40px] px-3.5 rounded-xl border border-[#0D9488]/40 text-[#0F766E] hover:bg-[#F0FDFA] text-xs font-bold cursor-pointer"
+                  className="min-h-[40px] px-3.5 rounded-xl border border-[#0D9488]/40 text-[#0F766E] hover:bg-[#F0FDFA] text-xs font-bold cursor-pointer whitespace-nowrap"
                 >
                   {verifyingResend ? 'Checking…' : 'Check Key & Domain'}
                 </button>
@@ -1405,7 +1828,7 @@ export function AdminMailboxTab({
                 type="button"
                 disabled={savingSettings}
                 onClick={() => void handleSaveSettings()}
-                className="min-h-[42px] px-5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                className="w-full sm:w-auto min-h-[42px] px-5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
               >
                 {savingSettings ? 'Saving…' : 'Save Resend Settings'}
               </button>
@@ -1639,6 +2062,7 @@ export function AdminMailboxTab({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }
