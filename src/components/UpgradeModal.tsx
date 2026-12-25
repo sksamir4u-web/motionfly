@@ -650,15 +650,15 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
                     <ul className="mt-2.5 pt-2 border-t border-[#141624]/8 space-y-1 text-[11px] text-[#4E5369]">
                       <li className="flex items-center gap-1.5">
                         <Check className="h-3 w-3 text-[#0D9488] shrink-0" />
-                        <span>Video Edit</span>
+                        <span>Upload Voiceover</span>
                       </li>
                       <li className="flex items-center gap-1.5">
                         <Check className="h-3 w-3 text-[#0D9488] shrink-0" />
-                        <span>Text to Video</span>
+                        <span>Write Voiceover</span>
                       </li>
                       <li className="flex items-center gap-1.5">
                         <Check className="h-3 w-3 text-[#0D9488] shrink-0" />
-                        <span>Voice to Video</span>
+                        <span>Auto-synced captions</span>
                       </li>
                       <li className="flex items-center gap-1.5">
                         <Check className="h-3 w-3 text-[#0D9488] shrink-0" />

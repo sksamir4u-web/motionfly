@@ -258,27 +258,6 @@ const CORE_FEATURES: CoreFeatureDef[] = [
     highlightText: 'text-[#99F6E4]',
     progressBar: 'bg-[#5EEAD4]',
   },
-  {
-    id: 'raw_video',
-    index: '03',
-    label: 'AI Video Edit',
-    shortTag: 'Raw Clip Polish',
-    headline: 'Drop a raw 40s clip and export a scroll-stopping Reel',
-    summary:
-      'No timeline editing needed. Upload raw camera footage up to 40 seconds — get smart 9:16 framing, an animated opening hook banner, synced captions, progress bar, and music.',
-    points: [
-      'Auto smart 9:16 framing (blur-fit or full cover crop)',
-      'Animated AI hook banner crafted from what you say',
-      'Original audio preserved with optional ducked BGM',
-    ],
-    cta: 'Try AI Video Edit',
-    icon: Film,
-    accentColor: 'text-[#B45309]',
-    softBg: 'bg-[#FFFBEB]',
-    panelGradient: 'from-[#2E1065] via-[#5B21B6] to-[#B45309]',
-    highlightText: 'text-[#FDE68A]',
-    progressBar: 'bg-[#FCD34D]',
-  },
 ];
 
 function TextToVideoDemo() {
@@ -392,62 +371,6 @@ function AudioToVideoDemo() {
   );
 }
 
-function RawVideoEditDemo() {
-  return (
-    <div className="relative mx-auto w-full max-w-[260px] aspect-[9/14] rounded-[26px] bg-[#1E1036] p-3.5 border border-white/15 shadow-[0_24px_56px_rgba(30,16,54,0.5)] flex flex-col justify-between overflow-hidden">
-      {/* Blurred backdrop representing smart 9:16 fill */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-gradient-to-br from-[#6D28D9]/45 via-[#312E81]/35 to-[#D97706]/35 blur-xl scale-110"
-      />
-
-      {/* Top progress */}
-      <div className="relative z-10 h-1 w-full rounded-full bg-white/15 overflow-hidden">
-        <div className="h-full w-full rounded-full bg-[#FCD34D] animate-timeline-glide" />
-      </div>
-
-      {/* Animated Hook Banner */}
-      <div className="relative z-10 mt-2 rounded-lg bg-[#F59E0B] text-[#141624] px-2.5 py-1.5 text-center shadow-md animate-hook-pop">
-        <p className="text-[11px] font-extrabold leading-tight tracking-tight">
-          Stop scrolling — watch this!
-        </p>
-      </div>
-
-      {/* Framed raw video preview card */}
-      <div className="relative z-10 my-auto">
-        <div className="relative aspect-[16/10] rounded-xl overflow-hidden border border-white/25 bg-[#141624] shadow-lg">
-          <img
-            src={HERO_STUDIO_IMAGE}
-            alt="Raw horizontal video clip smartly framed inside vertical 9:16 canvas"
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-cover scale-105 animate-float-gentle"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-transparent" />
-          <div className="absolute top-1.5 right-2 text-[9px] font-bold text-[#FDE68A] tracking-wide">
-            9:16 FIT
-          </div>
-        </div>
-      </div>
-
-      {/* Bottom synced caption */}
-      <div className="relative z-10 space-y-2">
-        <div className="rounded-lg bg-black/55 backdrop-blur-sm px-2.5 py-1.5 text-center border border-white/15 animate-caption-cycle">
-          <p className="text-[11px] font-bold text-white leading-tight">
-            Hook banner + synced captions ready
-          </p>
-        </div>
-        <div className="flex items-center justify-between text-[10px] text-white/80 pt-1 border-t border-white/12">
-          <span className="inline-flex items-center gap-1">
-            <SlidersHorizontal className="h-3 w-3 text-[#FCD34D]" />
-            Auto Polish
-          </span>
-          <span className="tabular-nums">Max 40s</span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export function LandingSections({
   plans,
   samples,
@@ -523,19 +446,19 @@ export function LandingSections({
 
                 <ul className="space-y-2.5 text-sm text-white/90">
                   <li className="flex items-start gap-2.5">
-                    <Check className="h-4 w-4 text-[#5EEAD4] shrink-0 mt-0.5" strokeWidth={2.5} />
-                    <span>Text to Video — AI voice &amp; motion scenes</span>
+                    <Check className="h-4 w-4 text-[#60A5FA] shrink-0 mt-0.5" strokeWidth={2.5} />
+                    <span>Upload Final Voiceover — keep your real voice</span>
                   </li>
                   <li className="flex items-start gap-2.5">
-                    <Check className="h-4 w-4 text-[#5EEAD4] shrink-0 mt-0.5" strokeWidth={2.5} />
-                    <span>Audio to Video — keep your own voice</span>
+                    <Check className="h-4 w-4 text-[#60A5FA] shrink-0 mt-0.5" strokeWidth={2.5} />
+                    <span>Write Final Voiceover — AI narration &amp; scenes</span>
                   </li>
                   <li className="flex items-start gap-2.5">
-                    <Check className="h-4 w-4 text-[#5EEAD4] shrink-0 mt-0.5" strokeWidth={2.5} />
-                    <span>AI Video Edit — hook banner &amp; captions</span>
+                    <Check className="h-4 w-4 text-[#60A5FA] shrink-0 mt-0.5" strokeWidth={2.5} />
+                    <span>Auto-synced Hindi, Hinglish &amp; English captions</span>
                   </li>
                   <li className="flex items-start gap-2.5">
-                    <Check className="h-4 w-4 text-[#5EEAD4] shrink-0 mt-0.5" strokeWidth={2.5} />
+                    <Check className="h-4 w-4 text-[#60A5FA] shrink-0 mt-0.5" strokeWidth={2.5} />
                     <span>Full HD 1080×1920 · No watermark</span>
                   </li>
                 </ul>
@@ -662,7 +585,7 @@ export function LandingSections({
               Start Free — 40 Second Video
             </h2>
             <p className="text-sm sm:text-[15px] text-white/75 leading-relaxed">
-              Create with Text to Video, Audio to Video, or AI Video Edit right inside your
+              Upload your final voiceover or write exact spoken lines right inside your
               browser. MotionFly AI exports watermark-free Full HD 9:16 video in minutes.
             </p>
             <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -706,8 +629,8 @@ export function LandingSections({
             {
               step: '01',
               icon: Mic,
-              title: 'Choose script, audio or raw clip',
-              text: 'Type a script, upload MP3/WAV/M4A voice (up to 40s), or drop raw camera footage up to 40 seconds right inside this page.',
+              title: 'Upload or write final voiceover',
+              text: 'Upload your ready MP3/WAV/M4A voiceover (up to 40s), or write the exact spoken lines you want narrated.',
               color: 'text-[#3730A3]',
             },
             {
@@ -750,7 +673,7 @@ export function LandingSections({
             Start free. Upgrade only when you create more.
           </h2>
           <p className="text-sm text-[#4E5369]">
-            Every plan includes Text to Video, Audio to Video &amp; AI Video Edit up to 40 seconds.
+            Every plan includes Upload Final Voiceover &amp; Write Final Voiceover up to 40 seconds.
           </p>
         </Reveal>
 
@@ -803,7 +726,7 @@ export function LandingSections({
                             isPopular ? 'text-[#FDE68A]' : 'text-[#0D9488]'
                           }`}
                         />
-                        <span>Video Edit (raw clip up to {plan.maxSeconds}s)</span>
+                        <span>Upload Final Voiceover (MP3, WAV, M4A)</span>
                       </li>
                       <li className="flex items-start gap-2">
                         <Check
@@ -811,7 +734,7 @@ export function LandingSections({
                             isPopular ? 'text-[#FDE68A]' : 'text-[#0D9488]'
                           }`}
                         />
-                        <span>Text to Video (Hindi &amp; English)</span>
+                        <span>Write Final Voiceover (up to {plan.maxSeconds}s)</span>
                       </li>
                       <li className="flex items-start gap-2">
                         <Check
@@ -819,7 +742,7 @@ export function LandingSections({
                             isPopular ? 'text-[#FDE68A]' : 'text-[#0D9488]'
                           }`}
                         />
-                        <span>Voice to Video (MP3, WAV, M4A)</span>
+                        <span>Auto-synced captions &amp; music</span>
                       </li>
                       <li className="flex items-start gap-2">
                         <Check
@@ -868,7 +791,7 @@ export function LandingSections({
               Your first 40-second video is free.
             </h2>
             <p className="text-sm text-white/80">
-              Text to Video · Audio to Video · AI Video Edit — download with zero watermark.
+              Upload Final Voiceover · Write Final Voiceover — download with zero watermark.
             </p>
           </div>
           <button

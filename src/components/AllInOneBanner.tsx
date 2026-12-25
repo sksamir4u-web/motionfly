@@ -3,15 +3,14 @@ import {
   ArrowRight,
   ChevronLeft,
   ChevronRight,
-  Film,
   Layers,
   Mic,
+  PenLine,
   Play,
   Sparkles,
-  Type,
 } from 'lucide-react';
 
-export type BannerTargetTab = 'script' | 'audio' | 'raw_video';
+export type BannerTargetTab = 'audio' | 'script';
 
 interface BannerSlide {
   id: string;
@@ -30,94 +29,80 @@ interface BannerSlide {
 
 const SLIDES: BannerSlide[] = [
   {
-    id: 'all-in-one',
-    tag: 'All-in-One Studio',
-    bullets: ['Text to Video', 'Voice to Video', 'AI Video Edit'],
+    id: 'voiceover-studio',
+    tag: 'Voiceover to Video Studio',
+    bullets: ['Upload Final Voiceover', 'Write Final Voiceover', 'Full HD · 40s'],
     cta: 'Start Free',
-    tab: 'script',
+    tab: 'audio',
     icon: Layers,
-    surface: 'from-[#090F2A] via-[#1E1B5E] to-[#0B4248]',
-    glowA: 'bg-[#6366F1]/45',
-    glowB: 'bg-[#14B8A6]/40',
-    accentText: 'text-[#FDE68A]',
-    dotActive: 'bg-[#FDE68A]',
-    iconGrad: 'from-[#818CF8]/90 via-[#4F46E5]/85 to-[#0D9488]/90',
+    surface: 'from-[#05091A] via-[#0F1B4C] to-[#261458]',
+    glowA: 'bg-[#2563EB]/50',
+    glowB: 'bg-[#7C3AED]/45',
+    accentText: 'text-[#93C5FD]',
+    dotActive: 'bg-[#60A5FA]',
+    iconGrad: 'from-[#38BDF8]/95 via-[#2563EB]/90 to-[#6366F1]/95',
   },
   {
-    id: 'text-to-video',
-    tag: 'Text to Video',
-    bullets: ['Hindi & English', 'AI voice + scenes', 'Full HD · 40s'],
-    cta: 'Try Script',
-    tab: 'script',
-    icon: Type,
-    surface: 'from-[#171547] via-[#312E81] to-[#1D4ED8]',
-    glowA: 'bg-[#60A5FA]/45',
-    glowB: 'bg-[#818CF8]/40',
-    accentText: 'text-[#BFDBFE]',
-    dotActive: 'bg-[#93C5FD]',
-    iconGrad: 'from-[#60A5FA]/90 via-[#4F46E5]/90 to-[#312E81]/95',
-  },
-  {
-    id: 'audio-to-video',
-    tag: 'Voice to Video',
+    id: 'upload-voiceover',
+    tag: 'Upload Final Voiceover',
     bullets: ['MP3, WAV & M4A', 'Auto-sync captions', 'No watermark'],
     cta: 'Upload Audio',
     tab: 'audio',
     icon: Mic,
-    surface: 'from-[#092C2F] via-[#0F766E] to-[#0369A1]',
-    glowA: 'bg-[#2DD4BF]/45',
-    glowB: 'bg-[#38BDF8]/40',
-    accentText: 'text-[#99F6E4]',
-    dotActive: 'bg-[#5EEAD4]',
-    iconGrad: 'from-[#2DD4BF]/90 via-[#0D9488]/90 to-[#0284C7]/95',
+    surface: 'from-[#061028] via-[#0C2D6B] to-[#312E81]',
+    glowA: 'bg-[#38BDF8]/45',
+    glowB: 'bg-[#6366F1]/45',
+    accentText: 'text-[#BAE6FD]',
+    dotActive: 'bg-[#38BDF8]',
+    iconGrad: 'from-[#38BDF8]/95 via-[#2563EB]/90 to-[#4F46E5]/95',
   },
   {
-    id: 'ai-video-edit',
-    tag: 'AI Video Edit',
-    bullets: ['Raw clip (40s)', 'Auto hook banner', 'Smart 9:16 + BGM'],
-    cta: 'Edit Clip',
-    tab: 'raw_video',
-    icon: Film,
-    surface: 'from-[#231047] via-[#5B21B6] to-[#B45309]',
-    glowA: 'bg-[#F59E0B]/45',
-    glowB: 'bg-[#A855F7]/45',
-    accentText: 'text-[#FDE68A]',
-    dotActive: 'bg-[#FCD34D]',
-    iconGrad: 'from-[#FBBF24]/95 via-[#D97706]/90 to-[#7C3AED]/95',
+    id: 'write-voiceover',
+    tag: 'Write Final Voiceover',
+    bullets: ['Hindi & Hinglish', 'AI voice + scenes', 'Exact spoken lines'],
+    cta: 'Write Lines',
+    tab: 'script',
+    icon: PenLine,
+    surface: 'from-[#110B2E] via-[#2E1065] to-[#1D4ED8]',
+    glowA: 'bg-[#8B5CF6]/50',
+    glowB: 'bg-[#3B82F6]/45',
+    accentText: 'text-[#DDD6FE]',
+    dotActive: 'bg-[#A78BFA]',
+    iconGrad: 'from-[#A78BFA]/95 via-[#6366F1]/90 to-[#2563EB]/95',
   },
 ];
 
 function MiniGlossGraphic({ id }: { id: string }) {
-  if (id === 'all-in-one') {
+  if (id === 'voiceover-studio') {
     return (
       <div className="relative flex items-center gap-1.5 select-none shrink-0" aria-hidden="true">
-        <span className="h-9 w-9 rounded-xl bg-white/18 backdrop-blur-md border border-white/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.5)] flex items-center justify-center animate-float-stagger">
-          <Type className="h-4 w-4 text-[#BFDBFE]" />
+        <span className="h-9 w-9 rounded-xl bg-white/15 backdrop-blur-md border border-[#60A5FA]/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.45)] flex items-center justify-center animate-float-stagger">
+          <Mic className="h-4 w-4 text-[#93C5FD]" />
         </span>
         <span
-          className="h-10 w-10 rounded-xl bg-[#FDE68A]/25 backdrop-blur-md border border-white/40 shadow-[inset_0_1px_0_rgba(255,255,255,0.65)] flex items-center justify-center animate-float-stagger"
+          className="h-10 w-10 rounded-xl bg-[#6366F1]/35 backdrop-blur-md border border-white/40 shadow-[inset_0_1px_0_rgba(255,255,255,0.65)] flex items-center justify-center animate-float-stagger"
           style={{ animationDelay: '0.5s' }}
         >
-          <Play className="h-4 w-4 text-[#FDE68A] fill-[#FDE68A]" />
+          <Play className="h-4 w-4 text-white fill-white" />
         </span>
         <span
-          className="h-9 w-9 rounded-xl bg-white/18 backdrop-blur-md border border-white/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.5)] flex items-center justify-center animate-float-stagger"
+          className="h-9 w-9 rounded-xl bg-white/15 backdrop-blur-md border border-[#A78BFA]/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.45)] flex items-center justify-center animate-float-stagger"
           style={{ animationDelay: '1s' }}
         >
-          <Film className="h-4 w-4 text-[#FCD34D]" />
+          <PenLine className="h-4 w-4 text-[#DDD6FE]" />
         </span>
       </div>
     );
   }
 
-  if (id === 'audio-to-video') {
+  if (id === 'upload-voiceover') {
     const heights = [0.45, 0.95, 0.6, 1, 0.55, 0.85, 0.4];
     return (
-      <div className="flex items-center gap-[3px] h-8 px-2.5 rounded-xl bg-white/14 backdrop-blur-md border border-white/25 shrink-0" aria-hidden="true">
+      <div className="flex items-center gap-[3px] h-8 px-2.5 rounded-xl bg-white/12 backdrop-blur-md border border-[#38BDF8]/30 shrink-0" aria-hidden="true">
         {heights.map((h, i) => (
           <span
             key={i}
-            className="w-[3px] rounded-full bg-gradient-to-t from-[#2DD4BF] to-white animate-wave-bar"
+            className="w-[3px] rounded-full bg-gradient-to-t from-[#38BDF8] to-white animate-wave-bar"
             style={{
               height: `${Math.round(h * 100)}%`,
               animationDelay: `${i * 0.09}s`,
@@ -129,23 +114,15 @@ function MiniGlossGraphic({ id }: { id: string }) {
     );
   }
 
-  if (id === 'text-to-video') {
-    return (
-      <div className="w-24 px-2.5 py-2 rounded-xl bg-white/14 backdrop-blur-md border border-white/25 space-y-1.5 shrink-0" aria-hidden="true">
-        <div className="flex items-center justify-between text-[9px] font-bold text-[#BFDBFE]">
-          <Sparkles className="h-3 w-3" />
-          <span>9:16</span>
-        </div>
-        <div className="h-1.5 w-full rounded-full bg-white/25 overflow-hidden">
-          <div className="h-full w-full bg-[#93C5FD] rounded-full animate-timeline-glide" />
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="px-2.5 py-1.5 rounded-xl bg-[#F59E0B] text-[#141624] text-[10px] font-extrabold shadow animate-hook-pop whitespace-nowrap shrink-0" aria-hidden="true">
-      Hook + 9:16 Fit
+    <div className="w-24 px-2.5 py-2 rounded-xl bg-white/12 backdrop-blur-md border border-[#A78BFA]/30 space-y-1.5 shrink-0" aria-hidden="true">
+      <div className="flex items-center justify-between text-[9px] font-bold text-[#DDD6FE]">
+        <Sparkles className="h-3 w-3" />
+        <span>9:16</span>
+      </div>
+      <div className="h-1.5 w-full rounded-full bg-white/20 overflow-hidden">
+        <div className="h-full w-full bg-gradient-to-r from-[#60A5FA] to-[#A78BFA] rounded-full animate-timeline-glide" />
+      </div>
     </div>
   );
 }
@@ -179,7 +156,7 @@ export function AllInOneBanner({ onSelectMode }: AllInOneBannerProps) {
 
   return (
     <div
-      className="w-full max-w-5xl mx-auto px-3 sm:px-6 pt-2.5 sm:pt-3.5"
+      className="w-full max-w-5xl mx-auto px-3 sm:px-6 pt-3 sm:pt-4"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       onFocus={() => setPaused(true)}
@@ -188,13 +165,13 @@ export function AllInOneBanner({ onSelectMode }: AllInOneBannerProps) {
       <div
         role="region"
         aria-roledescription="carousel"
-        aria-label="MotionFly AI platform capabilities"
-        className={`relative overflow-hidden rounded-2xl bg-gradient-to-r ${slide.surface} text-white ring-1 ring-inset ring-white/25 shadow-[0_12px_32px_rgba(15,23,42,0.2)] transition-all duration-500`}
+        aria-label="MotionFly AI voiceover studio capabilities"
+        className={`relative overflow-hidden rounded-2xl bg-gradient-to-r ${slide.surface} text-white ring-1 ring-inset ring-white/20 shadow-[0_14px_38px_rgba(2,6,23,0.45)] transition-all duration-500`}
       >
         {/* Glossy upper glass reflection */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/18 via-white/4 to-transparent"
+          className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/14 via-white/4 to-transparent"
         />
 
         {/* Ambient moving glow orbs */}
@@ -211,12 +188,11 @@ export function AllInOneBanner({ onSelectMode }: AllInOneBannerProps) {
         {/* Subtle glossy sheen sweep */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 left-0 w-1/4 bg-gradient-to-r from-transparent via-white/14 to-transparent animate-gloss-sweep"
+          className="pointer-events-none absolute inset-y-0 left-0 w-1/4 bg-gradient-to-r from-transparent via-white/12 to-transparent animate-gloss-sweep"
         />
 
         {/* Compact Slim Banner Body */}
         <div className="relative z-10 px-3 py-2.5 sm:px-5 sm:py-3 flex items-center justify-between gap-2.5 sm:gap-4">
-          {/* Clickable Left Zone: Glossy Icon + Title + Bullet Points */}
           <button
             key={slide.id}
             type="button"
@@ -243,32 +219,26 @@ export function AllInOneBanner({ onSelectMode }: AllInOneBannerProps) {
                 </span>
               </div>
 
-              {/* Clean short bullet points (slim on mobile & desktop) */}
-              <ul className="flex flex-wrap items-center gap-x-2.5 gap-y-0 text-[11px] sm:text-[12px] text-white/88 font-medium leading-tight">
+              <div className="flex flex-wrap items-center gap-x-2 text-[11px] sm:text-[12px] text-white/85 font-medium leading-tight">
                 {slide.bullets.map((pt, i) => (
-                  <li key={pt} className="inline-flex items-center gap-1 whitespace-nowrap">
-                    <span
-                      className={`h-1 w-1 rounded-full shrink-0 ${slide.dotActive}`}
-                      aria-hidden="true"
-                    />
-                    <span className={i === 2 ? 'hidden min-[380px]:inline' : ''}>{pt}</span>
-                  </li>
+                  <span key={pt} className={`inline-flex items-center gap-1.5 whitespace-nowrap ${i === 2 ? 'hidden min-[390px]:inline-flex' : ''}`}>
+                    {i > 0 && <span aria-hidden="true" className="text-white/40">·</span>}
+                    <span>{pt}</span>
+                  </span>
                 ))}
-              </ul>
+              </div>
             </div>
           </button>
 
-          {/* Compact Animated Graphic (tablet/desktop only) */}
           <div className="hidden md:flex items-center">
             <MiniGlossGraphic key={slide.id} id={slide.id} />
           </div>
 
-          {/* Right Controls: Slim CTA + Dots + Arrows */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => onSelectMode(slide.tab)}
-              className="hidden sm:inline-flex min-h-[34px] px-3.5 rounded-xl bg-white hover:bg-[#F8F9FC] text-[#141624] text-xs font-extrabold items-center gap-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_6px_16px_rgba(0,0,0,0.2)] transition-transform duration-200 hover:-translate-y-0.5 cursor-pointer whitespace-nowrap"
+              className="hidden sm:inline-flex min-h-[34px] px-3.5 rounded-xl bg-white hover:bg-[#F8FAFC] text-[#0B1126] text-xs font-extrabold items-center gap-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_6px_16px_rgba(0,0,0,0.22)] transition-transform duration-200 hover:-translate-y-0.5 cursor-pointer whitespace-nowrap"
             >
               {slide.cta}
               <ArrowRight className="h-3.5 w-3.5" />
@@ -316,7 +286,6 @@ export function AllInOneBanner({ onSelectMode }: AllInOneBannerProps) {
           </div>
         </div>
 
-        {/* Hairline bottom auto-advance progress bar */}
         {!paused && (
           <div
             key={`${slide.id}-${index}`}

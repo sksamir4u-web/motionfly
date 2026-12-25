@@ -312,30 +312,38 @@ function AppShell() {
         <main className="flex-1 w-full">
           {activePage === 'home' && (
             <div className="space-y-14 sm:space-y-20">
-              {/* Ultra-slim All-in-One Banner Slider at the very top */}
-              <div className="space-y-0">
-                <AllInOneBanner
-                  onSelectMode={(tab) => {
-                    setTabOverride({ tab, nonce: Date.now() });
-                    document.getElementById('studio')?.scrollIntoView({ behavior: 'smooth' });
-                  }}
+              {/* Deep Navy Glossy Voiceover Studio Stage */}
+              <div className="relative overflow-hidden bg-gradient-to-b from-[#050919] via-[#091230] to-[#0D1436] text-white sm:mx-3 lg:mx-6 sm:mt-3 sm:rounded-[32px] border-b sm:border border-white/10 shadow-[0_28px_72px_rgba(5,9,25,0.42)]">
+                {/* Ambient electric blue & violet-indigo glow orbs */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -top-28 -left-20 h-[340px] w-[340px] rounded-full bg-[#2563EB]/28 blur-[100px]"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-16 -right-24 h-[380px] w-[380px] rounded-full bg-[#7C3AED]/26 blur-[110px]"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -bottom-24 left-1/2 -translate-x-1/2 h-[220px] w-[520px] rounded-full bg-[#4F46E5]/20 blur-[90px]"
                 />
 
-                {/* Studio Tool ALWAYS at the very top on Mobile and embedded in the Hero on Desktop */}
-                <section className="relative overflow-hidden px-4 pt-5 pb-10 sm:pt-8 sm:pb-14">
-                  {/* Soft decorative gradient aura */}
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[760px] h-[360px] rounded-full bg-gradient-to-r from-[#4F46E5]/12 via-[#0D9488]/10 to-[#F59E0B]/12 blur-3xl"
+                <div className="relative z-10">
+                  <AllInOneBanner
+                    onSelectMode={(tab) => {
+                      setTabOverride({ tab, nonce: Date.now() });
+                      document.getElementById('studio')?.scrollIntoView({ behavior: 'smooth' });
+                    }}
                   />
-                  <div className="relative z-10">
+
+                  <section className="relative px-3.5 sm:px-6 pt-6 pb-10 sm:pt-9 sm:pb-14">
                     <StudioComposer
                       tabOverride={tabOverride}
                       onOpenUpgrade={(reason) => openUpgrade(reason, 'pro')}
                       onOpenVideos={() => navigate('videos')}
                     />
-                  </div>
-                </section>
+                  </section>
+                </div>
               </div>
 
               {/* Full Colorful Animated Landing Page directly below the Studio Tool */}
