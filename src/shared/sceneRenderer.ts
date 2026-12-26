@@ -1,3 +1,4 @@
+import {shot,arrive,decorate,references} from './director.ts';
 import {propAt,paintProp} from './props.ts';
 import {performer,setDesign} from './actors.ts';
 import { cueAt, motionCues, sceneIndex } from './motionCues.ts';
@@ -14,6 +15,7 @@ import {
 import { DEFAULT_PALETTES, splitGraphemes } from './deterministicPlanner.ts';
 
 export interface RenderOptions {
+  directorArt?:HTMLImageElement|null;
   width: number;
   height: number;
   showCaptions?: boolean;
@@ -1634,6 +1636,13 @@ export function renderFrame(
   const layout=(seed+cut*5+Math.floor(cut/3))%4;
   const paper=plan.scenes[cut]?.beats && (cut+seed)%5===2 && isDarkHex(base.bg);
   const palette = (plan.creative?.topic==='cinema'||(plan.creative?.topic==='product'&&productImage))?{...base,bg:'#10142f',ink:'#ffffff',accent:'#4537af',accentSecondary:'#ffce84'}:paper ? {...base,bg:'#f6f4ff',surface:'#ffffff',bgAccent:'#dee6ff',ink:'#11132b',accent:'#5231ec',muted:'#323459'} : {...base,ink:isDarkHex(base.bg)?'#fffcfa':'#11132b'};
+  const rule=plan.direction;
+  const ref=references[seed%references.length];
+  const tint=rule?.bg??(paper?ref[1]:ref[0]);
+  if(plan.scenes[cut]?.beats && (rule?.bg||isDarkHex(tint)===isDarkHex(palette.bg))){
+    palette.bg=tint;palette.bgAccent=tint;palette.ink=isDarkHex(tint)?'#ffffff':'#10142a';
+  }
+  if(rule?.accent)palette.accentSecondary=rule.accent;
   const timeMs = Math.max(0, Math.min(plan.durationMs, rawTimeMs));
 
   ctx.save();
@@ -1685,9 +1694,9 @@ export function renderFrame(
     const reveal=easeOutCubic(clamp01(age/420));
     const beatNo=phrase?plan.captions.indexOf(phrase):activeIdx;
     const phase=(beatNo+seed)%3;
-    const color=product?'#ffd39c':'#7fffe1';
+    const color=rule?.accent??(product?'#ffd39c':'#7fffe1');
     const sky=ctx.createLinearGradient(0,0,470,960);
-    sky.addColorStop(0,product?'#130812':'#0b0d29');
+    sky.addColorStop(0,rule?.bg&&isDarkHex(rule.bg)?rule.bg:product?'#130812':'#0b0d29');
     sky.addColorStop(.54,product?'#6e182e':'#63397e');
     sky.addColorStop(1,'#070913');
     ctx.fillStyle=sky;ctx.fillRect(0,0,540,960);
@@ -1836,8 +1845,12 @@ export function renderFrame(
     const spoken=(plan.motionWords?.length?plan.motionWords:plan.words)?.filter(v=>v.startMs>=(phrase?.startMs??scene.startMs) && v.startMs<(phrase?.endMs??scene.endMs))??[];
     const active=spoken.filter(v=>v.startMs<=timeMs).at(-1);
     const relevant=phrase && cue && cue.ms>=phrase.startMs && cue.ms<phrase.endMs;
-    const prop=propAt(spoken,timeMs);
-    const hero=prop?.kind || (relevant && cue.motif);
+    const anchor=rule?.keyword?spoken.find(v=>v.startMs<=timeMs && v.word.toLowerCase().includes(rule.keyword.toLowerCase())):undefined;
+    const override=rule && (anchor||(!rule.keyword && !relevant));
+    const prop=override && rule.object!=='auto'?{kind:rule.object,word:anchor?.word??'',ms:anchor?.startMs??scene.startMs}:propAt(spoken,timeMs);
+    const art=anchor && opts.directorArt;
+    const move=shot(seed,phrase?plan.captions.indexOf(phrase):cut,rule,calm);
+    const hero=art || prop?.kind || (relevant && cue.motif);
     const presenter=!hero && !!plan.creative;
     const actorPose=beat?.pose??(/[?？]/.test(phrase?.text??'')?'think':
       plan.creative?.topic==='technology'?'type':plan.creative?.topic==='motivation' && last?'celebrate':
@@ -1849,7 +1862,7 @@ export function renderFrame(
     }
     const press=active && /^(click|tap|क्लिक|टैप)/iu.test(active.word);
     const label=phrase ? (relevant && beat?.label || phrase.text) : '';
-    const elapsed=prop?timeMs-prop.ms:cue?timeMs-cue.ms:age;
+    const elapsed=art&&anchor?timeMs-anchor.startMs:prop?timeMs-prop.ms:cue?timeMs-cue.ms:age;
     const side=(activeIdx+seed)%2?1:-1;
     ctx.save();
     ctx.translate(w/2,h*(flipped ? .325:.434));
@@ -1857,6 +1870,8 @@ export function renderFrame(
     const spring=(v:number)=>1-Math.exp(-v/94)*Math.cos(v/82);
     const impact=calm?easeOutCubic(clamp01(elapsed/350)):spring(elapsed);
     ctx.scale(zoom,zoom);
+    decorate(ctx,move.stage,age,isDarkHex(palette.bg)?hot:palette.accent);
+    arrive(ctx,move.entry,hero?elapsed:age,move.duration);
     if(hero){
       ctx.save();
       ctx.translate(0,flipped?0:22);
@@ -1891,7 +1906,7 @@ export function renderFrame(
         performer(ctx,seed,'celebrate',timeMs,voiceEnergy,'motivation');ctx.restore();
         ctx.translate(96,33);ctx.scale(.46,.46);
       }
-      if(prop)paintProp(ctx,prop,timeMs,side);
+      if(art){const s=Math.min(320/art.naturalWidth,237/art.naturalHeight);ctx.drawImage(art,-art.naturalWidth*s/2,-art.naturalHeight*s/2,art.naturalWidth*s,art.naturalHeight*s)}else if(prop)paintProp(ctx,prop,timeMs,side);
       else if(relevant && cue.motif)illustrate(ctx,cue.motif,elapsed,voiceEnergy,hot,cue.variation,cue.word);
     }else if(presenter){
       const actorArrival=easeOutCubic(clamp01(age/300));

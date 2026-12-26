@@ -1,3 +1,4 @@
+import {loadDirection} from '../lib/directorApi.ts';
 import { exportWithCloud } from '../engine/cloudExport.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -1095,6 +1096,8 @@ export function StudioComposer({
         throw new Error(planParsed.data?.message || 'Unable to prepare your chosen subtitles. Please retry.');
       }
 
+      const direction=await loadDirection(plan.creative?.topic??'general',activeText||plan.motionWords?.map(v=>v.word).join(' ')||plan.captions.map(c=>c.text).join(' '));
+      if(direction) plan={...plan,direction};
       setResultPlan(plan);
       setResultVoiceBuffer(voiceBuf);
 

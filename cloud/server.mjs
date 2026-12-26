@@ -6,7 +6,7 @@ import {getFirestore} from 'firebase-admin/firestore';
 import {render} from './render.mjs';
 import {reserve,settle} from './limits.mjs';
 import {z} from 'zod';
-import {ScenePlanSchema} from '../src/shared/sceneSchema.ts';
+import {DirectorSchema,ScenePlanSchema} from '../src/shared/sceneSchema.ts';
 
 const authProjectId = process.env.AUTH_PROJECT || process.env.QUOTA_PROJECT || 'motionfly-render';
 const auth=getAuth(initializeApp({projectId: authProjectId},'identity'));
@@ -23,13 +23,44 @@ const schema=z.object({plan:ScenePlanSchema,logoUrl:picture,productImageUrl:pict
 const read=multer({limits:{fileSize:30*1024*1024,fieldSize:11*1024*1024,files:2,fields:1,parts:4}})
   .fields([{name:'video',maxCount:1},{name:'voice',maxCount:1}]);
 api.get('/health',(_,res)=>res.send('ready'));
-api.use('/render',(req,res,next)=>{
+api.use(['/render','/director'],(req,res,next)=>{
   if(!origins.includes(req.headers.origin)) return res.sendStatus(403);
   res.set({'Access-Control-Allow-Origin':req.headers.origin,'Vary':'Origin',
     'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Authorization, Content-Type',
     'Access-Control-Max-Age':'3600','Cache-Control':'no-store'});
   if(req.method==='OPTIONS') return res.sendStatus(204);
   next();
+});
+// Persist bounded, declarative profiles only. Never store uploaded samples or prompts.
+const settings=db.doc('directorSettings/live');
+api.use('/director',async(req,res,next)=>{
+  let user;
+  try{
+    user=await auth.verifyIdToken((req.headers.authorization||'').replace(/^Bearer /,''));
+    if(!user.email_verified)return res.sendStatus(403);
+  }catch{return res.sendStatus(401);}
+  try{
+    if(req.method!=='GET' && user.email!=='motionflyai@gmail.com' &&
+       (authProjectId!==(process.env.QUOTA_PROJECT||'motionfly-render') || !(await db.collection('admins').doc(user.uid).get()).exists))return res.sendStatus(403);
+    next();
+  }catch{return res.sendStatus(503);}
+});
+api.get('/director',async(req,res)=>{
+  const doc=await settings.get();
+  res.json({rules:DirectorSchema.parse(doc.get('rules')??[]),version:doc.get('version')??0});
+});
+api.post('/director',express.json({limit:'550kb'}),async(req,res)=>{
+  const input=z.object({rules:DirectorSchema,version:z.number().int().nonnegative()}).strict().safeParse(req.body);
+  if(!input.success)return res.sendStatus(400);
+  const {rules,version}=input.data;
+  const saved=await db.runTransaction(async tx=>{
+    const doc=await tx.get(settings);
+    if((doc.get('version')??0)!==version)return false;
+    tx.set(settings,{rules,version:version+1,updatedAt:new Date()});
+    return true;
+  });
+  if(!saved)return res.sendStatus(409);
+  res.json({rules,version:version+1});
 });
 api.post('/render',async(req,res,next)=>{
   try{
