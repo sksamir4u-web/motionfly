@@ -50,16 +50,20 @@ import {
   type EmailSettingsPublic,
   type FeatureVideosSettings,
   type PaymentGatewayMode,
+  type ReferralRecord,
   type SampleVideo,
+  type SiteTrafficStats,
   type SubscriptionOrder,
   type SubscriptionPlan,
   type SupportTicket,
   type TrialRequest,
   type UserProfile,
+  type WithdrawalRequest,
 } from '../lib/defaults.ts';
 import { playNotificationChime, showBrowserNotification } from '../lib/notify.ts';
 import type { StylePreset } from '../shared/sceneSchema.ts';
 import { AdminFaqsTab, AdminMailboxTab, AdminTicketsTab, isDeletedEmail } from './AdminMailAndSupport.tsx';
+import { AdminReferralsTab } from './AdminReferralsTab.tsx';
 
 function toCloudinaryFramePoster(url: string | undefined | null): string {
   if (!url) return '';
@@ -71,7 +75,7 @@ function toCloudinaryFramePoster(url: string | undefined | null): string {
   return withFrame.replace(/\.(mp4|webm|mov|m4v)(\?.*)?$/i, '.jpg$2');
 }
 
-type AdminTab = 'director' | 'overview' | 'users' | 'subscriptions' | 'payments' | 'plans' | 'samples' | 'messages' | 'tickets' | 'faqs';
+type AdminTab = 'director' | 'overview' | 'users' | 'referrals' | 'subscriptions' | 'payments' | 'plans' | 'samples' | 'messages' | 'tickets' | 'faqs';
 
 function slugifyId(input: string, fallbackPrefix: string): string {
   const clean = input
@@ -116,6 +120,9 @@ export function AdminPanel() {
   const [ticketsError, setTicketsError] = useState<string | null>(null);
   const [emails, setEmails] = useState<EmailRecord[]>([]);
   const [emailsLoaded, setEmailsLoaded] = useState(false);
+  const [traffic, setTraffic] = useState<SiteTrafficStats>({ totalVisits: 0, checkoutStarts: 0, paidConversions: 0 });
+  const [referrals, setReferrals] = useState<ReferralRecord[]>([]);
+  const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>([]);
   const [liveAdminAlert, setLiveAdminAlert] = useState<{
     tab: AdminTab;
     title: string;
@@ -372,6 +379,39 @@ export function AdminPanel() {
           console.error('Admin emails error:', err);
           setEmailsLoaded(true);
         }
+      ),
+      onSnapshot(
+        doc(db, 'siteStats', 'traffic'),
+        (snap) => {
+          if (snap.exists()) {
+            const d = snap.data() as Partial<SiteTrafficStats>;
+            setTraffic({
+              totalVisits: typeof d.totalVisits === 'number' ? d.totalVisits : 0,
+              checkoutStarts: typeof d.checkoutStarts === 'number' ? d.checkoutStarts : 0,
+              paidConversions: typeof d.paidConversions === 'number' ? d.paidConversions : 0,
+              updatedAt: d.updatedAt ?? null,
+            });
+          }
+        },
+        (err) => console.error('Admin traffic error:', err)
+      ),
+      onSnapshot(
+        query(collection(db, 'referrals'), limit(200)),
+        (snap) => {
+          const rows = snap.docs.map((d) => d.data() as ReferralRecord);
+          rows.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+          setReferrals(rows);
+        },
+        (err) => console.error('Admin referrals error:', err)
+      ),
+      onSnapshot(
+        query(collection(db, 'withdrawalRequests'), limit(200)),
+        (snap) => {
+          const rows = snap.docs.map((d) => d.data() as WithdrawalRequest);
+          rows.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+          setWithdrawals(rows);
+        },
+        (err) => console.error('Admin withdrawals error:', err)
       ),
     ];
 
@@ -1231,18 +1271,44 @@ export function AdminPanel() {
   };
 
   const pendingOrdersCount = orders.filter((o) => o.status === 'pending').length;
-  const pendingTrials = trialRequests.filter((r) => r.status === 'pending');
+  const activeOrders = orders.filter((o) => o.status === 'active');
+  const paidUserIds = new Set(activeOrders.map((o) => o.userId));
+  const paidUsersCount = users.filter(
+    (u) =>
+      Boolean(u.hasPaidPlan) ||
+      paidUserIds.has(u.uid) ||
+      (u.creditsRemaining || 0) > 0 ||
+      (u.totalVideosCreated || 0) > 0
+  ).length;
+  const totalVisits = Math.max(traffic.totalVisits, users.length, paidUsersCount);
+  const checkoutStarts = Math.max(traffic.checkoutStarts, paidUsersCount);
+  const conversionRate = totalVisits > 0 ? ((paidUsersCount / totalVisits) * 100).toFixed(1) : '0.0';
+  const totalRevenueInr =
+    activeOrders.length > 0
+      ? activeOrders.reduce((s, o) => s + (o.priceInr || 0), 0)
+      : paidUsersCount * 399;
+  const pendingWithdrawalsCount = withdrawals.filter((w) => w.status === 'pending').length;
+  const pendingWithdrawalsSum = withdrawals
+    .filter((w) => w.status === 'pending')
+    .reduce((s, w) => s + (w.amountInr || 0), 0);
+  const paidWithdrawalsSum = withdrawals
+    .filter((w) => w.status === 'paid')
+    .reduce((s, w) => s + (w.amountInr || 0), 0);
   const unreadTicketsCount = tickets.filter((t) => t.unreadForAdmin && t.lastSender === 'user').length;
   const unreadInboxCount = emails.filter((e) => !isDeletedEmail(e) && e.folder === 'inbox' && !e.read).length;
 
   const tabs: Array<{ id: AdminTab; label: string; icon: typeof Users }> = [
-    { id: 'overview', label: 'Overview', icon: Database },
+    { id: 'overview', label: 'Analytics', icon: Database },
+    { id: 'users', label: `Paid Users (${paidUsersCount}/${users.length})`, icon: Users },
     {
-      id: 'users',
-      label: pendingTrials.length > 0 ? `Users (${users.length}) · ${pendingTrials.length} Trial` : `Users (${users.length})`,
-      icon: Users,
+      id: 'referrals',
+      label:
+        pendingWithdrawalsCount > 0
+          ? `Referrals & Wallet (${pendingWithdrawalsCount} Req)`
+          : 'Referrals & Wallet',
+      icon: Gift,
     },
-    { id: 'subscriptions', label: `Orders (${pendingOrdersCount})`, icon: CreditCard },
+    { id: 'subscriptions', label: `Orders (${activeOrders.length})`, icon: CreditCard },
     { id: 'payments', label: 'Payments', icon: Settings2 },
     { id: 'plans', label: `Plans (${plans.length})`, icon: ShieldCheck },
     { id: 'samples', label: `Samples (${samples.length})`, icon: Film },
@@ -1387,249 +1453,289 @@ export function AdminPanel() {
       </div>
 
       {tab === 'overview' && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          {[
-            { label: 'Total Users', value: users.length, color: 'text-[#141624]' },
-            {
-              label: 'Videos Generated',
-              value: users.reduce((sum, u) => sum + (u.totalVideosCreated || 0), 0),
-              color: 'text-[#0D9488]',
-            },
-            { label: 'Pending Orders', value: pendingOrdersCount, color: 'text-[#B45309]' },
-            { label: 'Active Plan', value: '₹9/vid', color: 'text-[#3730A3]' },
-          ].map((stat) => (
-            <div key={stat.label} className="bg-white rounded-2xl border border-[#141624]/10 p-5">
-              <p className="text-xs text-[#4E5369]">{stat.label}</p>
-              <p className={`font-display text-3xl font-extrabold tabular-nums mt-1 ${stat.color}`}>
-                {stat.value}
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
+            {[
+              { label: 'Website Visits', value: totalVisits.toLocaleString('en-IN'), sub: 'Unique sessions', color: 'text-[#141624]' },
+              { label: 'Paid Users (Plans Sold)', value: paidUsersCount, sub: `${users.length} total accounts`, color: 'text-[#3730A3]' },
+              { label: 'Conversion Rate', value: `${conversionRate}%`, sub: 'Visits → Paid Plan', color: 'text-[#0D9488]' },
+              { label: 'Total Revenue', value: `₹${totalRevenueInr.toLocaleString('en-IN')}`, sub: `${activeOrders.length} active orders`, color: 'text-[#059669]' },
+              { label: 'Referral Payouts', value: `₹${pendingWithdrawalsSum}`, sub: `Pending · ₹${paidWithdrawalsSum} paid`, color: 'text-[#B45309]' },
+            ].map((stat) => (
+              <div key={stat.label} className="bg-white rounded-2xl border border-[#141624]/10 p-4 sm:p-5">
+                <p className="text-xs text-[#4E5369]">{stat.label}</p>
+                <p className={`font-display text-2xl sm:text-3xl font-extrabold tabular-nums mt-1 ${stat.color}`}>
+                  {stat.value}
+                </p>
+                <p className="text-[11px] text-[#737890] mt-1">{stat.sub}</p>
+              </div>
+            ))}
+          </div>
+
+          {/* Visual Conversion Funnel */}
+          <div className="bg-white rounded-2xl border border-[#141624]/10 p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display text-lg font-extrabold text-[#141624]">
+                  Sales Conversion Funnel
+                </h2>
+                <p className="text-xs text-[#4E5369]">
+                  Website Visits → Checkout Started → Plan Purchased (₹399 Creator Pack)
+                </p>
+              </div>
+              {pendingWithdrawalsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setTab('referrals')}
+                  className="min-h-[36px] px-3 rounded-xl bg-[#FFFBEB] border border-[#F59E0B]/40 text-[#92400E] text-xs font-bold cursor-pointer"
+                >
+                  {pendingWithdrawalsCount} Withdrawal Request{pendingWithdrawalsCount === 1 ? '' : 's'} →
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-3">
+              {[
+                {
+                  label: 'Website Visits',
+                  count: totalVisits,
+                  pct: 100,
+                  barColor: 'from-[#2563EB] to-[#4F46E5]',
+                },
+                {
+                  label: 'Checkout Started',
+                  count: checkoutStarts,
+                  pct: totalVisits > 0 ? Math.min(100, Math.round((checkoutStarts / totalVisits) * 100)) : 0,
+                  barColor: 'from-[#6366F1] to-[#8B5CF6]',
+                },
+                {
+                  label: 'Plan Purchased (₹399)',
+                  count: paidUsersCount,
+                  pct: totalVisits > 0 ? Math.min(100, Math.round((paidUsersCount / totalVisits) * 100)) : 0,
+                  barColor: 'from-[#10B981] to-[#0D9488]',
+                },
+              ].map((step) => (
+                <div key={step.label} className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-[#141624]">{step.label}</span>
+                    <span className="font-semibold text-[#4E5369] tabular-nums">
+                      {step.count.toLocaleString('en-IN')} ({step.pct}%)
+                    </span>
+                  </div>
+                  <div className="h-3 w-full rounded-full bg-[#F1F5F9] overflow-hidden">
+                    <div
+                      className={`h-full rounded-full bg-gradient-to-r ${step.barColor} transition-all duration-500`}
+                      style={{ width: `${Math.max(step.count > 0 ? 4 : 0, step.pct)}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="grid sm:grid-cols-3 gap-3 pt-2 border-t border-[#141624]/8 text-xs text-[#4E5369]">
+              <p>
+                Total Videos Generated:{' '}
+                <strong className="text-[#141624] tabular-nums">
+                  {users.reduce((sum, u) => sum + (u.totalVideosCreated || 0), 0)}
+                </strong>
+              </p>
+              <p>
+                Total Referrals Credited:{' '}
+                <strong className="text-[#059669] tabular-nums">{referrals.length}</strong>
+              </p>
+              <p>
+                Pending Orders:{' '}
+                <strong className="text-[#B45309] tabular-nums">{pendingOrdersCount}</strong>
               </p>
             </div>
-          ))}
+          </div>
         </div>
       )}
 
       {tab === 'users' && (
         <div className="space-y-4">
-          {pendingTrials.length > 0 && (
-            <div className="rounded-2xl border border-[#F59E0B]/35 bg-[#FFFBEB]/80 p-4 sm:p-5 space-y-3">
-              <div className="flex items-center gap-2 text-sm font-extrabold text-[#92400E]">
-                <Gift className="h-4.5 w-4.5 text-[#D97706]" />
-                <span>Bonus Trial Video Requests ({pendingTrials.length})</span>
-              </div>
-              <div className="space-y-2.5">
-                {pendingTrials.map((reqItem) => {
-                  const busy = busyTrialId === reqItem.id;
-                  return (
-                    <div
-                      key={reqItem.id}
-                      className="rounded-xl bg-white border border-[#FCD34D]/60 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-bold text-sm text-[#141624]">{reqItem.userName || 'Creator'}</span>
-                          <span className="text-xs text-[#737890]">{reqItem.userEmail}</span>
-                          <span
-                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1 ${
-                              reqItem.notificationsEnabled
-                                ? 'bg-[#F0FDFA] text-[#0F766E]'
-                                : 'bg-[#F1F5F9] text-[#475569]'
-                            }`}
-                          >
-                            <Bell className="h-2.5 w-2.5" />
-                            {reqItem.notificationsEnabled ? 'Alerts Allowed' : 'Email Only'}
-                          </span>
-                        </div>
-                        <p className="text-xs text-[#92400E] font-medium">
-                          Note: {reqItem.note} · {formatTimestamp(reqItem.createdAt)}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleApproveTrialRequest(reqItem)}
-                          className="min-h-[38px] px-3.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-60 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
-                        >
-                          {busy ? 'Adding…' : '+1 Credit & Send Congrats Mail'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleDeclineTrialRequest(reqItem)}
-                          className="min-h-[38px] px-3 rounded-xl border border-[#141624]/15 bg-white hover:bg-[#FEF2F2] text-[#737890] hover:text-[#B91C1C] text-xs font-semibold cursor-pointer"
-                        >
-                          Decline
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
           <div className="bg-white rounded-2xl border border-[#141624]/10 overflow-x-auto">
             <table className="w-full text-sm text-left min-w-[780px]">
-            <thead>
-              <tr className="border-b border-[#141624]/8 text-xs text-[#737890]">
-                <th className="py-3 px-4 font-medium">User</th>
-                <th className="py-3 px-4 font-medium">Free Video</th>
-                <th className="py-3 px-4 font-medium">Plan</th>
-                <th className="py-3 px-4 font-medium">Credits</th>
-                <th className="py-3 px-4 font-medium">Videos Made</th>
-                <th className="py-3 px-4 font-medium">Joined</th>
-                <th className="py-3 px-4 font-medium">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#141624]/6">
-              {users.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-8 text-center text-sm text-[#4E5369]">
-                    {isAdmin
-                      ? 'No user records yet.'
-                      : 'Sign in as motionflyai@gmail.com in the bottom-left sidebar to load registered users.'}
-                  </td>
+              <thead>
+                <tr className="border-b border-[#141624]/8 text-xs text-[#737890]">
+                  <th className="py-3 px-4 font-medium">User</th>
+                  <th className="py-3 px-4 font-medium">Plan Status</th>
+                  <th className="py-3 px-4 font-medium">Videos (Left / Made)</th>
+                  <th className="py-3 px-4 font-medium">Wallet</th>
+                  <th className="py-3 px-4 font-medium">Referrals</th>
+                  <th className="py-3 px-4 font-medium">Joined</th>
+                  <th className="py-3 px-4 font-medium">Action</th>
                 </tr>
-              ) : (
-                users.map((u) => {
-                  const isEditing = editingUserId === u.uid;
-                  const claimed = Boolean(u.freeVideoUsed) || (u.totalVideosCreated || 0) > 0;
-                  return (
-                    <tr key={u.uid}>
-                      <td className="py-3 px-4">
-                        <div className="flex items-center gap-2.5">
-                          {u.photoURL ? (
-                            <img
-                              src={u.photoURL}
-                              alt={u.displayName}
-                              referrerPolicy="no-referrer"
-                              className="h-8 w-8 rounded-full object-cover border border-[#141624]/10 shrink-0"
+              </thead>
+              <tbody className="divide-y divide-[#141624]/6">
+                {users.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-8 text-center text-sm text-[#4E5369]">
+                      {isAdmin
+                        ? 'No user records yet.'
+                        : 'Sign in as motionflyai@gmail.com in the bottom-left sidebar to load registered users.'}
+                    </td>
+                  </tr>
+                ) : (
+                  users.map((u) => {
+                    const isEditing = editingUserId === u.uid;
+                    const isPaid =
+                      Boolean(u.hasPaidPlan) ||
+                      paidUserIds.has(u.uid) ||
+                      (u.creditsRemaining || 0) > 0 ||
+                      (u.totalVideosCreated || 0) > 0;
+                    return (
+                      <tr key={u.uid}>
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-2.5">
+                            {u.photoURL ? (
+                              <img
+                                src={u.photoURL}
+                                alt={u.displayName}
+                                referrerPolicy="no-referrer"
+                                className="h-8 w-8 rounded-full object-cover border border-[#141624]/10 shrink-0"
+                              />
+                            ) : (
+                              <div className="h-8 w-8 rounded-full bg-[#EEF2FF] text-[#3730A3] text-xs font-bold flex items-center justify-center shrink-0">
+                                {(u.displayName || u.email || 'U')[0].toUpperCase()}
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <p className="font-semibold text-[#141624] truncate">{u.displayName}</p>
+                              <p className="text-xs text-[#737890] truncate">{u.email}</p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4">
+                          {isEditing ? (
+                            <input
+                              type="text"
+                              value={editPlanId}
+                              onChange={(e) => setEditPlanId(e.target.value)}
+                              className="w-24 min-h-[36px] rounded-lg border border-[#141624]/15 px-2 text-xs"
                             />
                           ) : (
-                            <div className="h-8 w-8 rounded-full bg-[#EEF2FF] text-[#3730A3] text-xs font-bold flex items-center justify-center shrink-0">
-                              {(u.displayName || u.email || 'U')[0].toUpperCase()}
+                            <span
+                              className={`text-xs font-bold px-2.5 py-1 rounded-full ${
+                                isPaid
+                                  ? 'bg-[#ECFDF5] text-[#059669]'
+                                  : 'bg-[#F1F5F9] text-[#64748B]'
+                              }`}
+                            >
+                              {isPaid ? 'Paid ₹399' : 'Unpaid'}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 tabular-nums">
+                          {isEditing ? (
+                            <input
+                              type="number"
+                              min={0}
+                              value={editCredits}
+                              onChange={(e) => setEditCredits(e.target.value)}
+                              className="w-20 min-h-[36px] rounded-lg border border-[#141624]/15 px-2 text-xs"
+                            />
+                          ) : (
+                            <span className="text-xs font-semibold text-[#141624]">
+                              {u.creditsRemaining} left ·{' '}
+                              <span className="text-[#4E5369]">{u.totalVideosCreated} made</span>
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 tabular-nums font-semibold text-[#059669]">
+                          ₹{u.walletBalanceInr || 0}
+                        </td>
+                        <td className="py-3 px-4 tabular-nums text-[#3730A3] font-semibold">
+                          {u.totalReferrals || 0}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-[#737890] whitespace-nowrap">
+                          {formatTimestamp(u.createdAt)}
+                        </td>
+                        <td className="py-3 px-4">
+                          {isEditing ? (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveUserEdit(u)}
+                                className="min-h-[34px] px-3 rounded-lg bg-[#0D9488] text-white text-xs font-semibold cursor-pointer"
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingUserId(null)}
+                                aria-label="Cancel edit"
+                                className="min-h-[34px] px-2 rounded-lg text-[#737890] cursor-pointer"
+                              >
+                                <X className="h-4 w-4" />
+                              </button>
+                            </div>
+                          ) : confirmDeleteUserId === u.uid ? (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={deletingUserId === u.uid}
+                                onClick={() => void handleDeleteUser(u)}
+                                className="min-h-[32px] px-2.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                              >
+                                {deletingUserId === u.uid ? 'Deleting…' : 'Delete'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingUserId === u.uid}
+                                onClick={() => setConfirmDeleteUserId(null)}
+                                aria-label="Cancel delete user"
+                                className="h-8 w-8 rounded-lg flex items-center justify-center text-[#737890] hover:bg-[#F1F5F9] cursor-pointer"
+                              >
+                                <X className="h-4 w-4" />
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDeleteUserId(null);
+                                  setEditingUserId(u.uid);
+                                  setEditCredits(String(u.creditsRemaining));
+                                  setEditPlanId(u.planId);
+                                }}
+                                className="text-xs font-semibold text-[#3730A3] hover:underline cursor-pointer whitespace-nowrap"
+                              >
+                                Edit Plan
+                              </button>
+                              {u.uid !== user?.uid &&
+                                (u.email || '').toLowerCase() !== ADMIN_BOOTSTRAP_EMAIL.toLowerCase() && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteUserId(u.uid)}
+                                    aria-label={`Delete user ${u.email}`}
+                                    title="Delete user"
+                                    className="h-8 w-8 rounded-lg flex items-center justify-center text-[#737890] hover:text-[#DC2626] hover:bg-[#FEF2F2] transition-colors cursor-pointer shrink-0"
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                  </button>
+                                )}
                             </div>
                           )}
-                          <div className="min-w-0">
-                            <p className="font-semibold text-[#141624] truncate">{u.displayName}</p>
-                            <p className="text-xs text-[#737890] truncate">{u.email}</p>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="py-3 px-4">
-                        <span
-                          className={`text-xs font-bold ${
-                            claimed ? 'text-[#B45309]' : 'text-[#0D9488]'
-                          }`}
-                        >
-                          {claimed ? 'Claimed' : 'Available'}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4">
-                        {isEditing ? (
-                          <input
-                            type="text"
-                            value={editPlanId}
-                            onChange={(e) => setEditPlanId(e.target.value)}
-                            className="w-24 min-h-[36px] rounded-lg border border-[#141624]/15 px-2 text-xs"
-                          />
-                        ) : (
-                          <span className="capitalize font-medium">{u.planId}</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 tabular-nums">
-                        {isEditing ? (
-                          <input
-                            type="number"
-                            min={0}
-                            value={editCredits}
-                            onChange={(e) => setEditCredits(e.target.value)}
-                            className="w-20 min-h-[36px] rounded-lg border border-[#141624]/15 px-2 text-xs"
-                          />
-                        ) : (
-                          u.creditsRemaining
-                        )}
-                      </td>
-                      <td className="py-3 px-4 tabular-nums text-[#4E5369]">{u.totalVideosCreated}</td>
-                      <td className="py-3 px-4 text-xs text-[#737890] whitespace-nowrap">
-                        {formatTimestamp(u.createdAt)}
-                      </td>
-                      <td className="py-3 px-4">
-                        {isEditing ? (
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => void handleSaveUserEdit(u)}
-                              className="min-h-[34px] px-3 rounded-lg bg-[#0D9488] text-white text-xs font-semibold cursor-pointer"
-                            >
-                              Save
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingUserId(null)}
-                              aria-label="Cancel edit"
-                              className="min-h-[34px] px-2 rounded-lg text-[#737890] cursor-pointer"
-                            >
-                              <X className="h-4 w-4" />
-                            </button>
-                          </div>
-                        ) : confirmDeleteUserId === u.uid ? (
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={deletingUserId === u.uid}
-                              onClick={() => void handleDeleteUser(u)}
-                              className="min-h-[32px] px-2.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-                            >
-                              {deletingUserId === u.uid ? 'Deleting…' : 'Delete'}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={deletingUserId === u.uid}
-                              onClick={() => setConfirmDeleteUserId(null)}
-                              aria-label="Cancel delete user"
-                              className="h-8 w-8 rounded-lg flex items-center justify-center text-[#737890] hover:bg-[#F1F5F9] cursor-pointer"
-                            >
-                              <X className="h-4 w-4" />
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setConfirmDeleteUserId(null);
-                                setEditingUserId(u.uid);
-                                setEditCredits(String(u.creditsRemaining));
-                                setEditPlanId(u.planId);
-                              }}
-                              className="text-xs font-semibold text-[#3730A3] hover:underline cursor-pointer whitespace-nowrap"
-                            >
-                              Edit Credits
-                            </button>
-                            {u.uid !== user?.uid &&
-                              (u.email || '').toLowerCase() !== ADMIN_BOOTSTRAP_EMAIL.toLowerCase() && (
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteUserId(u.uid)}
-                                  aria-label={`Delete user ${u.email}`}
-                                  title="Delete user"
-                                  className="h-8 w-8 rounded-lg flex items-center justify-center text-[#737890] hover:text-[#DC2626] hover:bg-[#FEF2F2] transition-colors cursor-pointer shrink-0"
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </button>
-                              )}
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
-        </div>
+      )}
+
+      {tab === 'referrals' && (
+        <AdminReferralsTab
+          referrals={referrals}
+          withdrawals={withdrawals}
+          users={users}
+          flash={flash}
+        />
       )}
 
       {tab === 'subscriptions' && (

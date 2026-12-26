@@ -1,6 +1,7 @@
 import {
   CreditCard,
   Film,
+  Gift,
   Home,
   LifeBuoy,
   LogIn,
@@ -32,11 +33,14 @@ export function Sidebar({
   onOpenUpgrade,
   onOpenInstall,
 }: SidebarProps) {
-  const { user, profile, isAdmin, authBusy, signInWithGoogle, signOutUser } = useFirebase();
+  const { user, profile, isAdmin, authBusy, referralSettings, signInWithGoogle, signOutUser } = useFirebase();
 
-  const navItems: Array<{ id: NavPage; label: string; icon: typeof Home; adminOnly?: boolean }> = [
+  const navItems: Array<{ id: NavPage; label: string; icon: typeof Home; adminOnly?: boolean; accent?: boolean }> = [
     { id: 'home', label: 'Studio & Home', icon: Home },
     { id: 'videos', label: 'My Videos', icon: Film },
+    ...(referralSettings.enabled
+      ? [{ id: 'wallet' as NavPage, label: `Refer & Earn (₹${referralSettings.rewardInr})`, icon: Gift, accent: true }]
+      : []),
     { id: 'samples', label: 'Sample Reels', icon: PlaySquare },
     { id: 'plans', label: 'Plans & Pricing', icon: CreditCard },
     { id: 'profile', label: 'My Profile', icon: UserCircle },
@@ -94,6 +98,8 @@ export function Sidebar({
               className={`w-full min-h-[44px] px-3 rounded-xl flex items-center gap-3 text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 active
                   ? 'bg-[#3730A3] text-white'
+                  : item.accent
+                  ? 'text-[#059669] bg-[#ECFDF5]/70 hover:bg-[#ECFDF5]'
                   : item.adminOnly
                   ? 'text-[#0D9488] hover:bg-[#0D9488]/8'
                   : 'text-[#4E5369] hover:text-[#141624] hover:bg-[#F8F9FC]'
@@ -185,15 +191,28 @@ export function Sidebar({
             </div>
           </>
         ) : (
-          <button
-            type="button"
-            disabled={authBusy}
-            onClick={() => void signInWithGoogle()}
-            className="w-full min-h-[44px] px-3 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
-          >
-            <LogIn className="h-4 w-4" />
-            {authBusy ? 'Signing in…' : 'Sign in with Google'}
-          </button>
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              disabled={authBusy}
+              onClick={() => {
+                onCloseMobile();
+                onOpenUpgrade();
+              }}
+              className="w-full min-h-[44px] px-3 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#7C3AED] hover:brightness-110 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shadow-sm"
+            >
+              Start Now ₹9/Video
+            </button>
+            <button
+              type="button"
+              disabled={authBusy}
+              onClick={() => void signInWithGoogle()}
+              className="w-full min-h-[30px] text-[11px] font-semibold text-[#4E5369] hover:text-[#3730A3] flex items-center justify-center gap-1 cursor-pointer"
+            >
+              <LogIn className="h-3 w-3" />
+              {authBusy ? 'Checking…' : 'Already paid? Login'}
+            </button>
+          </div>
         )}
       </div>
     </div>

@@ -22,6 +22,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
   limit,
   onSnapshot,
   orderBy,
@@ -47,8 +48,11 @@ import {
   DEFAULT_FEATURE_VIDEOS,
   DEFAULT_PAYMENT_SETTINGS,
   DEFAULT_PLANS,
+  DEFAULT_REFERRAL_SETTINGS,
+  generateReferralCode,
   type FeatureVideosSettings,
   type PaymentSettingsPublic,
+  type ReferralSettingsPublic,
   type SampleVideo,
   type SubscriptionPlan,
   type SupportTicket,
@@ -76,6 +80,9 @@ interface FirebaseContextValue {
   featureVideos: FeatureVideosSettings;
   setFeatureVideosLocal: (next: Omit<FeatureVideosSettings, 'updatedAt'>) => void;
   paymentSettings: PaymentSettingsPublic;
+  referralSettings: ReferralSettingsPublic;
+  setReferralSettingsLocal: (next: Omit<ReferralSettingsPublic, 'updatedAt'>) => void;
+  capturedRefCode: string;
   creditBonusNotice: { added: number; newBalance: number } | null;
   dismissCreditBonusNotice: () => void;
   unreadSupportCount: number;
@@ -84,9 +91,13 @@ interface FirebaseContextValue {
   notificationPermission: NotificationPermission | 'unsupported';
   enableNotifications: () => Promise<NotificationPermission | 'unsupported'>;
   signInWithGoogle: () => Promise<User | null>;
+  signInForCheckout: () => Promise<User | null>;
   signOutUser: () => Promise<void>;
   refreshProfile: () => Promise<UserProfile | null>;
   updateDisplayName: (displayName: string) => Promise<void>;
+  ensureReferralCode: () => Promise<string | null>;
+  trackCheckoutStart: () => void;
+  trackPaidConversion: () => void;
   recordGeneratedVideo: (input: {
     title: string;
     inputType: 'script' | 'audio';
@@ -151,6 +162,57 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     ...DEFAULT_PAYMENT_SETTINGS,
     updatedAt: null,
   });
+  const [referralSettings, setReferralSettings] = useState<ReferralSettingsPublic>({
+    ...DEFAULT_REFERRAL_SETTINGS,
+    updatedAt: null,
+  });
+  const [capturedRefCode, setCapturedRefCode] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      const fromUrl = new URLSearchParams(window.location.search).get('ref');
+      if (fromUrl) {
+        const clean = fromUrl.replace(/[^a-zA-Z0-9_-]/g, '').toUpperCase().slice(0, 20);
+        if (clean.length >= 4) {
+          localStorage.setItem('mf_ref_code_v1', clean);
+          return clean;
+        }
+      }
+      return (localStorage.getItem('mf_ref_code_v1') || '').toUpperCase();
+    } catch {
+      return '';
+    }
+  });
+  const checkoutAuthInProgressRef = useRef(false);
+
+  // Track real website visit once per browser session (skip /arman admin route)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (/^\/arman(\/|$)/i.test(window.location.pathname)) return;
+    try {
+      const urlRef = new URLSearchParams(window.location.search).get('ref');
+      if (urlRef) {
+        const clean = urlRef.replace(/[^a-zA-Z0-9_-]/g, '').toUpperCase().slice(0, 20);
+        if (clean.length >= 4) {
+          localStorage.setItem('mf_ref_code_v1', clean);
+          setCapturedRefCode(clean);
+        }
+      }
+      if (sessionStorage.getItem('mf_visit_logged_v1') === '1') return;
+      sessionStorage.setItem('mf_visit_logged_v1', '1');
+    } catch {
+      // ignore storage errors
+    }
+    void setDoc(
+      doc(db, 'siteStats', 'traffic'),
+      {
+        totalVisits: increment(1),
+        checkoutStarts: increment(0),
+        paidConversions: increment(0),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    ).catch(() => {});
+  }, []);
 
   // Startup connectivity probe
   useEffect(() => {
@@ -285,76 +347,98 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         });
     }
 
+    const cachedRef = readCache<ReferralSettingsPublic>('mf_ref_settings_v1');
+    if (cachedRef) {
+      setReferralSettings(cachedRef);
+    } else {
+      void getDoc(doc(db, 'settings', 'referralPublic'))
+        .then((snap) => {
+          if (!active) return;
+          if (snap.exists()) {
+            const raw = snap.data() as Partial<ReferralSettingsPublic>;
+            const data: ReferralSettingsPublic = {
+              enabled: raw.enabled !== false,
+              popupEnabled: raw.popupEnabled !== false,
+              rewardInr: typeof raw.rewardInr === 'number' ? raw.rewardInr : 100,
+              minWithdrawInr: typeof raw.minWithdrawInr === 'number' ? raw.minWithdrawInr : 100,
+              updatedAt: raw.updatedAt ?? null,
+            };
+            setReferralSettings(data);
+            writeCache('mf_ref_settings_v1', data);
+          }
+        })
+        .catch(() => {
+          // Keep default ₹100 referral settings
+        });
+    }
+
     return () => {
       active = false;
     };
   }, []);
 
-  const ensureUserProfile = useCallback(async (firebaseUser: User): Promise<UserProfile | null> => {
+  const ensureUserProfile = useCallback(async (firebaseUser: User, createIfMissing = false): Promise<UserProfile | null> => {
     if (!firebaseUser.emailVerified) {
       return null;
     }
 
-    // Deduplicate concurrent calls (e.g. signInWithGoogle + onAuthStateChanged firing together)
-    // so two simultaneous setDoc() calls never collide as an invalid update on users/{uid}.
     const existingPromise = inFlightProfileRef.current.get(firebaseUser.uid);
-    if (existingPromise) {
+    if (existingPromise && !createIfMissing) {
       return existingPromise;
     }
 
     const work = (async (): Promise<UserProfile | null> => {
       const ref = doc(db, 'users', firebaseUser.uid);
-      const cleanName = (firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Creator')
-        .trim()
-        .slice(0, 80);
-      const newProfile: Record<string, unknown> = {
-        uid: firebaseUser.uid,
-        email: (firebaseUser.email || '').slice(0, 120),
-        displayName: cleanName || 'Creator',
-        role: 'user',
-        planId: 'pack45',
-        creditsRemaining: 0,
-        freeVideoUsed: false,
-        totalVideosCreated: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      if (firebaseUser.photoURL && firebaseUser.photoURL.length <= 600) {
-        newProfile.photoURL = firebaseUser.photoURL;
-      }
+      const isBootstrapAdmin =
+        (firebaseUser.email || '').toLowerCase() === ADMIN_BOOTSTRAP_EMAIL.toLowerCase();
 
       try {
-        // Warm auth ID token so Firestore immediately sees email_verified == true after popup login
         await firebaseUser.getIdToken().catch(() => {});
-
-        // Read first — avoids unnecessary write attempts on existing users
         const existingSnap = await getDoc(ref).catch(() => null);
         if (existingSnap?.exists()) {
           return existingSnap.data() as UserProfile;
         }
 
-        try {
-          await setDoc(ref, newProfile);
-        } catch (writeErr) {
-          // Cross-tab race fallback: re-read first in case another tab created the doc milliseconds ago
-          const retrySnap = await getDoc(ref).catch(() => null);
-          if (retrySnap?.exists()) {
-            return retrySnap.data() as UserProfile;
-          }
-          // Force-refresh ID token once (handles fresh Google signup propagation delay) and retry create
-          await firebaseUser.getIdToken(true).catch(() => {});
-          await setDoc(ref, newProfile).catch((retryErr) => {
-            throw retryErr || writeErr;
-          });
+        // PAY-FIRST GATE: Never auto-create unpaid regular user accounts on login/signup!
+        if (!createIfMissing && !isBootstrapAdmin) {
+          return null;
         }
+
+        const cleanName = (firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Creator')
+          .trim()
+          .slice(0, 80);
+        const refCode = generateReferralCode(firebaseUser.uid);
+        const newProfile: Record<string, unknown> = {
+          uid: firebaseUser.uid,
+          email: (firebaseUser.email || '').slice(0, 120),
+          displayName: cleanName || 'Creator',
+          role: isBootstrapAdmin ? 'admin' : 'user',
+          planId: 'pack45',
+          creditsRemaining: 0,
+          freeVideoUsed: false,
+          totalVideosCreated: 0,
+          referralCode: refCode,
+          walletBalanceInr: 0,
+          totalReferralEarningsInr: 0,
+          totalReferrals: 0,
+          hasPaidPlan: isBootstrapAdmin,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (firebaseUser.photoURL && firebaseUser.photoURL.length <= 600) {
+          newProfile.photoURL = firebaseUser.photoURL;
+        }
+
+        await setDoc(ref, newProfile);
+        await setDoc(doc(db, 'referralCodes', refCode), {
+          code: refCode,
+          ownerUid: firebaseUser.uid,
+          ownerName: cleanName || 'Creator',
+          createdAt: serverTimestamp(),
+        }).catch(() => {});
 
         const created = await getDoc(ref).catch(() => null);
         if (created?.exists()) {
-          trackMetaEvent(
-            'CompleteRegistration',
-            { content_name: 'Google Sign Up', status: true },
-            `signup_${firebaseUser.uid}`
-          );
           return created.data() as UserProfile;
         }
         return null;
@@ -415,10 +499,17 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
           setIsAdminDoc(Boolean(adminSnap?.exists()));
         }
 
-        const ensured = await ensureUserProfile(firebaseUser);
+        const ensured = await ensureUserProfile(firebaseUser, false);
         if (ensured) {
           prevCreditsRef.current = ensured.creditsRemaining;
           setProfile(ensured);
+        } else if (!isBootstrapAdmin && !checkoutAuthInProgressRef.current) {
+          // Unpaid brand-new user tried to sign in without purchasing a plan -> block login cleanly
+          setProfile(null);
+          await signOut(auth).catch(() => {});
+          setAuthError('Please purchase the ₹399 Creator Pack (45 Videos, ₹9/Video) first to complete your signup & login.');
+          setAuthReady(true);
+          return;
         }
 
         profileUnsub = onSnapshot(
@@ -587,7 +678,6 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
           firstMsg.includes('DB_TIMEOUT') || firstCode === 'auth/internal-error';
         if (!isDbTimeout) throw firstErr;
 
-        // Recover gracefully from stalled browser storage (common on mobile PWAs / WebViews)
         await setPersistence(auth, browserLocalPersistence).catch(() =>
           setPersistence(auth, inMemoryPersistence).catch(() => {})
         );
@@ -600,7 +690,17 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         await signOut(auth);
         return null;
       }
-      const ensured = await ensureUserProfile(cred.user);
+
+      const isBootstrapAdmin =
+        (cred.user.email || '').toLowerCase() === ADMIN_BOOTSTRAP_EMAIL.toLowerCase();
+      const ensured = await ensureUserProfile(cred.user, isBootstrapAdmin);
+      if (!ensured && !isBootstrapAdmin) {
+        // Pay-first rule: block unpaid login/signup cleanly
+        await signOut(auth).catch(() => {});
+        setProfile(null);
+        setAuthError('Account not found. Purchase the ₹399 Creator Pack (45 Videos, ₹9/Video) to sign up & activate immediately.');
+        return null;
+      }
       if (ensured) setProfile(ensured);
       return cred.user;
     } catch (err) {
@@ -627,6 +727,48 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       return null;
     } finally {
       setAuthBusy(false);
+    }
+  }, [ensureUserProfile]);
+
+  const signInForCheckout = useCallback(async (): Promise<User | null> => {
+    setAuthError(null);
+    setAuthBusy(true);
+    checkoutAuthInProgressRef.current = true;
+    try {
+      let cred;
+      try {
+        cred = await signInWithPopup(auth, googleProvider);
+      } catch (firstErr) {
+        const firstCode = (firstErr as { code?: string })?.code || '';
+        const firstMsg = firstErr instanceof Error ? firstErr.message : '';
+        if (!firstMsg.includes('DB_TIMEOUT') && firstCode !== 'auth/internal-error') throw firstErr;
+        await setPersistence(auth, browserLocalPersistence).catch(() =>
+          setPersistence(auth, inMemoryPersistence).catch(() => {})
+        );
+        await new Promise((r) => setTimeout(r, 250));
+        cred = await signInWithPopup(auth, googleProvider);
+      }
+      if (!cred.user.emailVerified) {
+        await signOut(auth);
+        setAuthError('Your Google account email must be verified to continue.');
+        return null;
+      }
+      // Do NOT create Firestore profile yet — payment must succeed first!
+      const existing = await ensureUserProfile(cred.user, false);
+      if (existing) setProfile(existing);
+      return cred.user;
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return null;
+      }
+      setAuthError(err instanceof Error ? err.message : 'Google verification failed. Please retry.');
+      return null;
+    } finally {
+      setAuthBusy(false);
+      window.setTimeout(() => {
+        checkoutAuthInProgressRef.current = false;
+      }, 3000);
     }
   }, [ensureUserProfile]);
 
@@ -864,6 +1006,67 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     return perm;
   }, []);
 
+  const ensureReferralCode = useCallback(async (): Promise<string | null> => {
+    const activeUser = auth.currentUser || user;
+    if (!activeUser || !profile) return null;
+    if (profile.referralCode && profile.referralCode.length >= 4) {
+      return profile.referralCode;
+    }
+    const newCode = generateReferralCode(activeUser.uid);
+    try {
+      await updateDoc(doc(db, 'users', activeUser.uid), {
+        referralCode: newCode,
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(db, 'referralCodes', newCode), {
+        code: newCode,
+        ownerUid: activeUser.uid,
+        ownerName: (profile.displayName || activeUser.displayName || 'Creator').slice(0, 80),
+        createdAt: serverTimestamp(),
+      }).catch(() => {});
+      setProfile((prev) => (prev ? { ...prev, referralCode: newCode } : prev));
+      return newCode;
+    } catch {
+      return null;
+    }
+  }, [user, profile]);
+
+  const trackCheckoutStart = useCallback(() => {
+    void setDoc(
+      doc(db, 'siteStats', 'traffic'),
+      {
+        totalVisits: increment(0),
+        checkoutStarts: increment(1),
+        paidConversions: increment(0),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    ).catch(() => {});
+  }, []);
+
+  const trackPaidConversion = useCallback(() => {
+    void setDoc(
+      doc(db, 'siteStats', 'traffic'),
+      {
+        totalVisits: increment(0),
+        checkoutStarts: increment(0),
+        paidConversions: increment(1),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    ).catch(() => {});
+  }, []);
+
+  const setReferralSettingsLocal = useCallback((next: Omit<ReferralSettingsPublic, 'updatedAt'>) => {
+    const merged: ReferralSettingsPublic = { ...next, updatedAt: null };
+    setReferralSettings(merged);
+    try {
+      localStorage.setItem('mf_ref_settings_v1', JSON.stringify({ ts: Date.now(), data: merged }));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   const setFeatureVideosLocal = useCallback((next: Omit<FeatureVideosSettings, 'updatedAt'>) => {
     const merged: FeatureVideosSettings = { ...next, updatedAt: null };
     setFeatureVideos(merged);
@@ -888,6 +1091,9 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       featureVideos,
       setFeatureVideosLocal,
       paymentSettings,
+      referralSettings,
+      setReferralSettingsLocal,
+      capturedRefCode,
       creditBonusNotice,
       dismissCreditBonusNotice,
       unreadSupportCount,
@@ -896,9 +1102,13 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       notificationPermission,
       enableNotifications,
       signInWithGoogle,
+      signInForCheckout,
       signOutUser,
       refreshProfile,
       updateDisplayName,
+      ensureReferralCode,
+      trackCheckoutStart,
+      trackPaidConversion,
       recordGeneratedVideo,
       getIdToken,
       clearAuthError,
@@ -916,6 +1126,9 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       featureVideos,
       setFeatureVideosLocal,
       paymentSettings,
+      referralSettings,
+      setReferralSettingsLocal,
+      capturedRefCode,
       creditBonusNotice,
       dismissCreditBonusNotice,
       unreadSupportCount,
@@ -924,9 +1137,13 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       notificationPermission,
       enableNotifications,
       signInWithGoogle,
+      signInForCheckout,
       signOutUser,
       refreshProfile,
       updateDisplayName,
+      ensureReferralCode,
+      trackCheckoutStart,
+      trackPaidConversion,
       recordGeneratedVideo,
       getIdToken,
       clearAuthError,

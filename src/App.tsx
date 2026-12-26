@@ -21,11 +21,14 @@ import {
 } from './components/PWAInstall.tsx';
 import { trackMetaPageView } from './lib/metaPixel.ts';
 import { MobileBottomBar } from './components/MobileBottomBar.tsx';
+import { ReferralPopup } from './components/ReferralPopup.tsx';
+import { WalletPage } from './components/WalletSection.tsx';
 
 const PATH_TO_PAGE: Record<string, NavPage> = {
   '/': 'home',
   '/arman': 'admin',
   '/videos': 'videos',
+  '/wallet': 'wallet',
   '/profile': 'profile',
   '/support': 'support',
   '/about': 'about',
@@ -40,6 +43,7 @@ const PAGE_TO_PATH: Record<NavPage, string> = {
   home: '/',
   admin: '/arman',
   videos: '/videos',
+  wallet: '/wallet',
   profile: '/profile',
   support: '/support',
   about: '/about',
@@ -81,6 +85,7 @@ function AppShell() {
   const [upgradeReason, setUpgradeReason] = useState<string | undefined>(undefined);
   const [upgradePlanId, setUpgradePlanId] = useState<string>('pack45');
   const [forceInstallPopup, setForceInstallPopup] = useState(false);
+  const [referralPopupOpen, setReferralPopupOpen] = useState(false);
   const [tabOverride, setTabOverride] = useState<{
     tab: BannerTargetTab;
     nonce: number;
@@ -197,11 +202,10 @@ function AppShell() {
             <button
               type="button"
               disabled={authBusy}
-              onClick={() => void signInWithGoogle()}
-              className="min-h-[38px] px-3 rounded-xl bg-[#3730A3] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              onClick={() => openUpgrade()}
+              className="min-h-[38px] px-3 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#7C3AED] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
             >
-              <LogIn className="h-3.5 w-3.5" />
-              Sign in
+              Start ₹9/Vid
             </button>
           )}
         </header>
@@ -366,7 +370,8 @@ function AppShell() {
           )}
 
           {activePage === 'videos' && <MyVideosView onNavigate={navigate} />}
-          {activePage === 'profile' && <MyProfileView onOpenUpgrade={() => openUpgrade()} />}
+          {activePage === 'wallet' && <WalletPage onStartPlan={() => openUpgrade()} />}
+          {activePage === 'profile' && <MyProfileView onOpenUpgrade={() => openUpgrade()} onOpenWallet={() => navigate('wallet')} />}
           {activePage === 'support' && <SupportPage />}
           {activePage === 'admin' && <AdminPanel />}
           {activePage === 'about' && <AboutPage onNavigate={navigate} />}
@@ -430,6 +435,13 @@ function AppShell() {
       <PWAInstallPopup
         forceOpen={forceInstallPopup}
         onCloseForce={() => setForceInstallPopup(false)}
+      />
+
+      <ReferralPopup
+        onOpenWallet={() => navigate('wallet')}
+        onStartPlan={() => openUpgrade()}
+        forceOpen={referralPopupOpen}
+        onCloseForce={() => setReferralPopupOpen(false)}
       />
 
       <MobileBottomBar

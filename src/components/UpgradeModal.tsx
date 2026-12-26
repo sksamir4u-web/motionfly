@@ -4,18 +4,28 @@ import {
   Check,
   CheckCircle2,
   CreditCard,
+  Gift,
   Infinity as InfinityIcon,
   LogIn,
   ShieldCheck,
   Sparkles,
+  Tag,
   X,
   Zap,
 } from 'lucide-react';
-import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
+import {
+  doc,
+  getDoc,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+} from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
 import { useFirebase } from '../lib/firebaseContext.tsx';
 import {
   DEFAULT_PLANS,
+  generateReferralCode,
+  type ReferralSettingsPublic,
   type SubscriptionPlan,
   type UserProfile,
 } from '../lib/defaults.ts';
@@ -62,16 +72,33 @@ function safeSubIdFromRef(prefix: string, ref: string): string {
 }
 
 export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
-  const { user, profile, plans, paymentSettings, signInWithGoogle, refreshProfile, authBusy, getIdToken } =
-    useFirebase();
+  const {
+    user,
+    profile,
+    plans,
+    paymentSettings,
+    referralSettings,
+    capturedRefCode,
+    signInWithGoogle,
+    signInForCheckout,
+    refreshProfile,
+    trackCheckoutStart,
+    trackPaidConversion,
+    authBusy,
+    getIdToken,
+  } = useFirebase();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [manualRefCode, setManualRefCode] = useState('');
+  const [showRefInput, setShowRefInput] = useState(false);
   const [activatedOrder, setActivatedOrder] = useState<{
     planName: string;
     priceInr: number;
     credits: number;
     paymentRef: string;
     gatewayLabel: string;
+    isNewSignup: boolean;
+    referralCode?: string;
   } | null>(null);
 
   const selectedPlan: SubscriptionPlan =
@@ -81,10 +108,18 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
       updatedAt: null,
     };
 
+  const activeRefCode = (capturedRefCode || manualRefCode)
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .toUpperCase()
+    .slice(0, 20);
+
   useEffect(() => {
     if (open) {
       setError(null);
       setActivatedOrder(null);
+      if (capturedRefCode) {
+        setManualRefCode(capturedRefCode);
+      }
       trackMetaEvent('ViewContent', {
         content_type: 'product',
         content_ids: [selectedPlan.id],
@@ -94,7 +129,7 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, capturedRefCode]);
 
   if (!open) return null;
 
@@ -118,25 +153,61 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
     creditsGranted: number;
   }) => {
     const activeUser = auth.currentUser || user;
-    if (!activeUser) throw new Error('Please sign in with Google again.');
+    if (!activeUser) throw new Error('Google session expired. Please contact Support with your Payment ID.');
 
     const subId = safeSubIdFromRef(params.gateway === 'razorpay' ? 'rzp' : 'payu', params.paymentId);
     const subRef = doc(db, 'subscriptions', subId);
     const userRef = doc(db, 'users', activeUser.uid);
 
+    // Pre-resolve referral code + server-side referralPublic doc before starting transaction
+    // so an unconfigured settings/referralPublic or invalid code NEVER blocks buyer's paid activation.
+    let resolvedReferrerUid = '';
+    let resolvedReferrerCode = '';
+    let liveRewardInr = 0;
+
+    if (activeRefCode.length >= 4 && referralSettings.enabled) {
+      try {
+        const [refCodeSnap, refPubSnap] = await Promise.all([
+          getDoc(doc(db, 'referralCodes', activeRefCode)),
+          getDoc(doc(db, 'settings', 'referralPublic')),
+        ]);
+        if (refCodeSnap.exists() && refPubSnap.exists()) {
+          const refData = refCodeSnap.data() as { ownerUid?: string; code?: string };
+          const pubData = refPubSnap.data() as Partial<ReferralSettingsPublic>;
+          const candidateUid = String(refData.ownerUid || '');
+          if (
+            candidateUid &&
+            candidateUid !== activeUser.uid &&
+            pubData.enabled === true &&
+            typeof pubData.rewardInr === 'number' &&
+            pubData.rewardInr > 0
+          ) {
+            resolvedReferrerUid = candidateUid;
+            resolvedReferrerCode = String(refData.code || activeRefCode);
+            liveRewardInr = Math.round(pubData.rewardInr);
+          }
+        }
+      } catch {
+        // Never block paid plan activation if referral lookup fails
+      }
+    }
+
+    const newOwnRefCode = generateReferralCode(activeUser.uid);
     let activatedNew = false;
+    let isNewSignup = false;
+    let finalOwnRefCode = '';
+
     await runTransaction(db, async (tx) => {
       const existingSub = await tx.get(subRef);
       if (existingSub.exists()) {
         return;
       }
-      const userSnap = await tx.get(userRef);
-      if (!userSnap.exists()) {
-        throw new Error('User profile not found. Please refresh and retry.');
-      }
-      const current = userSnap.data() as Partial<UserProfile>;
-      const prevCredits = typeof current.creditsRemaining === 'number' ? Math.max(0, current.creditsRemaining) : 0;
 
+      const userSnap = await tx.get(userRef);
+      const referrerRef = resolvedReferrerUid ? doc(db, 'users', resolvedReferrerUid) : null;
+      const referrerSnap = referrerRef ? await tx.get(referrerRef) : null;
+
+      // 1. Write verified active subscription order (must existAfter for referral ledger rule)
       tx.set(subRef, {
         id: subId,
         userId: activeUser.uid,
@@ -154,15 +225,116 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
         updatedAt: serverTimestamp(),
       });
 
-      tx.update(userRef, {
-        planId: params.planId,
-        creditsRemaining: prevCredits + Math.round(params.creditsGranted),
-        updatedAt: serverTimestamp(),
-      });
+      const creditsToGrant = Math.round(params.creditsGranted);
+
+      // 2. Create brand-new Pay-First user OR upgrade existing user
+      if (!userSnap.exists()) {
+        isNewSignup = true;
+        finalOwnRefCode = newOwnRefCode;
+        const safeName = (activeUser.displayName || activeUser.email?.split('@')[0] || 'Creator')
+          .trim()
+          .slice(0, 80);
+        const newUserPayload: Record<string, unknown> = {
+          uid: activeUser.uid,
+          email: (activeUser.email || '').slice(0, 120),
+          displayName: safeName || 'Creator',
+          role: 'user',
+          planId: params.planId,
+          creditsRemaining: creditsToGrant,
+          freeVideoUsed: false,
+          totalVideosCreated: 0,
+          referralCode: newOwnRefCode,
+          walletBalanceInr: 0,
+          totalReferralEarningsInr: 0,
+          totalReferrals: 0,
+          hasPaidPlan: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (activeUser.photoURL && activeUser.photoURL.length <= 600) {
+          newUserPayload.photoURL = activeUser.photoURL;
+        }
+        if (resolvedReferrerUid && resolvedReferrerCode) {
+          newUserPayload.referredByCode = resolvedReferrerCode;
+          newUserPayload.referredByUid = resolvedReferrerUid;
+        }
+        tx.set(userRef, newUserPayload);
+      } else {
+        const current = userSnap.data() as Partial<UserProfile>;
+        const prevCredits = typeof current.creditsRemaining === 'number' ? Math.max(0, current.creditsRemaining) : 0;
+        finalOwnRefCode = current.referralCode || '';
+        tx.update(userRef, {
+          planId: params.planId,
+          creditsRemaining: prevCredits + creditsToGrant,
+          hasPaidPlan: true,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // 3. Credit referrer wallet atomically on buyer's FIRST paid signup
+      const canCreditReferrer =
+        isNewSignup &&
+        Boolean(referrerRef) &&
+        Boolean(referrerSnap?.exists()) &&
+        liveRewardInr > 0 &&
+        Boolean(resolvedReferrerUid) &&
+        resolvedReferrerUid !== activeUser.uid;
+
+      if (canCreditReferrer && referrerRef && referrerSnap) {
+        const rData = referrerSnap.data() as Partial<UserProfile>;
+        const prevWallet = typeof rData.walletBalanceInr === 'number' ? Math.max(0, rData.walletBalanceInr) : 0;
+        const prevEarned =
+          typeof rData.totalReferralEarningsInr === 'number' ? Math.max(0, rData.totalReferralEarningsInr) : 0;
+        const prevCount = typeof rData.totalReferrals === 'number' ? Math.max(0, rData.totalReferrals) : 0;
+
+        tx.update(referrerRef, {
+          walletBalanceInr: prevWallet + liveRewardInr,
+          totalReferralEarningsInr: prevEarned + liveRewardInr,
+          totalReferrals: prevCount + 1,
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.set(doc(db, 'referrals', subId), {
+          id: subId,
+          referrerUid: resolvedReferrerUid,
+          referrerCode: resolvedReferrerCode,
+          referredUid: activeUser.uid,
+          referredEmail: (activeUser.email || '').slice(0, 120),
+          referredName: (activeUser.displayName || activeUser.email?.split('@')[0] || 'Creator').slice(0, 80),
+          orderId: subId,
+          rewardInr: liveRewardInr,
+          status: 'credited',
+          createdAt: serverTimestamp(),
+        });
+      }
+
       activatedNew = true;
     });
 
+    // Register public referral code index for brand-new user (best-effort)
+    if (isNewSignup && finalOwnRefCode) {
+      await setDoc(doc(db, 'referralCodes', finalOwnRefCode), {
+        code: finalOwnRefCode,
+        ownerUid: activeUser.uid,
+        ownerName: (activeUser.displayName || activeUser.email?.split('@')[0] || 'Creator').slice(0, 80),
+        createdAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+
     if (activatedNew) {
+      trackPaidConversion();
+      try {
+        localStorage.removeItem('mf_ref_code_v1');
+      } catch {
+        // ignore storage errors
+      }
+      if (isNewSignup) {
+        trackMetaEvent('CompleteRegistration', {
+          content_name: params.planName,
+          value: Math.round(params.priceInr),
+          currency: 'INR',
+        });
+      }
       trackMetaEvent(
         'Purchase',
         {
@@ -185,25 +357,34 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
       credits: params.creditsGranted,
       paymentRef: params.paymentId,
       gatewayLabel: params.gateway === 'razorpay' ? 'Razorpay' : 'PayU',
+      isNewSignup,
+      referralCode: finalOwnRefCode || undefined,
     });
   };
 
   const handleDirectPay = async () => {
     setError(null);
-    if (!user) {
-      await signInWithGoogle();
-      return;
+    let checkoutUser = auth.currentUser || user;
+
+    // Pay-First Signup: verify buyer's Google email *solely* to attach the payment,
+    // without creating an unpaid Firestore profile yet.
+    if (!checkoutUser) {
+      checkoutUser = await signInForCheckout();
+      if (!checkoutUser) {
+        return;
+      }
     }
 
     setSubmitting(true);
     try {
-      const idToken = await getIdToken(false);
+      const idToken = (await checkoutUser.getIdToken(false).catch(() => null)) || (await getIdToken(false));
       if (!idToken) {
-        setError('Could not verify your Google session. Please sign out and sign in again.');
+        setError('Could not verify your Google session. Please retry.');
         return;
       }
 
       if (razorpayReady) {
+        trackCheckoutStart();
         trackMetaEvent('InitiateCheckout', {
           content_type: 'product',
           content_ids: [selectedPlan.id],
@@ -253,13 +434,14 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
           name: 'MotionFly AI',
           description: `${selectedPlan.name} — ${selectedPlan.videoCredits} Full HD Videos (No Expiry)`,
           prefill: {
-            name: profile?.displayName || user.displayName || '',
-            email: user.email || '',
+            name: profile?.displayName || checkoutUser.displayName || '',
+            email: checkoutUser.email || '',
           },
           theme: { color: '#3730A3' },
           handler: async (resp: RazorpaySuccessResponse) => {
             try {
-              const latestToken = (await getIdToken(false)) || idToken;
+              const latestToken =
+                (await (auth.currentUser || checkoutUser)?.getIdToken(false).catch(() => null)) || idToken;
               const verifyRes = await fetch('/api/payments/razorpay/verify', {
                 method: 'POST',
                 credentials: 'same-origin',
@@ -330,6 +512,7 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
       }
 
       if (payuReady) {
+        trackCheckoutStart();
         trackMetaEvent('InitiateCheckout', {
           content_type: 'product',
           content_ids: [selectedPlan.id],
@@ -400,13 +583,13 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
           <div>
             <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#0D9488]">
               <Sparkles className="h-3.5 w-3.5" />
-              One Simple Plan · No Expiry
+              Pay Once · Instant Signup · No Expiry
             </p>
             <h2 className="font-display text-2xl font-extrabold text-[#141624] mt-0.5">
               Start Now ₹9/Video
             </h2>
             <p className="text-sm text-[#4E5369] mt-1">
-              {reason || 'Instant automatic activation — pay once via UPI, Card, or Netbanking.'}
+              {reason || 'Your account activates immediately right after payment succeeds.'}
             </p>
           </div>
           <button
@@ -423,6 +606,7 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
           <div className="rounded-2xl bg-[#F0FDFA] border border-[#0D9488]/25 p-6 text-center space-y-3">
             <CheckCircle2 className="h-11 w-11 text-[#0D9488] mx-auto" />
             <h3 className="font-display text-xl font-extrabold text-[#141624]">
+              {activatedOrder.isNewSignup ? 'Account Created & ' : ''}
               {activatedOrder.credits} Videos Unlocked!
             </h3>
             <p className="text-sm text-[#4E5369] max-w-md mx-auto leading-relaxed">
@@ -431,6 +615,13 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
               <strong className="text-[#0D9488]">+{activatedOrder.credits} Full HD video credits</strong>{' '}
               (never expire) have been added to your account.
             </p>
+            {referralSettings.enabled && activatedOrder.referralCode && (
+              <div className="rounded-xl bg-white border border-[#0D9488]/25 px-3 py-2 text-xs text-[#0F766E]">
+                <Gift className="h-3.5 w-3.5 inline mr-1 -mt-0.5" />
+                Earn <strong>₹{referralSettings.rewardInr}</strong> per friend with code{' '}
+                <span className="font-mono font-bold">{activatedOrder.referralCode}</span>
+              </div>
+            )}
             <p className="text-xs font-mono text-[#0F766E]">
               Payment ID: {activatedOrder.paymentRef}
             </p>
@@ -486,18 +677,59 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
                   <Check className="h-4 w-4 text-[#38BDF8] shrink-0" />
                   <span>Auto-synced Hindi, Hinglish &amp; English captions + music</span>
                 </li>
-                <li className="flex items-center gap-2">
-                  <Check className="h-4 w-4 text-[#38BDF8] shrink-0" />
-                  <span>Zero watermark · Free instant HD download</span>
-                </li>
+                {referralSettings.enabled && (
+                  <li className="flex items-center gap-2 text-[#6EE7B7]">
+                    <Gift className="h-4 w-4 shrink-0" />
+                    <span>Unlock ₹{referralSettings.rewardInr}/friend instant bank referral wallet</span>
+                  </li>
+                )}
               </ul>
             </div>
+
+            {/* Referral code badge / optional manual input */}
+            {referralSettings.enabled && !profile && (
+              activeRefCode && !showRefInput ? (
+                <div className="rounded-xl bg-[#ECFDF5] border border-[#10B981]/30 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-[#065F46]">
+                  <span className="inline-flex items-center gap-1.5 font-semibold">
+                    <Tag className="h-3.5 w-3.5 text-[#059669]" />
+                    Referral code applied: <strong className="font-mono">{activeRefCode}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowRefInput(true)}
+                    className="font-bold underline cursor-pointer"
+                  >
+                    Change
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    maxLength={20}
+                    placeholder="Have a referral code? (optional)"
+                    value={manualRefCode}
+                    onChange={(e) => setManualRefCode(e.target.value.toUpperCase())}
+                    className="flex-1 min-h-[38px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3 text-xs font-mono uppercase text-[#141624]"
+                  />
+                  {showRefInput && (
+                    <button
+                      type="button"
+                      onClick={() => setShowRefInput(false)}
+                      className="text-xs font-bold text-[#3730A3] px-2 cursor-pointer"
+                    >
+                      Done
+                    </button>
+                  )}
+                </div>
+              )
+            )}
 
             {/* Instant activation strip */}
             <div className="rounded-xl bg-[#F0FDFA] border border-[#0D9488]/20 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#0F766E]">
               <span className="inline-flex items-center gap-1.5 font-semibold">
                 <Zap className="h-3.5 w-3.5 shrink-0" />
-                Instant Activation
+                Auto Signup on Payment
               </span>
               <span className="inline-flex items-center gap-1 font-bold text-[#3730A3]">
                 <CreditCard className="h-3.5 w-3.5" />
@@ -507,7 +739,7 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
 
             <p className="text-[11px] text-[#4E5369] flex items-center gap-1.5">
               <ShieldCheck className="h-3.5 w-3.5 text-[#0D9488] shrink-0" />
-              Secure server-verified checkout. Credits appear in your profile immediately.
+              No free unpaid accounts. Select your Google email and complete ₹{selectedPlan.priceInr} payment to unlock immediately.
             </p>
 
             {error && (
@@ -523,17 +755,27 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
               onClick={() => void handleDirectPay()}
               className="w-full min-h-[50px] rounded-2xl bg-gradient-to-r from-[#2563EB] via-[#4F46E5] to-[#7C3AED] hover:brightness-110 disabled:opacity-60 text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-[0_12px_28px_rgba(79,70,229,0.35)]"
             >
-              {!user ? (
-                <>
-                  <LogIn className="h-4 w-4" />
-                  Sign in — Start Now ₹9/Video
-                </>
-              ) : submitting ? (
-                'Starting secure payment…'
-              ) : (
-                `Pay ₹${selectedPlan.priceInr} & Get ${selectedPlan.videoCredits} Videos`
-              )}
+              {submitting || authBusy
+                ? 'Opening secure checkout…'
+                : `Pay ₹${selectedPlan.priceInr} & ${profile ? 'Add' : 'Create Account +'}${selectedPlan.videoCredits} Videos`}
             </button>
+
+            {!user && (
+              <div className="text-center pt-1">
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={() => {
+                    onClose();
+                    void signInWithGoogle();
+                  }}
+                  className="text-xs font-semibold text-[#4E5369] hover:text-[#3730A3] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  Already purchased a plan? Sign in with Google
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

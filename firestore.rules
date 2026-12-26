@@ -56,7 +56,10 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'uid', 'email', 'displayName', 'photoURL', 'role', 'planId',
-          'creditsRemaining', 'freeVideoUsed', 'totalVideosCreated', 'createdAt', 'updatedAt'
+          'creditsRemaining', 'freeVideoUsed', 'totalVideosCreated',
+          'referralCode', 'referredByCode', 'referredByUid',
+          'walletBalanceInr', 'totalReferralEarningsInr', 'totalReferrals',
+          'hasPaidPlan', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && data.email is string && data.email.size() <= 120
@@ -67,6 +70,13 @@ service cloud.firestore {
         && data.creditsRemaining is int && data.creditsRemaining >= 0 && data.creditsRemaining <= 100000
         && data.freeVideoUsed is bool
         && data.totalVideosCreated is int && data.totalVideosCreated >= 0 && data.totalVideosCreated <= 100000
+        && (!('referralCode' in data) || (data.referralCode is string && data.referralCode.size() >= 4 && data.referralCode.size() <= 20))
+        && (!('referredByCode' in data) || (data.referredByCode is string && data.referredByCode.size() <= 20))
+        && (!('referredByUid' in data) || (data.referredByUid is string && data.referredByUid.size() <= 128))
+        && (!('walletBalanceInr' in data) || (data.walletBalanceInr is int && data.walletBalanceInr >= 0 && data.walletBalanceInr <= 10000000))
+        && (!('totalReferralEarningsInr' in data) || (data.totalReferralEarningsInr is int && data.totalReferralEarningsInr >= 0 && data.totalReferralEarningsInr <= 10000000))
+        && (!('totalReferrals' in data) || (data.totalReferrals is int && data.totalReferrals >= 0 && data.totalReferrals <= 100000))
+        && (!('hasPaidPlan' in data) || data.hasPaidPlan is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -251,6 +261,73 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidReferralSettingsPublic(data) {
+      return data.keys().hasAll(['enabled', 'popupEnabled', 'rewardInr', 'minWithdrawInr', 'updatedAt'])
+        && data.keys().hasOnly(['enabled', 'popupEnabled', 'rewardInr', 'minWithdrawInr', 'updatedAt'])
+        && data.enabled is bool
+        && data.popupEnabled is bool
+        && data.rewardInr is int && data.rewardInr >= 0 && data.rewardInr <= 5000
+        && data.minWithdrawInr is int && data.minWithdrawInr >= 10 && data.minWithdrawInr <= 10000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReferralCode(data) {
+      return data.keys().hasAll(['code', 'ownerUid', 'ownerName', 'createdAt'])
+        && data.keys().hasOnly(['code', 'ownerUid', 'ownerName', 'createdAt'])
+        && isValidId(data.code)
+        && isValidId(data.ownerUid)
+        && data.ownerName is string && data.ownerName.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReferralRecord(data) {
+      return data.keys().hasAll([
+          'id', 'referrerUid', 'referrerCode', 'referredUid', 'referredEmail',
+          'referredName', 'orderId', 'rewardInr', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'referrerUid', 'referrerCode', 'referredUid', 'referredEmail',
+          'referredName', 'orderId', 'rewardInr', 'status', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.referrerUid)
+        && data.referrerCode is string && data.referrerCode.size() >= 4 && data.referrerCode.size() <= 20
+        && isValidId(data.referredUid)
+        && data.referredEmail is string && data.referredEmail.size() <= 120
+        && data.referredName is string && data.referredName.size() <= 80
+        && isValidId(data.orderId)
+        && data.rewardInr is int && data.rewardInr >= 0 && data.rewardInr <= 5000
+        && data.status in ['credited', 'pending', 'rejected']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidWithdrawalRequest(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userEmail', 'userName', 'amountInr', 'method',
+          'accountHolderName', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userEmail', 'userName', 'amountInr', 'method',
+          'upiId', 'accountHolderName', 'bankAccountNumber', 'ifscCode',
+          'status', 'payoutRef', 'adminNote', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userEmail is string && data.userEmail.size() <= 120
+        && data.userName is string && data.userName.size() <= 80
+        && data.amountInr is int && data.amountInr >= 10 && data.amountInr <= 100000
+        && data.method in ['upi', 'bank']
+        && data.accountHolderName is string && data.accountHolderName.size() >= 2 && data.accountHolderName.size() <= 80
+        && (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 120))
+        && (!('bankAccountNumber' in data) || (data.bankAccountNumber is string && data.bankAccountNumber.size() <= 40))
+        && (!('ifscCode' in data) || (data.ifscCode is string && data.ifscCode.size() <= 20))
+        && data.status in ['pending', 'paid', 'rejected']
+        && (!('payoutRef' in data) || (data.payoutRef is string && data.payoutRef.size() <= 120))
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 240))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidEmailRecord(data) {
       return data.keys().hasAll([
           'id', 'direction', 'folder', 'fromEmail', 'toEmail', 'subject',
@@ -376,7 +453,7 @@ service cloud.firestore {
       allow delete: if isValidId(uid) && isAdmin();
     }
 
-    // ---- Users (PII isolated to owner & admin) ----
+    // ---- Users (PII isolated to owner & admin; pay-first signup enforced) ----
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
@@ -386,11 +463,22 @@ service cloud.firestore {
         && incoming().uid == request.auth.uid
         && incoming().role == 'user'
         && incoming().planId == 'pack45'
-        && incoming().creditsRemaining == 0
         && incoming().freeVideoUsed == false
         && incoming().totalVideosCreated == 0
+        && (!('walletBalanceInr' in incoming()) || incoming().walletBalanceInr == 0)
+        && (!('totalReferralEarningsInr' in incoming()) || incoming().totalReferralEarningsInr == 0)
+        && (!('totalReferrals' in incoming()) || incoming().totalReferrals == 0)
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (incoming().creditsRemaining == 0 && (!('hasPaidPlan' in incoming()) || incoming().hasPaidPlan == false)) ||
+          (
+            incoming().hasPaidPlan == true
+            && exists(/databases/$(database)/documents/plans/$(incoming().planId))
+            && incoming().creditsRemaining == get(/databases/$(database)/documents/plans/$(incoming().planId)).data.videoCredits
+          )
+        );
       allow update: if isValidId(userId)
         && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
@@ -400,8 +488,8 @@ service cloud.firestore {
           isAdmin() ||
           (
             isOwner(userId) && (
-              // Action 1: Update display profile only
-              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']) ||
+              // Action 1: Update display profile or generate own referral code once
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'referralCode', 'updatedAt']) ||
               // Action 2: Consume exactly 1 credit upon generating a video (never mint credits)
               (
                 incoming().diff(existing()).affectedKeys().hasOnly(['creditsRemaining', 'freeVideoUsed', 'totalVideosCreated', 'updatedAt'])
@@ -412,13 +500,31 @@ service cloud.firestore {
               ) ||
               // Action 3: Direct verified paid plan activation (atomic credit top-up matching active plan catalog)
               (
-                incoming().diff(existing()).affectedKeys().hasOnly(['planId', 'creditsRemaining', 'updatedAt'])
+                incoming().diff(existing()).affectedKeys().hasOnly(['planId', 'creditsRemaining', 'hasPaidPlan', 'updatedAt'])
                 && exists(/databases/$(database)/documents/plans/$(incoming().planId))
                 && get(/databases/$(database)/documents/plans/$(incoming().planId)).data.active == true
                 && get(/databases/$(database)/documents/plans/$(incoming().planId)).data.priceInr > 0
                 && incoming().creditsRemaining == existing().creditsRemaining + get(/databases/$(database)/documents/plans/$(incoming().planId)).data.videoCredits
+              ) ||
+              // Action 4: Owner deducts wallet balance when creating a bank/UPI withdrawal request
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['walletBalanceInr', 'updatedAt'])
+                && ('walletBalanceInr' in existing())
+                && incoming().walletBalanceInr >= 0
+                && incoming().walletBalanceInr < existing().walletBalanceInr
               )
             )
+          ) ||
+          // Action 5: Verified buyer credits referrer's wallet by exact configured rewardInr
+          (
+            isVerified()
+            && request.auth.uid != userId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['walletBalanceInr', 'totalReferralEarningsInr', 'totalReferrals', 'updatedAt'])
+            && exists(/databases/$(database)/documents/settings/referralPublic)
+            && get(/databases/$(database)/documents/settings/referralPublic).data.enabled == true
+            && incoming().walletBalanceInr == (('walletBalanceInr' in existing()) ? existing().walletBalanceInr : 0) + get(/databases/$(database)/documents/settings/referralPublic).data.rewardInr
+            && incoming().totalReferralEarningsInr == (('totalReferralEarningsInr' in existing()) ? existing().totalReferralEarningsInr : 0) + get(/databases/$(database)/documents/settings/referralPublic).data.rewardInr
+            && incoming().totalReferrals == (('totalReferrals' in existing()) ? existing().totalReferrals : 0) + 1
           )
         );
       allow delete: if isValidId(userId) && isAdmin();
@@ -531,16 +637,17 @@ service cloud.firestore {
       allow update: if false;
     }
 
-    // ---- Public Payment Gateway Settings, Spotlight Videos & Admin Email Config ----
+    // ---- Public Payment Gateway Settings, Spotlight Videos, Referral Settings & Admin Email Config ----
     match /settings/{settingId} {
-      allow get: if settingId == 'paymentPublic' || settingId == 'featureVideos' || (settingId == 'emailPublic' && isAdmin());
+      allow get: if settingId == 'paymentPublic' || settingId == 'featureVideos' || settingId == 'referralPublic' || (settingId == 'emailPublic' && isAdmin());
       allow list: if false;
       allow create, update: if isAdmin() && incoming().updatedAt == request.time && (
         (settingId == 'paymentPublic' && isValidPaymentSettingsPublic(incoming())) ||
         (settingId == 'featureVideos' && isValidFeatureVideosPublic(incoming())) ||
+        (settingId == 'referralPublic' && isValidReferralSettingsPublic(incoming())) ||
         (settingId == 'emailPublic' && isValidEmailSettingsPublic(incoming()))
       );
-      allow delete: if (settingId == 'paymentPublic' || settingId == 'featureVideos' || settingId == 'emailPublic') && isAdmin();
+      allow delete: if (settingId == 'paymentPublic' || settingId == 'featureVideos' || settingId == 'referralPublic' || settingId == 'emailPublic') && isAdmin();
     }
 
     // ---- Admin-Only Payment & Email Secrets (strictly isolated from non-admins) ----
@@ -663,6 +770,76 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(reqId) && isAdmin();
+    }
+
+    // ---- Public Referral Code Index (no PII exposure) ----
+    match /referralCodes/{code} {
+      allow get: if isValidId(code);
+      allow list: if isAdmin();
+      allow create: if isValidId(code)
+        && isVerified()
+        && isValidReferralCode(incoming())
+        && incoming().code == code
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if isAdmin();
+    }
+
+    // ---- Referral Reward Ledger ----
+    match /referrals/{refId} {
+      allow get: if isValidId(refId) && (isAdmin() || (isVerified() && (existing().referrerUid == request.auth.uid || existing().referredUid == request.auth.uid)));
+      allow list: if isSignedIn() && (isAdmin() || (isVerified() && resource.data.referrerUid == request.auth.uid));
+      allow create: if isValidId(refId)
+        && isVerified()
+        && isValidReferralRecord(incoming())
+        && incoming().id == refId
+        && incoming().referredUid == request.auth.uid
+        && incoming().referrerUid != request.auth.uid
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/subscriptions/$(incoming().orderId))
+        && getAfter(/databases/$(database)/documents/subscriptions/$(incoming().orderId)).data.status == 'active'
+        && getAfter(/databases/$(database)/documents/subscriptions/$(incoming().orderId)).data.userId == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+
+    // ---- Wallet Bank / UPI Withdrawal Requests ----
+    match /withdrawalRequests/{reqId} {
+      allow get: if isValidId(reqId) && (isAdmin() || (isVerified() && existing().userId == request.auth.uid));
+      allow list: if isSignedIn() && (isAdmin() || (isVerified() && resource.data.userId == request.auth.uid));
+      allow create: if isValidId(reqId)
+        && isVerified()
+        && isValidWithdrawalRequest(incoming())
+        && incoming().id == reqId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(reqId)
+        && isAdmin()
+        && isValidWithdrawalRequest(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(reqId) && isAdmin();
+    }
+
+    // ---- Website Visit & Conversion Analytics ----
+    match /siteStats/traffic {
+      allow get: if isAdmin();
+      allow create: if incoming().keys().hasOnly(['totalVisits', 'checkoutStarts', 'paidConversions', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+      allow update: if incoming().keys().hasOnly(['totalVisits', 'checkoutStarts', 'paidConversions', 'updatedAt'])
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            incoming().totalVisits is int && incoming().totalVisits >= existing().totalVisits && incoming().totalVisits <= existing().totalVisits + 1 &&
+            incoming().checkoutStarts is int && incoming().checkoutStarts >= existing().checkoutStarts && incoming().checkoutStarts <= existing().checkoutStarts + 1 &&
+            incoming().paidConversions is int && incoming().paidConversions >= existing().paidConversions && incoming().paidConversions <= existing().paidConversions + 1
+          )
+        );
+      allow delete: if isAdmin();
     }
   }
 }

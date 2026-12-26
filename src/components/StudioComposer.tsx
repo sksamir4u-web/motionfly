@@ -893,16 +893,14 @@ export function StudioComposer({
       }
     }
 
-    // Require Google login so video credits are tracked per account
+    // Pay-First Signup: require ₹399 Creator Pack purchase before account creation & video generation
     let liveProfile = profile;
     const existingAuthUser = auth.currentUser || user;
     if (authReady && !existingAuthUser) {
-      const signedIn = await signInWithGoogle();
-      if (!signedIn) {
-        setGenError({ message: 'Sign in with Google to get started — ₹9/Video (₹399 for 45 videos, no expiry).' });
-        return;
-      }
-      liveProfile = await refreshProfile();
+      onOpenUpgrade(
+        'Purchase the ₹399 Creator Pack (45 Videos, ₹9/Video) to sign up & generate videos.'
+      );
+      return;
     } else if (!liveProfile && existingAuthUser) {
       liveProfile = await refreshProfile();
     }

@@ -7,6 +7,7 @@ import heroStudioImg from '../assets/images/hero_creator_studio_1797936720956.jp
 export type NavPage =
   | 'home'
   | 'videos'
+  | 'wallet'
   | 'plans'
   | 'samples'
   | 'profile'
@@ -27,7 +28,67 @@ export interface UserProfile {
   creditsRemaining: number;
   freeVideoUsed: boolean;
   totalVideosCreated: number;
+  referralCode?: string;
+  referredByCode?: string;
+  referredByUid?: string;
+  walletBalanceInr?: number;
+  totalReferralEarningsInr?: number;
+  totalReferrals?: number;
+  hasPaidPlan?: boolean;
   createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface ReferralSettingsPublic {
+  enabled: boolean;
+  popupEnabled: boolean;
+  rewardInr: number;
+  minWithdrawInr: number;
+  updatedAt?: Timestamp | null;
+}
+
+export const DEFAULT_REFERRAL_SETTINGS: Omit<ReferralSettingsPublic, 'updatedAt'> = {
+  enabled: true,
+  popupEnabled: true,
+  rewardInr: 100,
+  minWithdrawInr: 100,
+};
+
+export interface ReferralRecord {
+  id: string;
+  referrerUid: string;
+  referrerCode: string;
+  referredUid: string;
+  referredEmail: string;
+  referredName: string;
+  orderId: string;
+  rewardInr: number;
+  status: 'credited' | 'pending' | 'rejected';
+  createdAt?: Timestamp | null;
+}
+
+export interface WithdrawalRequest {
+  id: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  amountInr: number;
+  method: 'upi' | 'bank';
+  upiId?: string;
+  accountHolderName: string;
+  bankAccountNumber?: string;
+  ifscCode?: string;
+  status: 'pending' | 'paid' | 'rejected';
+  payoutRef?: string;
+  adminNote?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface SiteTrafficStats {
+  totalVisits: number;
+  checkoutStarts: number;
+  paidConversions: number;
   updatedAt?: Timestamp | null;
 }
 
@@ -213,6 +274,7 @@ export const SUPPORT_CATEGORIES = [
   'Video Generation',
   'Audio / Captions',
   'Credits & Billing',
+  'Referrals & Wallet',
   'Account / Login',
   'Bug Report',
   'Feature Request',
@@ -280,22 +342,22 @@ export const DEFAULT_FAQS: Array<Omit<FaqItem, 'updatedAt'>> = [
     active: true,
   },
   {
+    id: 'faq-referral',
+    category: 'Referrals & Wallet',
+    questionEn: 'How does the ₹100 referral bank withdraw work?',
+    answerEn: 'Share your personal referral link from the Wallet page. Whenever a friend activates the ₹399 Creator Pack using your link, ₹100 is added instantly to your Wallet and you can withdraw directly to your UPI or Bank Account.',
+    questionHinglish: '₹100 referral aur instant bank withdraw kaise kaam karta hai?',
+    answerHinglish: 'Apna personal referral link Wallet page se share karein. Jaise hi aapka friend ₹399 wala plan leta hai, ₹100 turant aapke Wallet me jud jata hai jise aap seedha UPI ya Bank Account me withdraw kar sakte hain.',
+    sortOrder: 2,
+    active: true,
+  },
+  {
     id: 'faq-duration-limit',
     category: 'Video Creation',
     questionEn: 'Why is there a 40-second video limit?',
     answerEn: '40 seconds is optimized for Instagram Reels, YouTube Shorts, and fast Full HD rendering directly inside your browser on both mobile and desktop.',
     questionHinglish: 'Video ki limit 40 seconds kyun hai?',
     answerHinglish: '40 seconds Instagram Reels, YouTube Shorts aur mobile/desktop browser me fast Full HD rendering ke liye best hai. Agar script lambi ho toh app chhota draft suggest karta hai.',
-    sortOrder: 2,
-    active: true,
-  },
-  {
-    id: 'faq-my-videos',
-    category: 'Account',
-    questionEn: 'Where can I see my created videos and credits left?',
-    answerEn: 'Open My Videos from the sidebar to see your generated video history, and check My Profile or the sidebar bottom bar for your active plan and remaining credits.',
-    questionHinglish: 'Mere banaye hue videos aur bache credits kahan dikhenge?',
-    answerHinglish: 'Sidebar se My Videos khol kar apni video history dekh sakte ho, aur My Profile ya sidebar ke niche apne active plan aur bache credits check kar sakte ho.',
     sortOrder: 3,
     active: true,
   },
@@ -303,9 +365,9 @@ export const DEFAULT_FAQS: Array<Omit<FaqItem, 'updatedAt'>> = [
     id: 'faq-payments',
     category: 'Credits & Plans',
     questionEn: 'How do I start creating videos?',
-    answerEn: 'Tap Start Now ₹9/Video, sign in with Google, and activate the Creator Pack (₹399 for 45 Full HD videos). Credits are added instantly and never expire.',
+    answerEn: 'Tap Start Now ₹9/Video and complete the ₹399 Creator Pack payment (45 Full HD videos). Your account activates immediately with zero expiry.',
     questionHinglish: 'Videos banana kaise shuru karein?',
-    answerHinglish: 'Start Now ₹9/Video par click karein, Google se sign in karein, aur Creator Pack (₹399 me 45 Full HD videos) activate karein. Credits turant milte hain aur kabhi expire nahi hote.',
+    answerHinglish: 'Start Now ₹9/Video par click karein aur ₹399 Creator Pack (45 Full HD videos) complete karein. Payment hote hi aapka signup aur account turant activate ho jata hai.',
     sortOrder: 4,
     active: true,
   },
@@ -340,6 +402,13 @@ export const DEFAULT_PLANS: Array<Omit<SubscriptionPlan, 'updatedAt'>> = [
 ];
 
 export const DEFAULT_SAMPLES: Array<Omit<SampleVideo, 'createdAt' | 'updatedAt'>> = [];
+
+export function generateReferralCode(uid?: string): string {
+  const seed = (uid || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 4);
+  const rand = Math.random().toString(36).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
+  const suffix = Math.floor(10 + Math.random() * 89);
+  return `MF${seed}${rand}${suffix}`.slice(0, 10);
+}
 
 export function formatTimestamp(ts?: Timestamp | null): string {
   if (!ts || typeof ts.toDate !== 'function') return 'Just now';

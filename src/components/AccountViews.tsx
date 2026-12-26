@@ -4,6 +4,7 @@ import {
   CreditCard,
   Download,
   Film,
+  Gift,
   LogIn,
   LogOut,
   Play,
@@ -11,6 +12,7 @@ import {
   Save,
   Trash2,
   UserCircle,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -373,8 +375,14 @@ export function MyVideosView({ onNavigate }: { onNavigate: (page: NavPage) => vo
   );
 }
 
-export function MyProfileView({ onOpenUpgrade }: { onOpenUpgrade: () => void }) {
-  const { user, profile, authReady, updateDisplayName, signOutUser } = useFirebase();
+export function MyProfileView({
+  onOpenUpgrade,
+  onOpenWallet,
+}: {
+  onOpenUpgrade: () => void;
+  onOpenWallet?: () => void;
+}) {
+  const { user, profile, authReady, referralSettings, updateDisplayName, signOutUser } = useFirebase();
   const [nameDraft, setNameDraft] = useState('');
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -490,6 +498,35 @@ export function MyProfileView({ onOpenUpgrade }: { onOpenUpgrade: () => void }) 
           </p>
         </div>
       </div>
+
+      {/* Wallet & Referral Quick Banner */}
+      {referralSettings.enabled && (
+        <div className="rounded-2xl bg-gradient-to-r from-[#064E3B] via-[#0F766E] to-[#1E1B4B] p-5 text-white flex flex-wrap items-center justify-between gap-4 shadow-sm">
+          <div className="flex items-center gap-3">
+            <div className="h-11 w-11 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+              <Gift className="h-5 w-5 text-[#6EE7B7]" />
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-[#6EE7B7] uppercase tracking-wider">
+                Referral Wallet
+              </p>
+              <p className="font-display text-lg font-extrabold tabular-nums">
+                Wallet Balance: ₹{profile.walletBalanceInr || 0} · Earn ₹{referralSettings.rewardInr}/friend
+              </p>
+            </div>
+          </div>
+          {onOpenWallet && (
+            <button
+              type="button"
+              onClick={onOpenWallet}
+              className="min-h-[40px] px-4 rounded-xl bg-white text-[#064E3B] hover:bg-[#ECFDF5] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Wallet className="h-3.5 w-3.5" />
+              Refer &amp; Withdraw →
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Profile editor */}
       <form onSubmit={(e) => void handleSave(e)} className="bg-white rounded-2xl border border-[#141624]/10 p-5 space-y-4">
