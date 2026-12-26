@@ -4,7 +4,12 @@ import type {exportRawVideoInBrowser} from './rawVideoEditor.ts';
 import {probeDurationWithSeekMs} from './mp4Encoder.ts';
 
 type Inputs = Parameters<typeof exportVideoInBrowser>[0] | Parameters<typeof exportRawVideoInBrowser>[0];
-const endpoint = (import.meta as ImportMeta & {env: {VITE_RENDER_URL?: string}}).env.VITE_RENDER_URL;
+const configuredEndpoint = (import.meta as ImportMeta & {env: {VITE_RENDER_URL?: string}}).env.VITE_RENDER_URL;
+
+// Production deployments previously supplied the bare run.app placeholder.
+const production = typeof location !== 'undefined' && ['motionflyai.com','www.motionflyai.com','motionfly-ten.vercel.app'].includes(location.hostname);
+const endpoint=production && (!configuredEndpoint || /^https:\/\/run\.app\/?$/.test(configuredEndpoint.trim()))
+  ? 'https://motionfly-render-633910241988.us-central1.run.app' : configuredEndpoint;
 
 export async function exportWithCloud<T extends Inputs>(
   local: (options:T)=>Promise<BrowserExportResult>, options:T,
