@@ -1,3 +1,4 @@
+import {installStyleWorker} from './styleWorker.ts';
 import {finishDirection,estimatedSpeech} from './creative.ts';
 import {alignScript,directSpeech} from './speechDirector.ts';
 import {usableWords, fitCaptions} from './mediaTiming.ts';
@@ -562,6 +563,7 @@ export function createApiApp(): express.Express {
     res.json(tts);
   });
 
+  installStyleWorker(app);
   // Admin-only signed Cloudinary upload credentials (CLOUDINARY_API_SECRET never leaves the server)
   // Accepts either verified Firebase Admin Bearer (motionflyai@gmail.com) OR verified same-origin /arman PIN token.
   app.post('/api/cloudinary/sign', async (req, res) => {

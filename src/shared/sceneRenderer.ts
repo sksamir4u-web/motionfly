@@ -1,3 +1,4 @@
+import {paintStyle} from './stylePaint.ts';
 import {shot,arrive,decorate,references} from './director.ts';
 import {propAt,paintProp} from './props.ts';
 import {performer,setDesign} from './actors.ts';
@@ -1631,6 +1632,16 @@ export function renderFrame(
       : '"Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, sans-serif');
 
   const base = plan.palette || STYLE_PALETTES[plan.style] || STYLE_PALETTES.clean;
+  if(plan.blueprint){
+    const words=plan.words?.length?plan.words:plan.captions.flatMap(cap=>{
+      const tokens=cap.text.split(/\s+/),step=(cap.endMs-cap.startMs)/tokens.length;
+      return tokens.map((word,i)=>({word,startMs:cap.startMs+i*step,endMs:cap.startMs+(i+1)*step}));
+    });
+    ctx.save();ctx.scale(w/540,h/960);
+    paintStyle(ctx,plan.blueprint,rawTimeMs,plan.durationMs,words,plan.motionWords?.length?plan.motionWords:words,plan.creative?.seed??0,voiceEnergy,showCaptions,productImage,logoImage);
+    ctx.restore();drawBrandOverlay(ctx,base,w,h,logoImage,opts.brandName||plan.brandName);
+    return;
+  }
   const cut=sceneIndex(plan,Math.max(0,rawTimeMs));
   const seed=plan.creative?.seed??0;
   const layout=(seed+cut*5+Math.floor(cut/3))%4;
