@@ -287,8 +287,8 @@ export function StyleStudio() {
             };
             videoEl.src = objectUrl;
           });
-          if (!videoEl.videoWidth || (Number.isFinite(videoEl.duration) && (videoEl.duration < 10 || videoEl.duration > 60.05))) {
-            throw new Error('Sample video duration must be between 10 and 60 seconds.');
+          if (!videoEl.videoWidth || (Number.isFinite(videoEl.duration) && (videoEl.duration < 10 || videoEl.duration > 90.05))) {
+            throw new Error('Sample video duration must be between 10 and 90 seconds.');
           }
         } finally {
           URL.revokeObjectURL(objectUrl);
@@ -541,7 +541,7 @@ export function StyleStudio() {
         <div className="grid md:grid-cols-12 gap-4 items-end">
           <div className="md:col-span-5 space-y-1.5">
             <label htmlFor="ai-sample-video" className="text-xs font-bold uppercase tracking-wider text-[#93C5FD]">
-              1 · Upload Sample Video (10–60s)
+              1 · Upload Sample Video (10–90s)
             </label>
             <div className="relative">
               <input
@@ -724,7 +724,7 @@ export function StyleStudio() {
               <Film className="h-7 w-7 text-[#737890] mx-auto" />
               <p className="text-xs font-semibold text-[#141624]">No trained samples yet</p>
               <p className="text-[11px] text-[#737890]">
-                Upload a 10–60s video above so the AI agent can analyze &amp; verify it.
+                Upload a 10–90s video above so the AI agent can analyze &amp; verify it.
               </p>
             </div>
           ) : (

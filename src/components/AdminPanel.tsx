@@ -143,6 +143,10 @@ export function AdminPanel() {
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [editCredits, setEditCredits] = useState('45');
   const [editPlanId, setEditPlanId] = useState('pack45');
+  const [editHasPaid, setEditHasPaid] = useState(false);
+  const [userFilter, setUserFilter] = useState<'all' | 'paid' | 'legacy_free' | 'unpaid'>('all');
+  const [confirmResetLegacy, setConfirmResetLegacy] = useState(false);
+  const [resettingLegacy, setResettingLegacy] = useState(false);
 
   // Inline delete confirm & busy state for Users and Orders
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
@@ -630,6 +634,7 @@ export function AdminPanel() {
       batch.update(doc(db, 'users', targetUser.uid), {
         planId: order.planId,
         creditsRemaining: nextBalance,
+        hasPaidPlan: order.priceInr > 0,
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
@@ -868,6 +873,7 @@ export function AdminPanel() {
       batch.update(doc(db, 'users', u.uid), {
         creditsRemaining: credits,
         planId: safePlan,
+        hasPaidPlan: editHasPaid,
         updatedAt: serverTimestamp(),
       });
       if (added > 0 && pendingTrial) {
@@ -907,6 +913,46 @@ export function AdminPanel() {
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${u.uid}`);
+    }
+  };
+
+  const handleResetLegacyFreeCredits = async () => {
+    const activePaidIds = new Set(orders.filter((o) => o.status === 'active' && o.priceInr > 0).map((o) => o.userId));
+    const targets = users.filter((u) => {
+      const isAdminRow =
+        u.role === 'admin' || (u.email || '').toLowerCase() === ADMIN_BOOTSTRAP_EMAIL.toLowerCase();
+      const isRealPaid = Boolean(u.hasPaidPlan) || activePaidIds.has(u.uid);
+      return !isAdminRow && !isRealPaid && ((u.creditsRemaining || 0) > 0 || u.planId === 'pack45');
+    });
+    if (targets.length === 0) {
+      setConfirmResetLegacy(false);
+      flash('ok', 'No old free accounts need cleanup.');
+      return;
+    }
+    setResettingLegacy(true);
+    try {
+      const chunkSize = 400;
+      for (let i = 0; i < targets.length; i += chunkSize) {
+        const batch = writeBatch(db);
+        for (const u of targets.slice(i, i + chunkSize)) {
+          batch.update(doc(db, 'users', u.uid), {
+            creditsRemaining: 0,
+            planId: 'free',
+            hasPaidPlan: false,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+      setConfirmResetLegacy(false);
+      flash(
+        'ok',
+        `Cleaned ${targets.length} old free account${targets.length === 1 ? '' : 's'} (credits set to 0, marked unpaid).`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, 'users');
+    } finally {
+      setResettingLegacy(false);
     }
   };
 
@@ -1271,22 +1317,38 @@ export function AdminPanel() {
   };
 
   const pendingOrdersCount = orders.filter((o) => o.status === 'pending').length;
-  const activeOrders = orders.filter((o) => o.status === 'active');
+  const activeOrders = orders.filter((o) => o.status === 'active' && (o.priceInr || 0) > 0);
   const paidUserIds = new Set(activeOrders.map((o) => o.userId));
-  const paidUsersCount = users.filter(
-    (u) =>
-      Boolean(u.hasPaidPlan) ||
-      paidUserIds.has(u.uid) ||
+  const classifyUser = (u: UserProfile): 'admin' | 'paid' | 'legacy_free' | 'unpaid' => {
+    if (u.role === 'admin' || (u.email || '').toLowerCase() === ADMIN_BOOTSTRAP_EMAIL.toLowerCase()) {
+      return 'admin';
+    }
+    if (Boolean(u.hasPaidPlan) || paidUserIds.has(u.uid)) {
+      return 'paid';
+    }
+    if (
+      u.planId === 'free' ||
       (u.creditsRemaining || 0) > 0 ||
-      (u.totalVideosCreated || 0) > 0
+      (u.totalVideosCreated || 0) > 0 ||
+      Boolean(u.freeVideoUsed)
+    ) {
+      return 'legacy_free';
+    }
+    return 'unpaid';
+  };
+  const paidUsersCount = users.filter((u) => classifyUser(u) === 'paid').length;
+  const legacyFreeUsersCount = users.filter((u) => classifyUser(u) === 'legacy_free').length;
+  const legacyWithCreditsCount = users.filter(
+    (u) => classifyUser(u) === 'legacy_free' && ((u.creditsRemaining || 0) > 0 || u.planId === 'pack45')
   ).length;
-  const totalVisits = Math.max(traffic.totalVisits, users.length, paidUsersCount);
+  const unpaidUsersCount = users.filter((u) => classifyUser(u) === 'unpaid').length;
+  const nonAdminUsersCount = users.filter((u) => classifyUser(u) !== 'admin').length;
+  const filteredUsers =
+    userFilter === 'all' ? users : users.filter((u) => classifyUser(u) === userFilter);
+  const totalVisits = Math.max(traffic.totalVisits, nonAdminUsersCount, paidUsersCount);
   const checkoutStarts = Math.max(traffic.checkoutStarts, paidUsersCount);
   const conversionRate = totalVisits > 0 ? ((paidUsersCount / totalVisits) * 100).toFixed(1) : '0.0';
-  const totalRevenueInr =
-    activeOrders.length > 0
-      ? activeOrders.reduce((s, o) => s + (o.priceInr || 0), 0)
-      : paidUsersCount * 399;
+  const totalRevenueInr = activeOrders.reduce((s, o) => s + (o.priceInr || 0), 0);
   const pendingWithdrawalsCount = withdrawals.filter((w) => w.status === 'pending').length;
   const pendingWithdrawalsSum = withdrawals
     .filter((w) => w.status === 'pending')
@@ -1299,7 +1361,7 @@ export function AdminPanel() {
 
   const tabs: Array<{ id: AdminTab; label: string; icon: typeof Users }> = [
     { id: 'overview', label: 'Analytics', icon: Database },
-    { id: 'users', label: `Paid Users (${paidUsersCount}/${users.length})`, icon: Users },
+    { id: 'users', label: `Users (${paidUsersCount} Paid · ${users.length})`, icon: Users },
     {
       id: 'referrals',
       label:
@@ -1457,9 +1519,9 @@ export function AdminPanel() {
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
             {[
               { label: 'Website Visits', value: totalVisits.toLocaleString('en-IN'), sub: 'Unique sessions', color: 'text-[#141624]' },
-              { label: 'Paid Users (Plans Sold)', value: paidUsersCount, sub: `${users.length} total accounts`, color: 'text-[#3730A3]' },
-              { label: 'Conversion Rate', value: `${conversionRate}%`, sub: 'Visits → Paid Plan', color: 'text-[#0D9488]' },
-              { label: 'Total Revenue', value: `₹${totalRevenueInr.toLocaleString('en-IN')}`, sub: `${activeOrders.length} active orders`, color: 'text-[#059669]' },
+              { label: 'Paid Users (Plans Sold)', value: paidUsersCount, sub: `${legacyFreeUsersCount} old free · ${nonAdminUsersCount} total`, color: 'text-[#3730A3]' },
+              { label: 'Conversion Rate', value: `${conversionRate}%`, sub: 'Visits → Verified Paid', color: 'text-[#0D9488]' },
+              { label: 'Total Revenue', value: `₹${totalRevenueInr.toLocaleString('en-IN')}`, sub: `${activeOrders.length} verified orders`, color: 'text-[#059669]' },
               { label: 'Referral Payouts', value: `₹${pendingWithdrawalsSum}`, sub: `Pending · ₹${paidWithdrawalsSum} paid`, color: 'text-[#B45309]' },
             ].map((stat) => (
               <div key={stat.label} className="bg-white rounded-2xl border border-[#141624]/10 p-4 sm:p-5">
@@ -1554,6 +1616,66 @@ export function AdminPanel() {
 
       {tab === 'users' && (
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: `All (${users.length})` },
+                  { id: 'paid', label: `Paid ₹399 (${paidUsersCount})` },
+                  { id: 'legacy_free', label: `Old Free (${legacyFreeUsersCount})` },
+                  { id: 'unpaid', label: `Unpaid (${unpaidUsersCount})` },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setUserFilter(f.id)}
+                  className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                    userFilter === f.id
+                      ? 'bg-[#141624] text-white'
+                      : 'bg-white border border-[#141624]/10 text-[#4E5369] hover:text-[#141624]'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            {isAdmin && legacyWithCreditsCount > 0 && (
+              confirmResetLegacy ? (
+                <div className="flex items-center gap-2 bg-[#FFFBEB] border border-[#F59E0B]/40 rounded-xl px-3 py-1.5">
+                  <span className="text-xs font-semibold text-[#92400E]">
+                    Zero credits for {legacyWithCreditsCount} old free user{legacyWithCreditsCount === 1 ? '' : 's'}?
+                  </span>
+                  <button
+                    type="button"
+                    disabled={resettingLegacy}
+                    onClick={() => void handleResetLegacyFreeCredits()}
+                    className="min-h-[30px] px-2.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                  >
+                    {resettingLegacy ? 'Cleaning…' : 'Confirm Reset'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resettingLegacy}
+                    onClick={() => setConfirmResetLegacy(false)}
+                    className="min-h-[30px] px-2 rounded-lg text-[#737890] text-xs font-semibold hover:bg-white cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetLegacy(true)}
+                  className="min-h-[34px] px-3 rounded-xl border border-[#F59E0B]/40 bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#92400E] text-xs font-semibold cursor-pointer"
+                >
+                  Reset Old Free Credits ({legacyWithCreditsCount})
+                </button>
+              )
+            )}
+          </div>
+
           <div className="bg-white rounded-2xl border border-[#141624]/10 overflow-x-auto">
             <table className="w-full text-sm text-left min-w-[780px]">
               <thead>
@@ -1568,22 +1690,34 @@ export function AdminPanel() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#141624]/6">
-                {users.length === 0 ? (
+                {filteredUsers.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="py-8 text-center text-sm text-[#4E5369]">
                       {isAdmin
-                        ? 'No user records yet.'
+                        ? 'No users match this filter.'
                         : 'Sign in as motionflyai@gmail.com in the bottom-left sidebar to load registered users.'}
                     </td>
                   </tr>
                 ) : (
-                  users.map((u) => {
+                  filteredUsers.map((u) => {
                     const isEditing = editingUserId === u.uid;
-                    const isPaid =
-                      Boolean(u.hasPaidPlan) ||
-                      paidUserIds.has(u.uid) ||
-                      (u.creditsRemaining || 0) > 0 ||
-                      (u.totalVideosCreated || 0) > 0;
+                    const userTier = classifyUser(u);
+                    const badgeClass =
+                      userTier === 'admin'
+                        ? 'bg-[#EEF2FF] text-[#3730A3]'
+                        : userTier === 'paid'
+                        ? 'bg-[#ECFDF5] text-[#059669]'
+                        : userTier === 'legacy_free'
+                        ? 'bg-[#FFFBEB] text-[#B45309]'
+                        : 'bg-[#F1F5F9] text-[#64748B]';
+                    const badgeLabel =
+                      userTier === 'admin'
+                        ? 'Admin'
+                        : userTier === 'paid'
+                        ? 'Paid ₹399'
+                        : userTier === 'legacy_free'
+                        ? 'Old Free'
+                        : 'Unpaid';
                     return (
                       <tr key={u.uid}>
                         <td className="py-3 px-4">
@@ -1608,21 +1742,29 @@ export function AdminPanel() {
                         </td>
                         <td className="py-3 px-4">
                           {isEditing ? (
-                            <input
-                              type="text"
-                              value={editPlanId}
-                              onChange={(e) => setEditPlanId(e.target.value)}
-                              className="w-24 min-h-[36px] rounded-lg border border-[#141624]/15 px-2 text-xs"
-                            />
+                            <div className="flex flex-col gap-1.5">
+                              <select
+                                value={editHasPaid ? 'paid' : 'unpaid'}
+                                onChange={(e) => {
+                                  const nextPaid = e.target.value === 'paid';
+                                  setEditHasPaid(nextPaid);
+                                  setEditPlanId(nextPaid ? 'pack45' : 'free');
+                                }}
+                                className="w-28 min-h-[32px] rounded-lg border border-[#141624]/15 px-2 text-xs bg-white"
+                              >
+                                <option value="unpaid">Unpaid / Free</option>
+                                <option value="paid">Paid ₹399</option>
+                              </select>
+                              <input
+                                type="text"
+                                value={editPlanId}
+                                onChange={(e) => setEditPlanId(e.target.value)}
+                                className="w-28 min-h-[30px] rounded-lg border border-[#141624]/15 px-2 text-[11px]"
+                              />
+                            </div>
                           ) : (
-                            <span
-                              className={`text-xs font-bold px-2.5 py-1 rounded-full ${
-                                isPaid
-                                  ? 'bg-[#ECFDF5] text-[#059669]'
-                                  : 'bg-[#F1F5F9] text-[#64748B]'
-                              }`}
-                            >
-                              {isPaid ? 'Paid ₹399' : 'Unpaid'}
+                            <span className={`text-xs font-bold px-2.5 py-1 rounded-full whitespace-nowrap ${badgeClass}`}>
+                              {badgeLabel}
                             </span>
                           )}
                         </td>
@@ -1699,6 +1841,7 @@ export function AdminPanel() {
                                   setEditingUserId(u.uid);
                                   setEditCredits(String(u.creditsRemaining));
                                   setEditPlanId(u.planId);
+                                  setEditHasPaid(userTier === 'paid');
                                 }}
                                 className="text-xs font-semibold text-[#3730A3] hover:underline cursor-pointer whitespace-nowrap"
                               >

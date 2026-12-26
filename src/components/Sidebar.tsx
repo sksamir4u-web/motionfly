@@ -163,7 +163,13 @@ export function Sidebar({
                   {profile?.displayName || user.displayName || 'Creator'}
                 </p>
                 <p className="text-[11px] text-[#4E5369] tabular-nums">
-                  {profile ? `${profile.creditsRemaining} video${profile.creditsRemaining === 1 ? '' : 's'} left · ₹9/vid` : 'Loading…'}
+                  {!profile
+                    ? 'Loading…'
+                    : profile.hasPaidPlan || profile.role === 'admin'
+                    ? `${profile.creditsRemaining} video${profile.creditsRemaining === 1 ? '' : 's'} left · ₹9/vid`
+                    : profile.creditsRemaining > 0
+                    ? `${profile.creditsRemaining} free left · Upgrade ₹399`
+                    : 'No paid plan · ₹399 / 45 vid'}
                 </p>
               </div>
             </div>

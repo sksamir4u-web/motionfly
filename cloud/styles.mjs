@@ -67,8 +67,8 @@ export function styles(api,db,settings){
     for await(const b of r.body){size+=b.length;if(size>max)throw Error('Video exceeds 50MB');parts.push(b)}
     let media;
     try{media=await extract(Buffer.concat(parts))}catch{
-      await cloud(id).catch(()=>{});await ref.update({state:'invalid',error:'Use a valid 10–60 second video up to 4K.'});
-      emit({error:'Invalid video / कृपया 10–60 सेकंड का सही वीडियो चुनें।'});return;
+      await cloud(id).catch(()=>{});await ref.update({state:'invalid',error:'Use a valid 10–90 second video up to 4K.'});
+      emit({error:'Invalid video / कृपया 10–90 सेकंड का सही वीडियो चुनें।'});return;
     }
     await ref.update({state:'ai'});emit({stage:3});
     const text=media.audio?(await backend(id,'transcribe',{audio:media.audio})).text:'';

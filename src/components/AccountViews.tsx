@@ -482,7 +482,13 @@ export function MyProfileView({
         <div className="bg-white rounded-2xl border border-[#141624]/10 p-4">
           <p className="text-xs text-[#4E5369]">Active Plan</p>
           <p className="font-display text-xl font-extrabold text-[#141624] mt-1">
-            {profile.planId === 'pack45' || profile.planId === 'free' ? '₹9/Video Pack' : profile.planId}
+            {profile.role === 'admin'
+              ? 'Admin Access'
+              : profile.hasPaidPlan
+              ? '₹9/Video Pack'
+              : profile.planId === 'free' || profile.freeVideoUsed || profile.totalVideosCreated > 0
+              ? 'Old Free Account'
+              : 'No Active Plan'}
           </p>
         </div>
         <div className="bg-white rounded-2xl border border-[#141624]/10 p-4">

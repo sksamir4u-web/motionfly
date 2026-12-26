@@ -9,12 +9,12 @@ export async function extract(bytes){
  try{
  const source=join(dir,'sample');
  await writeFile(source,bytes);
- const opts={timeout:22000,maxBuffer:5e6};
+ const opts={timeout:35000,maxBuffer:5e6};
  const safe=['-v','error','-protocol_whitelist','file','-format_whitelist','mov,matroska,webm'];
  const {stdout}=await run('ffprobe',[...safe,'-show_streams','-show_format','-of','json',source],opts);
  const {streams,format}=JSON.parse(stdout),v=streams.find(s=>s.codec_type==='video'&&!s.disposition?.attached_pic);
  const duration=Number(format.duration||v?.duration);
- if(!v||!Number.isFinite(duration)||duration<10||duration>60.001||!v.width||!v.height||v.width*v.height>9000000)throw Error('invalid');
+ if(!v||!Number.isFinite(duration)||duration<10||duration>90.001||!v.width||!v.height||v.width*v.height>9000000)throw Error('invalid');
  const rotated=Math.abs(v.side_data_list?.find(x=>x.rotation)?.rotation||0)%180===90;
  const ratio=rotated?v.height/v.width:v.width/v.height;
  const aspect=['9:16','16:9','1:1'].find((x,i)=>Math.abs(ratio-[9/16,16/9,1][i])<.025)||ratio.toFixed(3)+':1';
