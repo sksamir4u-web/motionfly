@@ -1,3 +1,4 @@
+import {poses} from './actors.ts';
 import { motifNames } from './motionCues.ts';
 import { z } from 'zod';
 
@@ -154,7 +155,7 @@ export const SceneItemSchema = z.object({
   startMs: z.number().int().min(0).max(APP_CONFIG.maxDurationMs),
   endMs: z.number().int().min(100).max(APP_CONFIG.maxDurationMs),
   kind: SceneKindSchema,
-  beats: z.array(z.object({ms:z.number().int().nonnegative(),illustration:z.enum(motifNames).optional(),label:z.string().max(120)})).max(40).optional(),
+  beats: z.array(z.object({pose:z.enum(poses).optional(),ms:z.number().int().nonnegative(),illustration:z.enum(motifNames).optional(),label:z.string().max(120)})).max(40).optional(),
   focusMs: z.number().int().nonnegative().optional(),
   headline: z.string().trim().min(1).max(72),
   sublabel: z.string().trim().max(72).optional(),
@@ -195,6 +196,7 @@ export const LanguageTagSchema = z.enum(['hi', 'hinglish', 'en', 'auto']);
 export type LanguageTag = z.infer<typeof LanguageTagSchema>;
 
 export const ScenePlanSchema = z.object({
+  creative:z.object({seed:z.number().int().min(0).max(65535),tone:z.string().max(16),topic:z.string().max(16),intent:z.string().max(16),audience:z.string().max(20)}).optional(),
   durationMs: z.number().int().min(APP_CONFIG.minDurationMs).max(APP_CONFIG.maxDurationMs),
   style: ResolvedStyleSchema,
   language: LanguageTagSchema.default('auto'),

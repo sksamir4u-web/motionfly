@@ -1,3 +1,4 @@
+import {finishDirection,estimatedSpeech} from './creative.ts';
 import {alignScript,directSpeech} from './speechDirector.ts';
 import {usableWords, fitCaptions} from './mediaTiming.ts';
 import crypto from 'node:crypto';
@@ -434,7 +435,7 @@ export function createApiApp(): express.Express {
     }
 
     const measured = usableWords(parsed.data.words,estDurationMs);
-    const planWords = measured && parsed.data.scripted ? alignScript(parsed.data.transcript,measured) : measured;
+    const planWords = measured && parsed.data.scripted ? alignScript(parsed.data.transcript,measured) : measured ?? estimatedSpeech(parsed.data.transcript,Math.min(APP_CONFIG.maxDurationMs,Math.round(estDurationMs)));
     const result = await generateScenePlanWithOpenAI(
       parsed.data.transcript,
       estDurationMs,
@@ -451,7 +452,7 @@ export function createApiApp(): express.Express {
     }
 
     result.plan.captions = fitCaptions(result.plan.captions, result.plan.durationMs);
-    if(planWords?.length) result.plan = directSpeech(result.plan,planWords,result.directions);
+    if(planWords?.length) result.plan=finishDirection(directSpeech(result.plan,planWords,result.directions),parsed.data.transcript,result.brief,!!measured,parsed.data.videoSources?.dominantBrandColor);
     const title = parsed.data.transcript.split(/[.!?।\n]/)[0].trim().slice(0, 48) || 'MotionFly AI video';
     const { job } = store.createJob({
       idempotencyKey: `plan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,

@@ -1,3 +1,4 @@
+import {poses,type Pose} from '../src/shared/actors.ts';
 import type {ScenePlan, SceneItem, WordTimestamp, CaptionCue} from '../src/shared/sceneSchema.ts';
 import {match, type Motif} from '../src/shared/motionCues.ts';
 
@@ -47,12 +48,13 @@ export function speechPhrases(words:WordTimestamp[],duration:number):CaptionCue[
     const text=words.slice(begin,i+1).map(w=>w.word).join(' ');
     const span=word.endMs-words[begin].startMs;
     const nextTopic=next && match(next.word);
-    const change=nextTopic && span>=680 && words.slice(begin,i+1).some(w=>match(w.word) && match(w.word)!==nextTopic);
+    const change=nextTopic && !/^(learn|सीखो)$/iu.test(words[begin].word) && span>=680 && words.slice(begin,i+1).some(w=>match(w.word) && match(w.word)!==nextTopic);
     const startsUnit=next && /^(bina|without|no|बिना|ya|या|और|aur|and|phir|अब|ab|तो|to|apni|अपनी|your)$/iu.test(next.word) && span>=700;
-    const stop=startsUnit || change || !next || next.startMs-word.endMs>=340 || /[।.!?]$/u.test(word.word)
+    const properPair=text.length+1+(next?.word.length??0)<60 && next && /^[A-Z]{2,}$/.test(word.word)&&/^[A-Z]{2,}$/.test(next.word);
+    const stop=!properPair && (startsUnit || change || !next || next.startMs-word.endMs>=340 || /[।.!?]$/u.test(word.word)
       || text.length+next.word.length>42 || (i-begin>=5 && !words[i+2]?.word.match(/[।.!?]$/u) && !/[।.!?]$/u.test(next.word))
       || (span>=850 && (/[,:;]$/u.test(word.word)|| /^(फिर|लेकिन|अब|और|then|but|ab|phir)$/iu.test(next.word)))
-      || (span>=1900 && !/[।.!?]$/u.test(next.word)) || (span>=650 && /[.!?।]$/u.test(word.word));
+      || (span>=1900 && !/[।.!?]$/u.test(next.word)) || (span>=650 && /[.!?।]$/u.test(word.word)));
     if(!stop) continue;
     const startMs=words[begin].startMs;
     const endMs=Math.min(duration,next?.startMs??duration,Math.max(startMs+180,word.endMs));
@@ -63,23 +65,25 @@ export function speechPhrases(words:WordTimestamp[],duration:number):CaptionCue[
   return cues;
 }
 
-export type Direction = {id:number; focus:string; illustration:Motif|'none'; headline:string; product:boolean};
+export type Direction = {pose?:Pose;id:number; focus:string; illustration:Motif|'none'; headline:string; product:boolean};
 const priority = (m:Motif)=>['upload','download','edit','voice','script','camera','money','fitness','food','travel','house'].includes(m)?3:
   ['reel','tech','idea','goal','planet','book','speed'].includes(m)?1:2;
 
 function choose(words:WordTimestamp[],direction?:Direction){
   const line=words.map(w=>w.word).join(' ');
   const unsupported=/\b(free time|free hand|interest free|heart attack|heart disease|home loan|home work|home office|stock market|homework|free space)\b|दिल का दौरा|दिल की बीमारी|खाली समय|फ्री टाइम|होम लोन|घर बैठे/iu.test(line);
+  
   if(direction?.illustration==='none' && !direction.product) return;
   const hits=words.flatMap((w,i)=>{
     const motif=match(w.word);
     if(!motif) return [];
+    if(motif==='chart' && /loss|declin|down|fell|गिर|घटा|कम हुई/iu.test(line))return [];
     const context=words.slice(Math.max(0,i-1),i+2).map(w=>w.word).join(' ');
     if(unsupported && ['heart','house','offer'].includes(motif)) return [];
     if(motif==='offer' && /sugar|gluten|trial ends|stress|ब्याज|शुगर/iu.test(context)) return [];
     if(motif==='book' && /^(learn|सीखो)$/iu.test(w.word)) return [];
     if(motif==='tech' && /motionfly|motion fly|मोशनफ्लाई|मोशन फ्लाई/iu.test(line)) return [];
-    const score=priority(motif)+(direction?.illustration===motif?3:0);
+    const score=priority(motif)+(['action','health','banking'].includes(motif)?1:0)+(direction?.illustration===motif?3:0);
     return [{motif,word:w,score}];
   }).sort((a,b)=>b.score-a.score);
   if(hits.length) return hits[0];
@@ -109,7 +113,8 @@ export function directSpeech(plan:ScenePlan,words:WordTimestamp[],directions:Dir
       && (!hero || !text.includes(hero.word.word) || selected.includes(hero.word.word)) ? selected : text;
     const safe=label.length<=72?label:tokens(label).reduce((s,w)=>s.length+w.length<71?s+' '+w:s,'').trim() || label.slice(0,72);
     const product=!!plan.showProductImage && (direction?.product || hero?.motif==='shop');
-    return {cue,hero,product,headline:safe,index:i,weight:hero?.score??0};
+    const pose=direction?.pose && poses.includes(direction.pose)?direction.pose:undefined;
+    return {cue,hero,product,pose,headline:safe,index:i,weight:hero?.score??0};
   });
   // Prefer distinct clauses and real pauses. Enforce a minimum hold without drifting
   // any cut off the original spoken boundary.
@@ -138,13 +143,13 @@ export function directSpeech(plan:ScenePlan,words:WordTimestamp[],directions:Dir
     const parts=shots.slice(s.index,chosen[i+1]?.index??shots.length);
     const primary=parts.find(p=>p.hero);
     const motif=primary?.hero?.motif;
-    const showProduct=!!plan.showProductImage && s===feature;
-    const closing=endMs-startMs<=1900 && !!plan.showBrandLogo && !showProduct && !motif && i===chosen.length-1 && chosen.length>1;
+    const showProduct=!!plan.showProductImage && (s===feature || (s.product && chosen.indexOf(feature)+2<=i && chosen.filter(t=>t.product).indexOf(s)===1));
+    const closing=parts.length===1 && endMs-startMs<=1600 && !!plan.showBrandLogo && !showProduct && !motif && i===chosen.length-1 && chosen.length>1;
     const combined=s.headline;
     const headline=combined.length<=48?combined:primary?.headline||s.headline;
     const kind=closing?'closing':'kinetic';
     const emphasisWord=tokens(headline).filter(w=>w.length<=32).sort((a,b)=>b.length-a.length)[0];
-    const beats=parts.map(p=>({ms:p.hero?.word.startMs??p.cue.startMs,illustration:p.hero?.motif,label:p.headline}));
+    const beats=parts.map(p=>({ms:p.hero?.word.startMs??p.cue.startMs,illustration:p.hero?.motif,pose:p.pose,label:p.headline}));
     return {startMs,endMs,headline,emphasisWord,beats,focusMs:primary?.hero?.word.startMs??words.find(w=>w.startMs>=startMs && w.startMs<endMs)?.startMs??startMs,kind,illustration:showProduct?undefined:motif,
       visual:'none',object3d:'none',particles:'none',cameraMove:i%2?'drift':'push_in',
       showProduct,showLogoHero:closing,transition:i%2?'slide':'fade',
