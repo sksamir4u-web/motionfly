@@ -1,3 +1,4 @@
+import {propAt,paintProp} from './props.ts';
 import {performer,setDesign} from './actors.ts';
 import { cueAt, motionCues, sceneIndex } from './motionCues.ts';
 import { illustrate } from './illustrations.ts';
@@ -1832,10 +1833,11 @@ export function renderFrame(
     const drift=(calm?2:7)*Math.sin(age*.003);
     const zoom=1+(calm ? .025:.06)*Math.min(1,age/2000);
     const flipped=layout===1||last&&plan.creative?.intent==='sell';
-    const spoken=plan.motionWords?.filter(v=>v.startMs>=(phrase?.startMs??scene.startMs) && v.startMs<(phrase?.endMs??scene.endMs))??[];
+    const spoken=(plan.motionWords?.length?plan.motionWords:plan.words)?.filter(v=>v.startMs>=(phrase?.startMs??scene.startMs) && v.startMs<(phrase?.endMs??scene.endMs))??[];
     const active=spoken.filter(v=>v.startMs<=timeMs).at(-1);
     const relevant=phrase && cue && cue.ms>=phrase.startMs && cue.ms<phrase.endMs;
-    const hero=relevant && cue.motif;
+    const prop=propAt(spoken,timeMs);
+    const hero=prop?.kind || (relevant && cue.motif);
     const presenter=!hero && !!plan.creative;
     const actorPose=beat?.pose??(/[?？]/.test(phrase?.text??'')?'think':
       plan.creative?.topic==='technology'?'type':plan.creative?.topic==='motivation' && last?'celebrate':
@@ -1847,7 +1849,7 @@ export function renderFrame(
     }
     const press=active && /^(click|tap|क्लिक|टैप)/iu.test(active.word);
     const label=phrase ? (relevant && beat?.label || phrase.text) : '';
-    const elapsed=cue?timeMs-cue.ms:age;
+    const elapsed=prop?timeMs-prop.ms:cue?timeMs-cue.ms:age;
     const side=(activeIdx+seed)%2?1:-1;
     ctx.save();
     ctx.translate(w/2,h*(flipped ? .325:.434));
@@ -1889,7 +1891,8 @@ export function renderFrame(
         performer(ctx,seed,'celebrate',timeMs,voiceEnergy,'motivation');ctx.restore();
         ctx.translate(96,33);ctx.scale(.46,.46);
       }
-      illustrate(ctx,hero,elapsed,voiceEnergy,hot,cue.variation,cue.word);
+      if(prop)paintProp(ctx,prop,timeMs,side);
+      else if(relevant && cue.motif)illustrate(ctx,cue.motif,elapsed,voiceEnergy,hot,cue.variation,cue.word);
     }else if(presenter){
       const actorArrival=easeOutCubic(clamp01(age/300));
       ctx.translate(0,(flipped?0:22)+22*(1-actorArrival));
