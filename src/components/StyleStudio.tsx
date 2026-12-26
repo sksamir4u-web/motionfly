@@ -37,8 +37,9 @@ function Fields({obj,schema,update}:{obj:Record<string,any>,schema:any,update:(x
 export function StyleStudio(){
  const [items,list]=useState<Job[]>([]),[live,index]=useState<Record<string,Style>>({}),[file,select]=useState<File>(),[hint,name]=useState('');
  const [current,open]=useState<Job>(),[data,edit]=useState<Style>(),[raw,json]=useState(''),[advanced,switchMode]=useState(false);
+ const [viewLive,watch]=useState(false);
  const [busy,lock]=useState(false),[step,progress]=useState(0),[msg,note]=useState(''),[voice,test]=useState(''),[elapsed,timer]=useState(0);
- function display(row?:Job){open(row);edit(row?.draft);switchMode(false);test('')}
+ function display(row?:Job){open(row);edit(row?.draft);switchMode(false);watch(false);test('')}
  async function refresh(id?:string){
    const result=await (await styleRequest('jobs')).json();
    list(result.items);index(result.published);
@@ -89,11 +90,12 @@ export function StyleStudio(){
    await refresh(current.id);note(action==='publish'?'Published. New videos can use this style.':action==='disable'?'Style disabled.':action==='delete'?'Removed.':'Draft saved. Live style unchanged.');
  }
  const match=voice.trim()?bestStyle(Object.entries(live).map(([id,blueprint])=>({id,blueprint})),'general',voice):undefined;
+ const preview=viewLive&&match?match.blueprint:b;
  return <div className="rounded-2xl border border-indigo-200 bg-indigo-50/60 p-4 space-y-4">
  <h3 className="text-lg font-bold">Upload Sample Video (AI Auto-Analyze)</h3>
  <p>10–60s · MP4, MOV, WebM · 50 MB max. Cloudinary stores your reference by URL. OpenAI analyzes up to 12 frames and any speech. Only upload media you may share.</p>
  <fieldset disabled={busy} className="space-y-3">
- <input className={input} aria-label="Sample video" type="file" accept=".mp4,.mov,.webm" onChange={e=>{select(e.target.files?.[0]);progress(0);note('')}}/>
+ <input className={input} aria-label="Sample video" type="file" accept=".mp4,.mov,.webm" onChange={e=>{select(e.target.files?.[0]);progress(0);timer(0);note('')}}/>
  <input className={input} aria-label="Style or topic" placeholder="Style name or topic (optional)" maxLength={80} value={hint} onChange={e=>name(e.target.value)}/>
  <button className={btn} disabled={!file} onClick={()=>void task(()=>analyze())}>Analyze &amp; Create Style Rule</button>
  </fieldset>
@@ -113,14 +115,14 @@ export function StyleStudio(){
  <div className="grid gap-4 md:grid-cols-[1fr_230px]">
  <div className="space-y-3 min-w-0">
  <label className="block font-bold">Test with Sample Voiceover<textarea className={input} placeholder="Paste 2–3 spoken lines" maxLength={500} value={voice} onChange={e=>test(e.target.value)}/></label>
- {voice&&<p>Live keyword match · {match?.blueprint.meta.style_name||'Default / manual rules'}</p>}
+ {voice&&<p>Live keyword match · {match?.blueprint.meta.style_name||'Default / manual rules'} {match&&<button className="underline" onClick={()=>watch(!viewLive)}>{viewLive?'Preview draft':'Preview matched style'}</button>}</p>}
  <button className="underline" onClick={()=>{if(advanced){if(!b)return;edit(b)}else json(JSON.stringify(data,null,2));switchMode(!advanced)}}>{advanced?'Apply JSON & return to form':'Advanced JSON View'}</button>
  {advanced?<textarea aria-label="Style JSON" className={input+' h-96 font-mono'} value={raw} onChange={e=>json(e.target.value)}/>:Object.keys(data).map(key=>{
  const k=key as keyof Style;
  return <details key={k} className="bg-white rounded-xl p-3" open={k==='meta'}><summary className="capitalize font-semibold cursor-pointer">{human(k)}</summary><Fields obj={data[k]} schema={Blueprint.shape[k]} update={val=>edit({...data,[k]:val})}/></details>
  })}
  </div>
- {b&&<aside className="self-start space-y-2 md:sticky md:top-4"><b>Draft preview · estimated timing</b><Preview style={b} text={voice||b.meta.suggested_trigger_words.join(' ')}/><p>{b.meta.style_name} · {b.motion_and_pacing.pace} · {b.typography.font_style_category} · {b.typography.caption_position}</p></aside>}
+ {preview&&<aside className="self-start space-y-2 md:sticky md:top-4"><b>{viewLive&&match?'Published':'Draft'} preview · estimated timing</b><Preview style={preview} text={voice||preview.meta.suggested_trigger_words.join(' ')}/><p>{preview.meta.style_name} · {preview.motion_and_pacing.pace} · {preview.typography.font_style_category} · {preview.typography.caption_position}</p><div className="flex gap-2">{[preview.visual_colors.background_hex,preview.visual_colors.primary_accent_hex,preview.visual_colors.highlight_word_hex].map((x,i)=><span key={i} className="w-9 h-6 rounded border" style={{background:x}} title={x}/>)}</div></aside>}
  </div>
  {!valid.success&&<p role="alert">{valid.error.issues[0].path.join(' ')} · {valid.error.issues[0].message}</p>}
  <div className="flex flex-wrap gap-3">
