@@ -1,3 +1,4 @@
+import {Blueprint} from './blueprint.ts';
 import {poses} from './actors.ts';
 import { motifNames } from './motionCues.ts';
 import { z } from 'zod';
@@ -207,9 +208,11 @@ export const DirectionSchema=z.object({
   object:z.enum(['auto','ledger','payment','share','phone','growth','pages','workout','rail','weather','lens','coffee','clockwork','letter','target','sound','home','plane','cart','study','security'])
 }).strict();
 export type Direction=z.infer<typeof DirectionSchema>;
-export const DirectorSchema=z.array(DirectionSchema).max(40);
+export const DirectorSchema=z.array(DirectionSchema).max(100);
 export const ScenePlanSchema = z.object({
   direction:DirectionSchema.optional(),
+  blueprint:Blueprint.optional().catch(undefined),
+  styleId:z.string().max(40).optional(),
   creative:z.object({seed:z.number().int().min(0).max(65535),tone:z.string().max(16),topic:z.string().max(16),intent:z.string().max(16),audience:z.string().max(20)}).optional(),
   durationMs: z.number().int().min(APP_CONFIG.minDurationMs).max(APP_CONFIG.maxDurationMs),
   style: ResolvedStyleSchema,

@@ -1,4 +1,4 @@
-import {loadDirection} from '../lib/directorApi.ts';
+import {loadDirection,recordStyle} from '../lib/directorApi.ts';
 import { exportWithCloud } from '../engine/cloudExport.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -326,6 +326,7 @@ export function StudioComposer({
     exampleVoiceover?: string;
     suggestedDraft?: string;
   } | null>(null);
+  const metricRef=useRef<{id:string,video:string,saved:Promise<void>}|null>(null);
   const [resultPlan, setResultPlan] = useState<ScenePlan | null>(null);
   const [resultVoiceBuffer, setResultVoiceBuffer] = useState<AudioBuffer | null>(null);
   const [resultExport, setResultExport] = useState<{ url: string; extension: 'mp4' | 'webm' } | null>(null);
@@ -1097,7 +1098,7 @@ export function StudioComposer({
       }
 
       const direction=await loadDirection(plan.creative?.topic??'general',activeText||plan.motionWords?.map(v=>v.word).join(' ')||plan.captions.map(c=>c.text).join(' '));
-      if(direction) plan={...plan,direction};
+      if(direction) plan={...plan,...direction};
       setResultPlan(plan);
       setResultVoiceBuffer(voiceBuf);
 
@@ -1122,6 +1123,8 @@ export function StudioComposer({
       );
 
       setStage('checking_video');
+      metricRef.current=null;
+      if(plan.styleId){const video=crypto.randomUUID();metricRef.current={id:plan.styleId,video,saved:recordStyle(plan.styleId,video,'use')}}
       setResultExport({ url: exported.url, extension: exported.extension });
 
       if (jobId) {
@@ -2035,6 +2038,8 @@ export function StudioComposer({
                     resultPlan.scenes[0]?.headline || 'motionfly-ai-video',
                     resultExport.extension
                   );
+                  const event=metricRef.current;
+                  if(event){metricRef.current=null;void event.saved.then(()=>recordStyle(event.id,event.video,'download'))}
                   setVideoDownloaded(true);
 
                   const noCreditsLeft =

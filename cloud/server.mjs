@@ -1,3 +1,4 @@
+import {styles,limit} from './styles.mjs';
 import express from 'express';
 import multer from 'multer';
 import {initializeApp} from 'firebase-admin/app';
@@ -40,21 +41,24 @@ api.use('/director',async(req,res,next)=>{
     if(!user.email_verified)return res.sendStatus(403);
   }catch{return res.sendStatus(401);}
   try{
-    if(req.method!=='GET' && user.email!=='motionflyai@gmail.com' &&
+    res.locals.uid=user.uid;
+    if(!(req.method==='GET'&&req.path==='/') && req.path!=='/metric' && user.email!=='motionflyai@gmail.com' &&
        (authProjectId!==(process.env.QUOTA_PROJECT||'motionfly-render') || !(await db.collection('admins').doc(user.uid).get()).exists))return res.sendStatus(403);
     next();
   }catch{return res.sendStatus(503);}
 });
+styles(api,db,settings);
 api.get('/director',async(req,res)=>{
-  const doc=await settings.get();
-  res.json({rules:DirectorSchema.parse(doc.get('rules')??[]),version:doc.get('version')??0});
+  const [doc,index]=await db.getAll(settings,db.doc("directorSettings/published"));
+  res.json({limit,published:index.get('items')||{},rules:DirectorSchema.parse(doc.get('rules')??[]),version:doc.get('version')??0});
 });
-api.post('/director',express.json({limit:'550kb'}),async(req,res)=>{
+api.post('/director',express.json({limit:'950kb'}),async(req,res)=>{
   const input=z.object({rules:DirectorSchema,version:z.number().int().nonnegative()}).strict().safeParse(req.body);
   if(!input.success)return res.sendStatus(400);
   const {rules,version}=input.data;
   const saved=await db.runTransaction(async tx=>{
-    const doc=await tx.get(settings);
+    const [doc,index]=await tx.getAll(settings,db.doc("directorSettings/published"));
+    if(rules.length+Object.keys(index.get('items')||{}).length>limit||Buffer.byteLength(JSON.stringify(rules))>940000)return false;
     if((doc.get('version')??0)!==version)return false;
     tx.set(settings,{rules,version:version+1,updatedAt:new Date()});
     return true;

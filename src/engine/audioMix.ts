@@ -362,7 +362,7 @@ export function startProceduralAudioMix(params: {
 
   if (musicEnabled) {
     const musicBus = ctx.createGain();
-    const baseGain = hasVoice ? 0.10 : 0.24; // Duck music cleanly during speech
+    const baseGain=plan.blueprint?.audio_direction.bgm_volume_level??(hasVoice?.10:.24); // Duck music cleanly during speech
     musicBus.gain.setValueAtTime(0.0001, now);
     musicBus.gain.linearRampToValueAtTime(baseGain, now + 0.35);
     musicBus.gain.setValueAtTime(baseGain, now + Math.max(0.4, remainingSec - 0.55));
@@ -432,12 +432,14 @@ export function startProceduralAudioMix(params: {
 
   // Synchronized transition sound effects
   const sfxBus = ctx.createGain();
-  sfxBus.gain.value = hasVoice ? 0.55 : 0.78;
+  const sound=plan.blueprint?.audio_direction;
+  sfxBus.gain.value = (hasVoice ? 0.55 : 0.78)*(sound?{low:.38,medium:.72,high:1}[sound.sfx_intensity]:1);
+  let soundIndex=0;
   sfxBus.connect(master);
   for (const cue of motionCues(plan)) {
     const tSec = cue.ms / 1000;
     if (tSec >= startOffsetSec && tSec < totalSec - 0.12) {
-      scheduleSfx(ctx, sfxBus, cue.sound, now + (tSec - startOffsetSec));
+      scheduleSfx(ctx, sfxBus, cue.sound!=='none'&&sound?.sfx_cue_types.length?sound.sfx_cue_types[soundIndex++%sound.sfx_cue_types.length]:cue.sound, now + (tSec - startOffsetSec));
     }
   }
 

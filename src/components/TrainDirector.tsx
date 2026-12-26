@@ -1,3 +1,4 @@
+import {StyleStudio} from './StyleStudio.tsx';
 import {useEffect,useRef,useState} from 'react';
 import {DirectionSchema,type Direction} from '../shared/sceneSchema.ts';
 import {entries,stages,arrive,decorate,shot} from '../shared/director.ts';
@@ -30,6 +31,7 @@ function Preview({rule}:{rule:Direction}){
 }
 type Folder={name:string,getFileHandle:(key:string,opt:{create:true})=>Promise<{createWritable:()=>Promise<{write:(f:File)=>Promise<void>,close:()=>Promise<void>}>}>};
 export function TrainDirector(){
+ const [cap,setCap]=useState(40);
  const [rules,setRules]=useState<Direction[]>([]),[version,setVersion]=useState(-1),[busy,setBusy]=useState(false);
  const [r,set]=useState(empty),[note,message]=useState(''),[brief,type]=useState(''),[thumb,show]=useState<string>();
  const [directory,folder]=useState<Folder>(),[fallback,allow]=useState(false),[storage,status]=useState('');
@@ -39,7 +41,7 @@ export function TrainDirector(){
    setBusy(true);
    try{
      const data=await directorApi(next?{rules:next,version}:undefined);
-     setVersion(data.version);setRules(data.rules);message(next?'Published for future videos.':'Live rules loaded.');
+     setCap(data.limit);setVersion(data.version);setRules(data.rules);message(next?'Published for future videos.':'Live rules loaded.');
    }catch(e){message(String(e))}finally{setBusy(false)}
  }
  useEffect(()=>{void sync()},[]);
@@ -66,12 +68,13 @@ export function TrainDirector(){
    if((rule.art||rule.object!=='auto')&&!rule.keyword){message('Add one trigger word for a visual.');return}
    if(/[^\p{L}\p{M}\p{N}]/u.test(rule.keyword)){message('Use one spoken word.');return}
    const next=rules.filter(x=>x.topic!==rule.topic||x.keyword!==rule.keyword);
-   if(next.length>=40){message('40 rules reached. Replace or remove a rule.');return}
+   if(next.length>=cap){message('Rule limit reached. Replace or remove a rule.');return}
    void sync([...next,rule]);
  }
  return <section className="rounded-3xl bg-white p-5 shadow-sm text-slate-900 space-y-5 text-sm">
   <header><h2 className="text-xl font-bold">Train Director</h2>
   <p>Set a style for new videos. A matching word takes priority over a topic. One rule is applied per video.</p></header>
+  <StyleStudio/>
   <div role="status" className="rounded-xl bg-indigo-50 p-3 text-indigo-900">{busy?'Working…':note} <button disabled={busy} className="underline" onClick={()=>void sync()}>Reload rules</button></div>
   <div className="grid gap-6 lg:grid-cols-2"><fieldset disabled={busy} className="space-y-4 min-w-0">
    <label className="block">1 · Style instructions<textarea className={input} value={brief} onChange={e=>type(e.target.value)} placeholder="Dark, slow zoom, gold sparkles"/></label>
@@ -97,7 +100,7 @@ export function TrainDirector(){
    <p>Illustration preview only. Product showcases and cinema scenes keep their own layouts. Publishing replaces any rule with the same topic and word.</p>
    <button className={btn} disabled={busy||version<0} onClick={publish}>Publish rule</button>
    <button className="ml-4 underline" disabled={busy} onClick={()=>{set(empty);show(undefined);type('')}}>New rule</button>
-   <h3 className="font-bold">Live rules · {rules.length}/40</h3>
+   <h3 className="font-bold">Live rules · {rules.length}/{cap}</h3>
    {rules.map((item,i)=><div key={i} className="border-t py-3 flex flex-wrap gap-3"><span className="flex-1 break-all">{item.topic} · {item.keyword||'default'} · {item.pace}</span><button disabled={busy} onClick={()=>{set(item);show(item.art);type('')}}>Edit</button><button disabled={busy} className="text-red-700" onClick={()=>{if(confirm('Remove this live rule?'))void sync(rules.filter((_,j)=>j!==i))}}>Remove</button></div>)}
   </div></div>
  </section>

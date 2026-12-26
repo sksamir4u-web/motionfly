@@ -15,7 +15,7 @@ gcloud projects add-iam-policy-binding "$p" --member="serviceAccount:$number-com
 dir=$(mktemp -d)
 mkdir -p "$dir/src/lib" "$dir/cloud"
 cp cloud/Dockerfile "$dir/"
-cp cloud/{package.json,server.mjs,limits.mjs,render.mjs,page.js} "$dir/cloud/"
+cp cloud/{package.json,server.mjs,styles.mjs,extract.mjs,limits.mjs,render.mjs,page.js} "$dir/cloud/"
 cp -R src/{shared,engine} "$dir/src/"
 cp src/lib/imageTools.ts "$dir/src/lib/"
 gcloud run deploy motionfly-render --project="$p" --region="$region" --source="$dir" \
