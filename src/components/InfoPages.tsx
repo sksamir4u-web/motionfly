@@ -33,8 +33,8 @@ export function AboutPage({ onNavigate }: { onNavigate: (page: NavPage) => void 
           },
           {
             icon: Shield,
-            title: 'Watermark-Free Free Trial',
-            text: 'Every Google account gets 1 full video up to 40 seconds with zero watermark and free download.',
+            title: 'Just ₹9/Video · No Expiry',
+            text: 'Get 45 Full HD watermark-free videos for ₹399. Credits never expire — use anytime.',
           },
         ].map((item) => {
           const Icon = item.icon;
@@ -61,7 +61,7 @@ export function AboutPage({ onNavigate }: { onNavigate: (page: NavPage) => void 
             onClick={() => onNavigate('home')}
             className="min-h-[44px] px-5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-sm font-semibold cursor-pointer"
           >
-            Start Free — 40 Second Video
+            Start Now ₹9/Video
           </button>
           <button
             type="button"
@@ -254,12 +254,12 @@ export function TermsPage() {
           <p>MotionFly AI converts uploaded audio recordings (MP3, WAV, M4A up to 20 MB and 40 seconds) or text scripts into downloadable vertical videos up to 40 seconds long.</p>
         </section>
         <section className="space-y-1.5">
-          <h2 className="font-display text-base font-bold text-[#141624]">2. Accounts &amp; Free Credit</h2>
-          <p>Each verified Google account receives 1 lifetime free video credit with watermark-free download. Deleting a video record from My Videos does not restore or reset the free video allowance.</p>
+          <h2 className="font-display text-base font-bold text-[#141624]">2. Accounts &amp; Credits</h2>
+          <p>A verified Google account is required to store your video credits and history. Deleting a video record from My Videos does not refund a used video credit.</p>
         </section>
         <section className="space-y-1.5">
-          <h2 className="font-display text-base font-bold text-[#141624]">3. Paid Plans &amp; Activation</h2>
-          <p>Paid plan requests (Starter ₹199 for 5 videos, Pro ₹499 for 25 videos, Business ₹999 for 60 videos) are submitted as pending orders and activated once payment is verified by the administrator.</p>
+          <h2 className="font-display text-base font-bold text-[#141624]">3. Simple Plan &amp; Validity</h2>
+          <p>MotionFly AI offers one simple plan: ₹399 for 45 Full HD videos (~₹9/Video). Purchased video credits never expire and are activated instantly after verified payment.</p>
         </section>
         <section className="space-y-1.5">
           <h2 className="font-display text-base font-bold text-[#141624]">4. Acceptable Content</h2>

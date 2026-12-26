@@ -186,23 +186,30 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       }
     };
 
-    const cachedPlans = readCache<SubscriptionPlan[]>('mf_plans_cache_v1');
+    try {
+      localStorage.removeItem('mf_plans_cache_v1');
+    } catch {
+      // Ignore storage errors
+    }
+
+    const cachedPlans = readCache<SubscriptionPlan[]>('mf_plans_cache_v2');
     if (cachedPlans && cachedPlans.length > 0) {
-      setPlans(cachedPlans);
+      setPlans(cachedPlans.filter((p) => p.priceInr > 0 && p.active !== false));
     } else {
       void getDocs(query(collection(db, 'plans'), orderBy('sortOrder', 'asc'), limit(20)))
         .then((snap) => {
           if (!active) return;
           if (!snap.empty) {
-            const items = snap.docs
+            const paidOnly = snap.docs
               .map((d) => d.data() as SubscriptionPlan)
-              .filter((p) => p.active !== false);
+              .filter((p) => p.active !== false && p.priceInr > 0 && p.id === 'pack45');
+            const items = paidOnly.length > 0 ? paidOnly : DEFAULT_PLANS.map((p) => ({ ...p, updatedAt: null }));
             setPlans(items);
-            writeCache('mf_plans_cache_v1', items);
+            writeCache('mf_plans_cache_v2', items);
           } else {
             const defaults = DEFAULT_PLANS.map((p) => ({ ...p, updatedAt: null }));
             setPlans(defaults);
-            writeCache('mf_plans_cache_v1', defaults);
+            writeCache('mf_plans_cache_v2', defaults);
           }
         })
         .catch(() => {
@@ -305,8 +312,8 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         email: (firebaseUser.email || '').slice(0, 120),
         displayName: cleanName || 'Creator',
         role: 'user',
-        planId: 'free',
-        creditsRemaining: 1,
+        planId: 'pack45',
+        creditsRemaining: 0,
         freeVideoUsed: false,
         totalVideosCreated: 0,
         createdAt: serverTimestamp(),
@@ -703,9 +710,9 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         const txResult = await runTransaction(db, async (tx) => {
           const userSnap = await tx.get(userRef);
 
-          let currentCredits = 1;
+          let currentCredits = 0;
           let currentTotal = 0;
-          let currentPlanId = 'free';
+          let currentPlanId = 'pack45';
           let wasFreeVideoUsed = false;
           let docExists = userSnap.exists();
 
@@ -713,7 +720,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
             const data = userSnap.data() as Partial<UserProfile>;
             currentCredits = typeof data.creditsRemaining === 'number' ? Math.floor(data.creditsRemaining) : 0;
             currentTotal = typeof data.totalVideosCreated === 'number' ? Math.floor(data.totalVideosCreated) : 0;
-            currentPlanId = typeof data.planId === 'string' && data.planId ? data.planId : 'free';
+            currentPlanId = typeof data.planId === 'string' && data.planId ? data.planId : 'pack45';
             wasFreeVideoUsed = Boolean(data.freeVideoUsed);
           }
 

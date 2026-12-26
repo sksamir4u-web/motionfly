@@ -385,8 +385,8 @@ service cloud.firestore {
         && isValidUserProfile(incoming())
         && incoming().uid == request.auth.uid
         && incoming().role == 'user'
-        && incoming().planId == 'free'
-        && incoming().creditsRemaining == 1
+        && incoming().planId == 'pack45'
+        && incoming().creditsRemaining == 0
         && incoming().freeVideoUsed == false
         && incoming().totalVideosCreated == 0
         && incoming().createdAt == request.time

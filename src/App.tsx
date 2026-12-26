@@ -79,7 +79,7 @@ function AppShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [upgradeReason, setUpgradeReason] = useState<string | undefined>(undefined);
-  const [upgradePlanId, setUpgradePlanId] = useState<string>('pro');
+  const [upgradePlanId, setUpgradePlanId] = useState<string>('pack45');
   const [forceInstallPopup, setForceInstallPopup] = useState(false);
   const [tabOverride, setTabOverride] = useState<{
     tab: BannerTargetTab;
@@ -129,7 +129,7 @@ function AppShell() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const openUpgrade = (reason?: string, planId = 'pro') => {
+  const openUpgrade = (reason?: string, planId = 'pack45') => {
     setUpgradeReason(reason);
     setUpgradePlanId(planId);
     setUpgradeOpen(true);
@@ -339,7 +339,7 @@ function AppShell() {
                   <section className="relative px-3.5 sm:px-6 pt-6 pb-10 sm:pt-9 sm:pb-14">
                     <StudioComposer
                       tabOverride={tabOverride}
-                      onOpenUpgrade={(reason) => openUpgrade(reason, 'pro')}
+                      onOpenUpgrade={(reason) => openUpgrade(reason, 'pack45')}
                       onOpenVideos={() => navigate('videos')}
                     />
                   </section>
@@ -358,7 +358,9 @@ function AppShell() {
                     document.getElementById('studio')?.scrollIntoView({ behavior: 'smooth' });
                   }, 40);
                 }}
-                onBuyPlan={(planId) => openUpgrade('Select your plan to unlock more 40-second watermark-free videos.', planId)}
+                onBuyPlan={(planId) =>
+                  openUpgrade('₹399 for 45 Full HD videos — just ₹9/Video. Credits never expire.', planId)
+                }
               />
             </div>
           )}

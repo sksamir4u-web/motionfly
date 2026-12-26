@@ -32,7 +32,7 @@ const SLIDES: BannerSlide[] = [
     id: 'voiceover-studio',
     tag: 'Voiceover to Video Studio',
     bullets: ['Upload Final Voiceover', 'Write Final Voiceover', 'Full HD · 40s'],
-    cta: 'Start Free',
+    cta: 'Start Now ₹9/Video',
     tab: 'audio',
     icon: Layers,
     surface: 'from-[#05091A] via-[#0F1B4C] to-[#261458]',
@@ -215,7 +215,7 @@ export function AllInOneBanner({ onSelectMode }: AllInOneBannerProps) {
                   {slide.tag}
                 </span>
                 <span className={`hidden sm:inline text-[10px] font-bold uppercase tracking-wider ${slide.accentText} shrink-0`}>
-                  · 1 Free Video
+                  · ₹9/Video · No Expiry
                 </span>
               </div>
 

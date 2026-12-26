@@ -8,9 +8,7 @@ export interface ServerPlanEntry {
 }
 
 export const SERVER_PAID_PLAN_CATALOG: Record<string, ServerPlanEntry> = {
-  starter: { id: 'starter', name: 'Starter', priceInr: 199, videoCredits: 5 },
-  pro: { id: 'pro', name: 'Pro', priceInr: 499, videoCredits: 25 },
-  business: { id: 'business', name: 'Business', priceInr: 999, videoCredits: 60 },
+  pack45: { id: 'pack45', name: 'Creator Pack', priceInr: 399, videoCredits: 45 },
 };
 
 export interface RuntimePaymentConfig {

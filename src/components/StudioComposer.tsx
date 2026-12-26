@@ -863,7 +863,7 @@ export function StudioComposer({
     setSavedToAccount(false);
     setSaveWarning(null);
     setVideoDownloaded(false);
-    setLastExhausted({ exhausted: false, planId: 'free' });
+    setLastExhausted({ exhausted: false, planId: 'pack45' });
     if (postDownloadUpgradeTimerRef.current !== null) {
       window.clearTimeout(postDownloadUpgradeTimerRef.current);
       postDownloadUpgradeTimerRef.current = null;
@@ -893,13 +893,13 @@ export function StudioComposer({
       }
     }
 
-    // Require Google login so 1 free lifetime credit is enforced per account
+    // Require Google login so video credits are tracked per account
     let liveProfile = profile;
     const existingAuthUser = auth.currentUser || user;
     if (authReady && !existingAuthUser) {
       const signedIn = await signInWithGoogle();
       if (!signedIn) {
-        setGenError({ message: 'Sign in with Google to claim your 1 free watermark-free video (up to 40s).' });
+        setGenError({ message: 'Sign in with Google to get started — ₹9/Video (₹399 for 45 videos, no expiry).' });
         return;
       }
       liveProfile = await refreshProfile();
@@ -908,9 +908,8 @@ export function StudioComposer({
     }
 
     if (liveProfile && liveProfile.creditsRemaining <= 0) {
-      const planLabel = liveProfile.planId === 'free' ? 'free video' : `${liveProfile.planId.toUpperCase()} plan`;
       onOpenUpgrade(
-        `Your ${planLabel} limit is finished (0 videos remaining). Upgrade now to keep creating 40-second watermark-free videos.`
+        'Get 45 Full HD videos for ₹399 (just ₹9/Video, credits never expire) to start creating.'
       );
       return;
     }
@@ -1182,7 +1181,7 @@ export function StudioComposer({
 
       setLastExhausted({
         exhausted: saveOutcome.creditsAfter !== null && saveOutcome.creditsAfter <= 0,
-        planId: saveOutcome.planId || liveProfile?.planId || 'free',
+        planId: saveOutcome.planId || liveProfile?.planId || 'pack45',
       });
       setView('result');
     } catch (err) {
@@ -1207,7 +1206,7 @@ export function StudioComposer({
           <div className="text-center space-y-2.5 px-1">
             <p className="inline-flex items-center justify-center gap-2 text-xs sm:text-[13px] font-bold tracking-wide text-[#7DD3FC]">
               <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" />
-              <span>Free 1 Video · No Watermark · Free Download</span>
+              <span>₹9/Video · ₹399 for 45 Videos · Never Expires</span>
             </p>
             <h1 className="font-display text-[30px] sm:text-[44px] font-extrabold tracking-[-0.03em] leading-[1.08] text-white [text-wrap:balance]">
               Turn your voiceover into a{' '}
@@ -1812,11 +1811,11 @@ export function StudioComposer({
                     <button
                       type="button"
                       onClick={() =>
-                        onOpenUpgrade('Your 1 free video is used. Upgrade to unlock more 40-second watermark-free videos.')
+                        onOpenUpgrade('Get 45 Full HD videos for ₹399 (just ₹9/Video, credits never expire).')
                       }
                       className="w-full min-h-[52px] rounded-2xl bg-gradient-to-r from-[#2563EB] via-[#4F46E5] to-[#7C3AED] hover:opacity-95 text-white text-[15px] font-bold transition-all cursor-pointer shadow-[inset_0_1px_0_rgba(255,255,255,0.38),0_12px_30px_rgba(79,70,229,0.45)]"
                     >
-                      Upgrade to Create More Videos
+                      Start Now ₹9/Video — 45 Videos (₹399)
                     </button>
                   ) : (
                     <button
@@ -1833,15 +1832,15 @@ export function StudioComposer({
                         {!user && authReady && <LogIn className="h-4 w-4" />}
                         {user
                           ? 'Generate Full HD Video'
-                          : 'Start Free — 40 Second Video'}
+                          : 'Start Now ₹9/Video'}
                       </span>
                     </button>
                   )}
 
                   <p className="text-center text-xs text-[#94A3B8] tabular-nums">
                     {user && profile
-                      ? `${profile.creditsRemaining} credit${profile.creditsRemaining === 1 ? '' : 's'} remaining · Full HD 1080×1920 · No watermark`
-                      : 'Google sign-in required · 1 free lifetime video · Zero watermark'}
+                      ? `${profile.creditsRemaining} video${profile.creditsRemaining === 1 ? '' : 's'} remaining · Credits never expire · No watermark`
+                      : '₹399 for 45 Full HD videos · No expiry · Zero watermark'}
                   </p>
                 </div>
               </div>
@@ -2045,16 +2044,12 @@ export function StudioComposer({
                   const noCreditsLeft =
                     lastExhausted.exhausted || (profile !== null && profile.creditsRemaining <= 0);
                   if (noCreditsLeft) {
-                    const planLabel =
-                      lastExhausted.planId === 'free'
-                        ? 'free video'
-                        : `${lastExhausted.planId.toUpperCase()} plan video`;
                     if (postDownloadUpgradeTimerRef.current !== null) {
                       window.clearTimeout(postDownloadUpgradeTimerRef.current);
                     }
                     postDownloadUpgradeTimerRef.current = window.setTimeout(() => {
                       onOpenUpgrade(
-                        `Your ${planLabel} is downloaded! Upgrade now to create more 40-second watermark-free Full HD videos.`
+                        'Your video is downloaded! Get 45 more Full HD videos for ₹399 (just ₹9/Video, no expiry).'
                       );
                     }, 1200);
                   }
@@ -2074,7 +2069,7 @@ export function StudioComposer({
               type="button"
               onClick={() => {
                 if (profile && profile.creditsRemaining <= 0) {
-                  onOpenUpgrade('Your free video is ready! Upgrade to create your next 40-second Full HD video.');
+                  onOpenUpgrade('Get 45 Full HD videos for ₹399 (just ₹9/Video, no expiry) to create your next video.');
                 } else {
                   setView('create');
                 }

@@ -4,19 +4,19 @@ import {
   Check,
   CheckCircle2,
   CreditCard,
-  Gift,
-  Loader2,
+  Infinity as InfinityIcon,
   LogIn,
   ShieldCheck,
+  Sparkles,
   X,
   Zap,
 } from 'lucide-react';
-import { doc, getDoc, runTransaction, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
 import { useFirebase } from '../lib/firebaseContext.tsx';
 import {
+  DEFAULT_PLANS,
   type SubscriptionPlan,
-  type TrialRequest,
   type UserProfile,
 } from '../lib/defaults.ts';
 import { trackMetaEvent } from '../lib/metaPixel.ts';
@@ -61,11 +61,9 @@ function safeSubIdFromRef(prefix: string, ref: string): string {
   return `${prefix}_${clean || Date.now()}`;
 }
 
-export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeModalProps) {
+export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
   const { user, profile, plans, paymentSettings, signInWithGoogle, refreshProfile, authBusy, getIdToken } =
     useFirebase();
-  const paidPlans = plans.filter((p) => p.priceInr > 0);
-  const [selectedId, setSelectedId] = useState<string>(initialPlanId || 'pro');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activatedOrder, setActivatedOrder] = useState<{
@@ -76,193 +74,29 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
     gatewayLabel: string;
   } | null>(null);
 
-  // One-time extra trial request state
-  const [trialReqStatus, setTrialReqStatus] = useState<'loading' | 'available' | 'sent' | 'approved' | 'hidden'>('hidden');
-  const [trialReqBusy, setTrialReqBusy] = useState(false);
-  const [trialReqError, setTrialReqError] = useState<string | null>(null);
-  const [trialReqSentNow, setTrialReqSentNow] = useState(false);
-  const [showEmailOnlyFallback, setShowEmailOnlyFallback] = useState(false);
+  const selectedPlan: SubscriptionPlan =
+    plans.find((p) => p.id === 'pack45' && p.priceInr > 0) ||
+    plans.find((p) => p.priceInr > 0) || {
+      ...DEFAULT_PLANS[0],
+      updatedAt: null,
+    };
 
   useEffect(() => {
     if (open) {
-      const targetId = initialPlanId || 'pro';
-      setSelectedId(targetId);
       setError(null);
       setActivatedOrder(null);
-      setTrialReqError(null);
-      setTrialReqSentNow(false);
-      setShowEmailOnlyFallback(false);
-
-      const viewedPlan =
-        paidPlans.find((p) => p.id === targetId) ||
-        paidPlans.find((p) => p.id === 'pro') ||
-        paidPlans[0];
-      if (viewedPlan) {
-        trackMetaEvent('ViewContent', {
-          content_type: 'product',
-          content_ids: [viewedPlan.id],
-          content_name: viewedPlan.name,
-          value: viewedPlan.priceInr,
-          currency: 'INR',
-        });
-      }
+      trackMetaEvent('ViewContent', {
+        content_type: 'product',
+        content_ids: [selectedPlan.id],
+        content_name: selectedPlan.name,
+        value: selectedPlan.priceInr,
+        currency: 'INR',
+      });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, initialPlanId]);
-
-  useEffect(() => {
-    if (!open) {
-      setTrialReqStatus('hidden');
-      return;
-    }
-    if (!user) {
-      setTrialReqStatus('available');
-      return;
-    }
-    const cacheKey = `mf_trial_req_sent_${user.uid}`;
-    try {
-      if (localStorage.getItem(cacheKey) === '1') {
-        setTrialReqStatus('hidden');
-        return;
-      }
-    } catch {
-      // ignore storage errors
-    }
-
-    let active = true;
-    setTrialReqStatus('loading');
-    void getDoc(doc(db, 'trialRequests', user.uid))
-      .then((snap) => {
-        if (!active) return;
-        if (snap.exists()) {
-          const data = snap.data() as TrialRequest;
-          try {
-            localStorage.setItem(cacheKey, '1');
-          } catch {
-            // ignore
-          }
-          setTrialReqStatus(data.status === 'approved' ? 'approved' : 'hidden');
-        } else {
-          setTrialReqStatus('available');
-        }
-      })
-      .catch(() => {
-        if (active) setTrialReqStatus('available');
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [open, user]);
-
-  const submitTrialRequest = async (notificationsEnabled: boolean) => {
-    const activeUser = auth.currentUser || user;
-    if (!activeUser) return;
-    setTrialReqBusy(true);
-    setTrialReqError(null);
-    try {
-      const displayName = (profile?.displayName || activeUser.displayName || activeUser.email?.split('@')[0] || 'Creator')
-        .trim()
-        .slice(0, 100);
-      await setDoc(doc(db, 'trialRequests', activeUser.uid), {
-        id: activeUser.uid,
-        userId: activeUser.uid,
-        userEmail: (activeUser.email || '').slice(0, 120),
-        userName: displayName,
-        note: 'User wants 1 more trial video credit.',
-        notificationsEnabled,
-        status: 'pending',
-        userNotified: false,
-        congratsEmailed: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      try {
-        localStorage.setItem(`mf_trial_req_sent_${activeUser.uid}`, '1');
-      } catch {
-        // ignore
-      }
-      setTrialReqStatus('sent');
-      setTrialReqSentNow(true);
-      trackMetaEvent(
-        'Lead',
-        {
-          content_name: 'Extra Trial Video Request',
-          value: 0,
-          currency: 'INR',
-        },
-        `trial_${activeUser.uid}`
-      );
-      if (notificationsEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-        try {
-          new Notification('Trial Request Sent — MotionFly AI', {
-            body: 'Admin received your note! You will get an alert as soon as +1 bonus credit is added.',
-            icon: '/pwa-192x192.png',
-          });
-        } catch {
-          // ignore notification constructor error on restricted mobile webviews
-        }
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.toLowerCase().includes('permission')) {
-        // Already exists (strict one-time rule)
-        try {
-          localStorage.setItem(`mf_trial_req_sent_${activeUser.uid}`, '1');
-        } catch {
-          // ignore
-        }
-        setTrialReqStatus('sent');
-        setTrialReqSentNow(true);
-      } else {
-        setTrialReqError('Could not send your request right now. Please try again.');
-      }
-    } finally {
-      setTrialReqBusy(false);
-    }
-  };
-
-  const handleRequestExtraTrial = async () => {
-    setTrialReqError(null);
-    if (!user) {
-      await signInWithGoogle();
-      return;
-    }
-
-    // If browser doesn't support Notifications (e.g. non-installed iOS Safari tab), proceed with email/in-app notice
-    if (typeof window === 'undefined' || typeof Notification === 'undefined') {
-      await submitTrialRequest(false);
-      return;
-    }
-
-    if (Notification.permission === 'granted') {
-      await submitTrialRequest(true);
-      return;
-    }
-
-    // Request browser notification permission first as required
-    try {
-      const permission = await Notification.requestPermission();
-      if (permission === 'granted') {
-        await submitTrialRequest(true);
-      } else {
-        setShowEmailOnlyFallback(true);
-        setTrialReqError(
-          'Please click "Allow" on browser notifications so we can alert you instantly when admin adds your 1 bonus trial credit.'
-        );
-      }
-    } catch {
-      setShowEmailOnlyFallback(true);
-      setTrialReqError(
-        'Could not prompt notification permission. Allow notifications in browser settings or send request via email alert only.'
-      );
-    }
-  };
+  }, [open]);
 
   if (!open) return null;
-
-  const selectedPlan: SubscriptionPlan | undefined =
-    paidPlans.find((p) => p.id === selectedId) || paidPlans.find((p) => p.id === 'pro') || paidPlans[0];
 
   const razorpayReady =
     paymentSettings.activeGateway === 'razorpay' &&
@@ -294,7 +128,6 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
     await runTransaction(db, async (tx) => {
       const existingSub = await tx.get(subRef);
       if (existingSub.exists()) {
-        // Already activated once — idempotent protection against double-crediting
         return;
       }
       const userSnap = await tx.get(userRef);
@@ -361,7 +194,6 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
       await signInWithGoogle();
       return;
     }
-    if (!selectedPlan) return;
 
     setSubmitting(true);
     try {
@@ -371,7 +203,6 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
         return;
       }
 
-      // 1. Direct Razorpay Checkout with server-side Order + HMAC verification + Instant Auto-Activation
       if (razorpayReady) {
         trackMetaEvent('InitiateCheckout', {
           content_type: 'product',
@@ -420,7 +251,7 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
           amount: orderData.amountPaise,
           currency: orderData.currency || 'INR',
           name: 'MotionFly AI',
-          description: `${selectedPlan.name} Plan — ${selectedPlan.videoCredits} Full HD Videos`,
+          description: `${selectedPlan.name} — ${selectedPlan.videoCredits} Full HD Videos (No Expiry)`,
           prefill: {
             name: profile?.displayName || user.displayName || '',
             email: user.email || '',
@@ -498,7 +329,6 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
         return;
       }
 
-      // 2. Direct PayU Checkout (server-signed SHA-512 redirect)
       if (payuReady) {
         trackMetaEvent('InitiateCheckout', {
           content_type: 'product',
@@ -558,30 +388,31 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Upgrade plan"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#141624]/55 backdrop-blur-[2px]"
+      aria-label="Start Now ₹9/Video"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#070D22]/70 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[700px] max-h-[90vh] overflow-y-auto thin-scroll bg-white rounded-2xl border border-[#141624]/10 p-5 sm:p-7 shadow-[0_24px_64px_rgba(20,22,36,0.28)]"
+        className="w-full max-w-[460px] max-h-[90vh] overflow-y-auto thin-scroll bg-white rounded-3xl border border-[#141624]/10 p-5 sm:p-7 shadow-[0_28px_72px_rgba(5,9,25,0.42)]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4 mb-5">
           <div>
-            <h2 className="font-display text-2xl font-extrabold text-[#141624]">
-              Upgrade Your Video Credits
+            <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#0D9488]">
+              <Sparkles className="h-3.5 w-3.5" />
+              One Simple Plan · No Expiry
+            </p>
+            <h2 className="font-display text-2xl font-extrabold text-[#141624] mt-0.5">
+              Start Now ₹9/Video
             </h2>
             <p className="text-sm text-[#4E5369] mt-1">
-              {reason ||
-                (profile?.freeVideoUsed
-                  ? 'Your 1 free video is used. Pay directly to activate more Full HD credits instantly.'
-                  : 'Instant automatic activation — pay via UPI, Card, or Netbanking.')}
+              {reason || 'Instant automatic activation — pay once via UPI, Card, or Netbanking.'}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close upgrade modal"
+            aria-label="Close plan modal"
             className="h-10 w-10 rounded-xl flex items-center justify-center text-[#737890] hover:text-[#141624] hover:bg-[#F8F9FC] cursor-pointer shrink-0"
           >
             <X className="h-5 w-5" />
@@ -592,19 +423,16 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
           <div className="rounded-2xl bg-[#F0FDFA] border border-[#0D9488]/25 p-6 text-center space-y-3">
             <CheckCircle2 className="h-11 w-11 text-[#0D9488] mx-auto" />
             <h3 className="font-display text-xl font-extrabold text-[#141624]">
-              {activatedOrder.planName} Plan Activated!
+              {activatedOrder.credits} Videos Unlocked!
             </h3>
             <p className="text-sm text-[#4E5369] max-w-md mx-auto leading-relaxed">
               Payment of <strong className="text-[#141624]">₹{activatedOrder.priceInr}</strong> via{' '}
               {activatedOrder.gatewayLabel} verified!{' '}
               <strong className="text-[#0D9488]">+{activatedOrder.credits} Full HD video credits</strong>{' '}
-              have been added to your account immediately.
+              (never expire) have been added to your account.
             </p>
             <p className="text-xs font-mono text-[#0F766E]">
               Payment ID: {activatedOrder.paymentRef}
-            </p>
-            <p className="text-[11px] text-[#4E5369]">
-              Tracked automatically in My Profile → Subscription Orders &amp; Admin Panel.
             </p>
             <button
               type="button"
@@ -612,69 +440,64 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
                 setActivatedOrder(null);
                 onClose();
               }}
-              className="min-h-[44px] px-6 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-sm font-semibold cursor-pointer mt-2"
+              className="min-h-[44px] px-6 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#6366F1] text-white text-sm font-bold cursor-pointer mt-2"
             >
               Start Creating Videos
             </button>
           </div>
         ) : (
-          <div className="space-y-5">
-            {/* Plan selector grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {paidPlans.map((plan) => {
-                const selected = selectedPlan?.id === plan.id;
-                const isPopular = plan.id === 'pro';
-                return (
-                  <button
-                    key={plan.id}
-                    type="button"
-                    onClick={() => setSelectedId(plan.id)}
-                    className={`relative rounded-2xl p-4 text-left border transition-all cursor-pointer ${
-                      selected
-                        ? 'border-[#3730A3] bg-[#3730A3]/[0.04] ring-2 ring-[#3730A3]/20'
-                        : 'border-[#141624]/12 bg-white hover:border-[#3730A3]/40'
-                    }`}
-                  >
-                    {isPopular && (
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#0D9488] block mb-1">
-                        Most Popular
-                      </span>
-                    )}
-                    <p className="font-display text-lg font-extrabold text-[#141624]">{plan.name}</p>
-                    <p className="font-display text-2xl font-extrabold text-[#3730A3] mt-1 tabular-nums">
-                      ₹{plan.priceInr}
-                    </p>
-                    <p className="text-xs font-semibold text-[#141624] mt-1 tabular-nums">
-                      {plan.videoCredits} videos · Up to {plan.maxSeconds}s
-                    </p>
-                    <ul className="mt-2.5 pt-2 border-t border-[#141624]/8 space-y-1 text-[11px] text-[#4E5369]">
-                      <li className="flex items-center gap-1.5">
-                        <Check className="h-3 w-3 text-[#0D9488] shrink-0" />
-                        <span>Upload Voiceover</span>
-                      </li>
-                      <li className="flex items-center gap-1.5">
-                        <Check className="h-3 w-3 text-[#0D9488] shrink-0" />
-                        <span>Write Voiceover</span>
-                      </li>
-                      <li className="flex items-center gap-1.5">
-                        <Check className="h-3 w-3 text-[#0D9488] shrink-0" />
-                        <span>Auto-synced captions</span>
-                      </li>
-                      <li className="flex items-center gap-1.5">
-                        <Check className="h-3 w-3 text-[#0D9488] shrink-0" />
-                        <span>Full HD · No watermark</span>
-                      </li>
-                    </ul>
-                  </button>
-                );
-              })}
+          <div className="space-y-4">
+            {/* Single Flagship Plan Card */}
+            <div className="relative overflow-hidden rounded-2xl p-5 bg-gradient-to-br from-[#0A112C] via-[#172151] to-[#2E1065] text-white border border-white/15 shadow-[0_14px_32px_rgba(37,99,235,0.22)]">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-xs font-bold uppercase tracking-wider text-[#7DD3FC]">
+                    {selectedPlan.name}
+                  </p>
+                  <div className="flex items-baseline gap-2 mt-1">
+                    <span className="font-display text-4xl font-extrabold tabular-nums">
+                      ₹{selectedPlan.priceInr}
+                    </span>
+                    <span className="text-sm font-semibold text-[#C4B5FD]">
+                      / {selectedPlan.videoCredits} videos
+                    </span>
+                  </div>
+                </div>
+                <span className="inline-flex items-center gap-1 rounded-xl bg-white/15 border border-white/25 px-2.5 py-1 text-xs font-extrabold text-[#FDE68A] whitespace-nowrap">
+                  ₹9 / Video
+                </span>
+              </div>
+
+              <div className="mt-3 flex items-center gap-1.5 text-xs font-semibold text-[#6EE7B7]">
+                <InfinityIcon className="h-4 w-4 shrink-0" />
+                <span>Credits never expire — use anytime at your own pace</span>
+              </div>
+
+              <ul className="mt-4 pt-3.5 border-t border-white/15 space-y-2 text-xs text-white/90">
+                <li className="flex items-center gap-2">
+                  <Check className="h-4 w-4 text-[#38BDF8] shrink-0" />
+                  <span>{selectedPlan.videoCredits} Full HD (1080×1920) videos · up to {selectedPlan.maxSeconds}s</span>
+                </li>
+                <li className="flex items-center gap-2">
+                  <Check className="h-4 w-4 text-[#38BDF8] shrink-0" />
+                  <span>Upload Final Voiceover &amp; Write Final Voiceover</span>
+                </li>
+                <li className="flex items-center gap-2">
+                  <Check className="h-4 w-4 text-[#38BDF8] shrink-0" />
+                  <span>Auto-synced Hindi, Hinglish &amp; English captions + music</span>
+                </li>
+                <li className="flex items-center gap-2">
+                  <Check className="h-4 w-4 text-[#38BDF8] shrink-0" />
+                  <span>Zero watermark · Free instant HD download</span>
+                </li>
+              </ul>
             </div>
 
-            {/* Instant activation info strip */}
-            <div className="rounded-xl bg-[#F0FDFA] border border-[#0D9488]/20 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#0F766E]">
+            {/* Instant activation strip */}
+            <div className="rounded-xl bg-[#F0FDFA] border border-[#0D9488]/20 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#0F766E]">
               <span className="inline-flex items-center gap-1.5 font-semibold">
                 <Zap className="h-3.5 w-3.5 shrink-0" />
-                Instant Auto-Activation · No manual approval needed
+                Instant Activation
               </span>
               <span className="inline-flex items-center gap-1 font-bold text-[#3730A3]">
                 <CreditCard className="h-3.5 w-3.5" />
@@ -684,7 +507,7 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
 
             <p className="text-[11px] text-[#4E5369] flex items-center gap-1.5">
               <ShieldCheck className="h-3.5 w-3.5 text-[#0D9488] shrink-0" />
-              Every payment is verified on the server, credited automatically, and tracked in your profile &amp; admin console.
+              Secure server-verified checkout. Credits appear in your profile immediately.
             </p>
 
             {error && (
@@ -696,76 +519,21 @@ export function UpgradeModal({ open, reason, initialPlanId, onClose }: UpgradeMo
 
             <button
               type="button"
-              disabled={submitting || authBusy || !selectedPlan}
+              disabled={submitting || authBusy}
               onClick={() => void handleDirectPay()}
-              className="w-full min-h-[48px] rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full min-h-[50px] rounded-2xl bg-gradient-to-r from-[#2563EB] via-[#4F46E5] to-[#7C3AED] hover:brightness-110 disabled:opacity-60 text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-[0_12px_28px_rgba(79,70,229,0.35)]"
             >
               {!user ? (
                 <>
                   <LogIn className="h-4 w-4" />
-                  Sign in with Google to Buy {selectedPlan?.name}
+                  Sign in — Start Now ₹9/Video
                 </>
               ) : submitting ? (
                 'Starting secure payment…'
               ) : (
-                `Pay ₹${selectedPlan?.priceInr} & Activate ${selectedPlan?.name} Now`
+                `Pay ₹${selectedPlan.priceInr} & Get ${selectedPlan.videoCredits} Videos`
               )}
             </button>
-
-            {/* Compact colorful one-time bonus trial video button */}
-            {trialReqStatus === 'available' && (
-              <div className="pt-1 flex flex-col items-center gap-2">
-                <button
-                  type="button"
-                  disabled={trialReqBusy}
-                  onClick={() => void handleRequestExtraTrial()}
-                  className="min-h-[38px] px-4 py-2 rounded-full bg-gradient-to-r from-[#F59E0B] via-[#EC4899] to-[#7C3AED] hover:opacity-95 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-[0_6px_18px_rgba(236,72,153,0.32)] transition-transform hover:-translate-y-0.5 cursor-pointer"
-                >
-                  {trialReqBusy ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Sending request…
-                    </>
-                  ) : (
-                    <>
-                      <Gift className="h-3.5 w-3.5" />
-                      Get 1 More Trial Video
-                    </>
-                  )}
-                </button>
-                <p className="text-[11px] text-[#737890] text-center">
-                  One-time bonus request · Allows alert when admin adds +1 credit
-                </p>
-
-                {trialReqError && (
-                  <div className="w-full rounded-xl bg-[#FFFBEB] border border-[#FCD34D] px-3 py-2 text-[11px] text-[#92400E] text-center space-y-1">
-                    <p>{trialReqError}</p>
-                    {showEmailOnlyFallback && (
-                      <button
-                        type="button"
-                        disabled={trialReqBusy}
-                        onClick={() => void submitTrialRequest(false)}
-                        className="font-bold text-[#3730A3] underline cursor-pointer"
-                      >
-                        Send request with email alert instead
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {trialReqSentNow && (
-              <div className="rounded-2xl border border-[#0D9488]/30 bg-[#F0FDFA] p-3.5 flex items-start gap-2.5 text-xs text-[#0F766E]">
-                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-bold">Request sent to admin!</p>
-                  <p className="mt-0.5 text-[#0F766E]/90">
-                    You&apos;ll receive an automatic notification &amp; congratulation email as soon as your 1 bonus trial credit is added.
-                  </p>
-                </div>
-              </div>
-            )}
           </div>
         )}
       </div>

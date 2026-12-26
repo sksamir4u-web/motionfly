@@ -134,8 +134,8 @@ export function AdminPanel() {
 
   // Credit editor state
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
-  const [editCredits, setEditCredits] = useState('1');
-  const [editPlanId, setEditPlanId] = useState('free');
+  const [editCredits, setEditCredits] = useState('45');
+  const [editPlanId, setEditPlanId] = useState('pack45');
 
   // Inline delete confirm & busy state for Users and Orders
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
@@ -144,10 +144,10 @@ export function AdminPanel() {
   const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null);
 
   // Plan creator state
-  const [planName, setPlanName] = useState('');
-  const [planPrice, setPlanPrice] = useState('199');
-  const [planCredits, setPlanCredits] = useState('5');
-  const [planDesc, setPlanDesc] = useState('');
+  const [planName, setPlanName] = useState('Creator Pack');
+  const [planPrice, setPlanPrice] = useState('399');
+  const [planCredits, setPlanCredits] = useState('45');
+  const [planDesc, setPlanDesc] = useState('45 Full HD videos · ~₹9/Video · Credits never expire · No watermark');
 
   // Sample creator + Cloudinary upload state
   const [sampleTitle, setSampleTitle] = useState('');
@@ -547,6 +547,9 @@ export function AdminPanel() {
     setSeeding(true);
     try {
       const batch = writeBatch(db);
+      for (const legacyId of ['free', 'starter', 'pro', 'business']) {
+        batch.delete(doc(db, 'plans', legacyId));
+      }
       for (const p of DEFAULT_PLANS) {
         batch.set(
           doc(db, 'plans', p.id),
@@ -557,12 +560,13 @@ export function AdminPanel() {
       await batch.commit();
       try {
         localStorage.removeItem('mf_plans_cache_v1');
+        localStorage.removeItem('mf_plans_cache_v2');
         localStorage.removeItem('mf_samples_cache_v1');
         localStorage.removeItem('mf_samples_cache_v2');
       } catch {
         // ignore storage errors
       }
-      flash('ok', 'Default pricing plans synced to Firestore.');
+      flash('ok', 'Single ₹399 / 45 Videos (₹9/Video, No Expiry) plan synced and old plans removed.');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'plans');
     } finally {
@@ -890,6 +894,7 @@ export function AdminPanel() {
       });
       try {
         localStorage.removeItem('mf_plans_cache_v1');
+        localStorage.removeItem('mf_plans_cache_v2');
       } catch {
         // ignore
       }
@@ -1254,7 +1259,7 @@ export function AdminPanel() {
           : `Tickets (${tickets.length})`,
       icon: LifeBuoy,
     },
-    { id:'director',label:'Train Director',icon:Film },
+    { id: 'director', label: 'Train AI', icon: Film },
     { id: 'faqs', label: 'FAQs', icon: HelpCircle },
   ];
 
@@ -1295,7 +1300,7 @@ export function AdminPanel() {
             className="min-h-[42px] px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
           >
             <Database className="h-4 w-4" />
-            {seeding ? 'Syncing…' : 'Sync Plans (5 / 25 / 60)'}
+            {seeding ? 'Syncing…' : 'Sync Plan (₹399 / 45)'}
           </button>
         </div>
       </div>
@@ -1382,17 +1387,16 @@ export function AdminPanel() {
       </div>
 
       {tab === 'overview' && (
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           {[
             { label: 'Total Users', value: users.length, color: 'text-[#141624]' },
             {
-              label: 'Free Videos Claimed',
-              value: users.filter((u) => Boolean(u.freeVideoUsed)).length,
+              label: 'Videos Generated',
+              value: users.reduce((sum, u) => sum + (u.totalVideosCreated || 0), 0),
               color: 'text-[#0D9488]',
             },
-            { label: 'Trial Requests', value: pendingTrials.length, color: 'text-[#D97706]' },
             { label: 'Pending Orders', value: pendingOrdersCount, color: 'text-[#B45309]' },
-            { label: 'Active Plans', value: plans.length, color: 'text-[#3730A3]' },
+            { label: 'Active Plan', value: '₹9/vid', color: 'text-[#3730A3]' },
           ].map((stat) => (
             <div key={stat.label} className="bg-white rounded-2xl border border-[#141624]/10 p-5">
               <p className="text-xs text-[#4E5369]">{stat.label}</p>

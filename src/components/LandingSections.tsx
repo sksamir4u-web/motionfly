@@ -2,11 +2,9 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowRight,
   Check,
-  Film,
-  Layers,
+  Infinity as InfinityIcon,
   Mic,
   Play,
-  SlidersHorizontal,
   Sparkles,
   Subtitles,
   Type,
@@ -469,7 +467,7 @@ export function LandingSections({
                     onClick={onStartFree}
                     className="min-h-[44px] px-6 rounded-xl bg-white hover:bg-[#F8F9FC] text-[#141624] text-sm font-bold inline-flex items-center gap-2 transition-transform duration-200 hover:-translate-y-0.5 cursor-pointer whitespace-nowrap"
                   >
-                    Start Free
+                    Start Now ₹9/Video
                     <ArrowRight className="h-4 w-4" />
                   </button>
                 </div>
@@ -526,8 +524,8 @@ export function LandingSections({
           </div>
         </Reveal>
 
-        {/* 3 Clickable Feature Bento Cards directly below */}
-        <div className="grid md:grid-cols-3 gap-4">
+        {/* 2 Clickable Feature Bento Cards directly below */}
+        <div className="grid md:grid-cols-2 gap-4">
           {CORE_FEATURES.map((feat, idx) => {
             const Icon = feat.icon;
             return (
@@ -554,10 +552,8 @@ export function LandingSections({
                       </h3>
                       <p className="text-xs text-[#4E5369] mt-1 leading-relaxed">
                         {feat.id === 'script'
-                          ? 'Type in Hindi, Hinglish or English to get AI narration, animated scenes & captions.'
-                          : feat.id === 'audio'
-                          ? 'Upload MP3, WAV or M4A voice up to 40s — keep your voice with synced visuals.'
-                          : 'Upload raw 40s video — get 9:16 fit, opening hook banner, captions & music.'}
+                          ? 'Type final spoken lines in Hindi, Hinglish or English to get AI narration, animated scenes & captions.'
+                          : 'Upload MP3, WAV or M4A voice up to 40s — keep your voice with synced visuals.'}
                       </p>
                     </div>
                   </div>
@@ -582,23 +578,23 @@ export function LandingSections({
               No Software Download Required
             </p>
             <h2 className="font-display text-3xl sm:text-4xl font-extrabold leading-[1.1] tracking-tight [text-wrap:balance]">
-              Start Free — 40 Second Video
+              Start Now — ₹9/Video
             </h2>
             <p className="text-sm sm:text-[15px] text-white/75 leading-relaxed">
-              Upload your final voiceover or write exact spoken lines right inside your
-              browser. MotionFly AI exports watermark-free Full HD 9:16 video in minutes.
+              Get 45 Full HD 9:16 videos for just ₹399. Your credits never expire — upload your
+              final voiceover or write exact spoken lines right inside your browser.
             </p>
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="button"
-                onClick={onStartFree}
+                onClick={() => onBuyPlan('pack45')}
                 className="min-h-[46px] px-6 rounded-xl bg-[#F59E0B] hover:bg-[#D97706] text-[#141624] text-sm font-bold inline-flex items-center gap-2 cursor-pointer transition-all duration-200 hover:-translate-y-0.5 whitespace-nowrap"
               >
-                Start Free — 40s Video
+                Start Now ₹9/Video
                 <ArrowRight className="h-4 w-4" />
               </button>
               <span className="text-xs text-white/65">
-                1 free video · No watermark · Free download
+                ₹399 for 45 videos · No expiry · No watermark
               </span>
             </div>
           </div>
@@ -663,116 +659,91 @@ export function LandingSections({
         </div>
       </section>
 
-      {/* 5. Pricing Plans (exact 4 plans) */}
+      {/* 5. Single Simple Pricing Plan: ₹399 for 45 Videos (₹9/Video · No Expiry) */}
       <section id="pricing-section" className="max-w-5xl mx-auto px-4 sm:px-6 space-y-8">
         <Reveal className="text-center max-w-2xl mx-auto space-y-2">
           <p className="text-xs font-bold uppercase tracking-wider text-[#0D9488]">
-            Simple Pricing
+            One Simple Plan
           </p>
           <h2 className="font-display text-3xl sm:text-4xl font-extrabold text-[#141624] tracking-tight">
-            Start free. Upgrade only when you create more.
+            Just ₹9/Video. Never Expires.
           </h2>
           <p className="text-sm text-[#4E5369]">
-            Every plan includes Upload Final Voiceover &amp; Write Final Voiceover up to 40 seconds.
+            No subscriptions, no hidden tiers, no expiry dates. Pay ₹399 once and get 45 Full HD videos.
           </p>
         </Reveal>
 
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {plans.map((plan, idx) => {
-            const isPopular = plan.id === 'pro';
-            const isFree = plan.priceInr === 0;
-            return (
-              <Reveal key={plan.id} delayMs={idx * 65} className="h-full">
+        {(() => {
+          const singlePlan = plans.find((p) => p.id === 'pack45' && p.priceInr > 0) || plans.find((p) => p.priceInr > 0) || {
+            id: 'pack45',
+            name: 'Creator Pack',
+            priceInr: 399,
+            videoCredits: 45,
+            maxSeconds: 40,
+          };
+          return (
+            <Reveal className="max-w-lg mx-auto">
+              <div className="relative overflow-hidden rounded-3xl p-7 sm:p-8 bg-gradient-to-br from-[#0A112C] via-[#172151] to-[#2E1065] text-white border border-white/15 shadow-[0_24px_56px_rgba(20,22,36,0.28)] space-y-6">
                 <div
-                  className={`h-full rounded-2xl p-6 flex flex-col justify-between gap-5 border transition-all duration-300 hover:-translate-y-1 ${
-                    isPopular
-                      ? 'bg-[#141624] text-white border-[#141624] shadow-[0_18px_40px_rgba(20,22,36,0.2)]'
-                      : 'bg-white text-[#141624] border-[#141624]/10 hover:shadow-[0_14px_30px_rgba(20,22,36,0.08)]'
-                  }`}
-                >
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h3 className="font-display text-lg font-extrabold">{plan.name}</h3>
-                      {isPopular && (
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#FDE68A]">
-                          Popular
-                        </span>
-                      )}
-                    </div>
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -top-16 -right-12 h-44 w-44 rounded-full bg-[#38BDF8]/25 blur-3xl"
+                />
 
-                    <div>
-                      <p className="font-display text-3xl font-extrabold tabular-nums">
-                        ₹{plan.priceInr}
-                      </p>
-                      <p
-                        className={`text-xs mt-1 tabular-nums ${
-                          isPopular ? 'text-white/75' : 'text-[#4E5369]'
-                        }`}
-                      >
-                        {isFree ? '1 lifetime video' : `${plan.videoCredits} videos`}
-                      </p>
+                <div className="relative z-10 flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-wider text-[#7DD3FC]">
+                      {singlePlan.name}
+                    </p>
+                    <div className="flex items-baseline gap-2.5 mt-1">
+                      <span className="font-display text-5xl font-extrabold tabular-nums">
+                        ₹{singlePlan.priceInr}
+                      </span>
+                      <span className="text-sm font-semibold text-[#C4B5FD]">
+                        for {singlePlan.videoCredits} videos
+                      </span>
                     </div>
-
-                    <ul
-                      className={`space-y-2 text-xs pt-2 border-t ${
-                        isPopular
-                          ? 'border-white/12 text-white/85'
-                          : 'border-[#141624]/8 text-[#4E5369]'
-                      }`}
-                    >
-                      <li className="flex items-start gap-2">
-                        <Check
-                          className={`h-3.5 w-3.5 shrink-0 mt-0.5 ${
-                            isPopular ? 'text-[#FDE68A]' : 'text-[#0D9488]'
-                          }`}
-                        />
-                        <span>Upload Final Voiceover (MP3, WAV, M4A)</span>
-                      </li>
-                      <li className="flex items-start gap-2">
-                        <Check
-                          className={`h-3.5 w-3.5 shrink-0 mt-0.5 ${
-                            isPopular ? 'text-[#FDE68A]' : 'text-[#0D9488]'
-                          }`}
-                        />
-                        <span>Write Final Voiceover (up to {plan.maxSeconds}s)</span>
-                      </li>
-                      <li className="flex items-start gap-2">
-                        <Check
-                          className={`h-3.5 w-3.5 shrink-0 mt-0.5 ${
-                            isPopular ? 'text-[#FDE68A]' : 'text-[#0D9488]'
-                          }`}
-                        />
-                        <span>Auto-synced captions &amp; music</span>
-                      </li>
-                      <li className="flex items-start gap-2">
-                        <Check
-                          className={`h-3.5 w-3.5 shrink-0 mt-0.5 ${
-                            isPopular ? 'text-[#FDE68A]' : 'text-[#0D9488]'
-                          }`}
-                        />
-                        <span>No watermark · Full HD download</span>
-                      </li>
-                    </ul>
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={() => (isFree ? onStartFree() : onBuyPlan(plan.id))}
-                    className={`w-full min-h-[44px] rounded-xl text-sm font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                      isPopular
-                        ? 'bg-[#F59E0B] hover:bg-[#D97706] text-[#141624]'
-                        : isFree
-                        ? 'bg-[#F8F9FC] hover:bg-[#141624]/8 text-[#141624] border border-[#141624]/12'
-                        : 'bg-[#3730A3] hover:bg-[#312E81] text-white'
-                    }`}
-                  >
-                    {isFree ? 'Start Free' : 'Buy Plan'}
-                  </button>
+                  <span className="inline-flex items-center rounded-xl bg-white/15 border border-white/25 px-3 py-1.5 text-xs font-extrabold text-[#FDE68A] whitespace-nowrap">
+                    ₹9 / Video
+                  </span>
                 </div>
-              </Reveal>
-            );
-          })}
-        </div>
+
+                <div className="relative z-10 inline-flex items-center gap-2 rounded-xl bg-[#10B981]/15 border border-[#34D399]/35 px-3.5 py-2 text-xs font-bold text-[#6EE7B7]">
+                  <InfinityIcon className="h-4 w-4 shrink-0" />
+                  <span>No Expiry — use your {singlePlan.videoCredits} videos anytime</span>
+                </div>
+
+                <ul className="relative z-10 space-y-2.5 text-sm text-white/90 pt-4 border-t border-white/15">
+                  <li className="flex items-start gap-2.5">
+                    <Check className="h-4 w-4 text-[#38BDF8] shrink-0 mt-0.5" strokeWidth={2.5} />
+                    <span>Upload Final Voiceover (MP3, WAV, M4A)</span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <Check className="h-4 w-4 text-[#38BDF8] shrink-0 mt-0.5" strokeWidth={2.5} />
+                    <span>Write Final Voiceover (up to {singlePlan.maxSeconds}s)</span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <Check className="h-4 w-4 text-[#38BDF8] shrink-0 mt-0.5" strokeWidth={2.5} />
+                    <span>Auto-synced captions, scenes &amp; background music</span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <Check className="h-4 w-4 text-[#38BDF8] shrink-0 mt-0.5" strokeWidth={2.5} />
+                    <span>Full HD 1080×1920 · Zero watermark · Instant download</span>
+                  </li>
+                </ul>
+
+                <button
+                  type="button"
+                  onClick={() => onBuyPlan(singlePlan.id)}
+                  className="relative z-10 w-full min-h-[52px] rounded-2xl bg-gradient-to-r from-[#38BDF8] via-[#6366F1] to-[#A855F7] hover:brightness-110 text-white text-base font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-[0_14px_32px_rgba(99,102,241,0.42)] transition-transform duration-200 hover:-translate-y-0.5"
+                >
+                  Start Now ₹9/Video
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              </div>
+            </Reveal>
+          );
+        })()}
       </section>
 
       {/* 6. Final CTA Strip */}
@@ -785,21 +756,21 @@ export function LandingSections({
           <div className="relative z-10 space-y-1.5">
             <p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#FDE68A]">
               <Zap className="h-3.5 w-3.5" />
-              Ready in minutes
+              One Simple Price · No Expiry
             </p>
             <h2 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight">
-              Your first 40-second video is free.
+              Create Full HD videos at just ₹9/Video.
             </h2>
             <p className="text-sm text-white/80">
-              Upload Final Voiceover · Write Final Voiceover — download with zero watermark.
+              ₹399 for 45 videos · Upload or Write Final Voiceover · Zero watermark.
             </p>
           </div>
           <button
             type="button"
-            onClick={onStartFree}
+            onClick={() => onBuyPlan('pack45')}
             className="relative z-10 min-h-[48px] px-6 rounded-xl bg-white hover:bg-[#F8F9FC] text-[#3730A3] text-sm font-bold cursor-pointer whitespace-nowrap shrink-0 transition-transform duration-200 hover:-translate-y-0.5"
           >
-            Start Free — 40 Second Video
+            Start Now ₹9/Video
           </button>
         </div>
       </Reveal>

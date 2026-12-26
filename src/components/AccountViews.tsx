@@ -243,7 +243,7 @@ export function MyVideosView({ onNavigate }: { onNavigate: (page: NavPage) => vo
         <div>
           <h1 className="font-display text-3xl font-extrabold text-[#141624]">My Videos</h1>
           <p className="text-sm text-[#4E5369] mt-1">
-            Videos created on this device stay ready to replay and re-download anytime. Removing an entry does not reset your free credit.
+            Videos created on this device stay ready to replay and re-download anytime. Removing an entry does not refund a video credit.
           </p>
         </div>
         <button
@@ -473,7 +473,9 @@ export function MyProfileView({ onOpenUpgrade }: { onOpenUpgrade: () => void }) 
       <div className="grid grid-cols-3 gap-3 sm:gap-4">
         <div className="bg-white rounded-2xl border border-[#141624]/10 p-4">
           <p className="text-xs text-[#4E5369]">Active Plan</p>
-          <p className="font-display text-xl font-extrabold text-[#141624] capitalize mt-1">{profile.planId}</p>
+          <p className="font-display text-xl font-extrabold text-[#141624] mt-1">
+            {profile.planId === 'pack45' || profile.planId === 'free' ? '₹9/Video Pack' : profile.planId}
+          </p>
         </div>
         <div className="bg-white rounded-2xl border border-[#141624]/10 p-4">
           <p className="text-xs text-[#4E5369]">Credits Left</p>

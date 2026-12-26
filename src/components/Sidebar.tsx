@@ -157,7 +157,7 @@ export function Sidebar({
                   {profile?.displayName || user.displayName || 'Creator'}
                 </p>
                 <p className="text-[11px] text-[#4E5369] tabular-nums">
-                  {profile ? `${profile.creditsRemaining} video${profile.creditsRemaining === 1 ? '' : 's'} left · ${profile.planId}` : 'Loading…'}
+                  {profile ? `${profile.creditsRemaining} video${profile.creditsRemaining === 1 ? '' : 's'} left · ₹9/vid` : 'Loading…'}
                 </p>
               </div>
             </div>
@@ -171,7 +171,7 @@ export function Sidebar({
                 }}
                 className="flex-1 min-h-[40px] px-3 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
               >
-                Buy Credits
+                Buy 45 Videos (₹399)
               </button>
               <button
                 type="button"
