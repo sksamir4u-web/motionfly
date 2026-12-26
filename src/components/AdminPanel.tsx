@@ -1,3 +1,4 @@
+import {TrainDirector} from './TrainDirector.tsx';
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -70,7 +71,7 @@ function toCloudinaryFramePoster(url: string | undefined | null): string {
   return withFrame.replace(/\.(mp4|webm|mov|m4v)(\?.*)?$/i, '.jpg$2');
 }
 
-type AdminTab = 'overview' | 'users' | 'subscriptions' | 'payments' | 'plans' | 'samples' | 'messages' | 'tickets' | 'faqs';
+type AdminTab = 'director' | 'overview' | 'users' | 'subscriptions' | 'payments' | 'plans' | 'samples' | 'messages' | 'tickets' | 'faqs';
 
 function slugifyId(input: string, fallbackPrefix: string): string {
   const clean = input
@@ -1253,6 +1254,7 @@ export function AdminPanel() {
           : `Tickets (${tickets.length})`,
       icon: LifeBuoy,
     },
+    { id:'director',label:'Train Director',icon:Film },
     { id: 'faqs', label: 'FAQs', icon: HelpCircle },
   ];
 
@@ -2368,6 +2370,7 @@ export function AdminPanel() {
         />
       )}
 
+      {tab==='director' && <TrainDirector />}
       {tab === 'faqs' && <AdminFaqsTab flash={flash} />}
     </div>
   );

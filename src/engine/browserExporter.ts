@@ -107,9 +107,10 @@ async function renderAttempt(params: Parameters<typeof exportVideoInBrowser>[0],
     await document.fonts.ready;
   }
 
-  const [logoImage, productImage] = await Promise.all([
+  const [logoImage, productImage,directorArt] = await Promise.all([
+    
     preloadImage(params.logoUrl),
-    preloadImage(params.productImageUrl),
+    preloadImage(params.productImageUrl),preloadImage(params.plan.direction?.art).catch(()=>null),
   ]);
   const voiceEnvelope = computeVoiceEnvelope(params.voiceBuffer, APP_CONFIG.fps);
 
@@ -146,7 +147,7 @@ async function renderAttempt(params: Parameters<typeof exportVideoInBrowser>[0],
     const envIdx = Math.min(voiceEnvelope.length - 1, Math.max(0, Math.floor((timeMs / 1000) * APP_CONFIG.fps)));
     const voiceEnergy = voiceEnvelope.length > 0 ? voiceEnvelope[envIdx] : 0.25 + 0.15 * Math.sin(timeMs * 0.008);
 
-    renderFrame(ctx, params.plan, timeMs, {
+    renderFrame(ctx, params.plan, timeMs, {directorArt,
       width,
       height,
       showCaptions: true,

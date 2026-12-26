@@ -195,7 +195,21 @@ export type TimingSource = z.infer<typeof TimingSourceSchema>;
 export const LanguageTagSchema = z.enum(['hi', 'hinglish', 'en', 'auto']);
 export type LanguageTag = z.infer<typeof LanguageTagSchema>;
 
+export const DirectionSchema=z.object({
+  topic:z.enum(['all','cinema','business','banking','education','product','motivation','technology','health','travel','food','general']),
+  pace:z.enum(['auto','slow','medium','fast']),
+  bg:z.string().regex(/^#[0-9a-f]{6}$/i).optional(),
+  accent:z.string().regex(/^#[0-9a-f]{6}$/i).optional(),
+  entry:z.number().int().min(-1).max(11),
+  stage:z.number().int().min(-1).max(9),
+  art:z.string().max(12000).regex(/^data:image\/webp;base64,[a-zA-Z0-9+/=]+$/).optional(),
+  keyword:z.string().trim().max(40).default(''),
+  object:z.enum(['auto','ledger','payment','share','phone','growth','pages','workout','rail','weather','lens','coffee','clockwork','letter','target','sound','home','plane','cart','study','security'])
+}).strict();
+export type Direction=z.infer<typeof DirectionSchema>;
+export const DirectorSchema=z.array(DirectionSchema).max(40);
 export const ScenePlanSchema = z.object({
+  direction:DirectionSchema.optional(),
   creative:z.object({seed:z.number().int().min(0).max(65535),tone:z.string().max(16),topic:z.string().max(16),intent:z.string().max(16),audience:z.string().max(20)}).optional(),
   durationMs: z.number().int().min(APP_CONFIG.minDurationMs).max(APP_CONFIG.maxDurationMs),
   style: ResolvedStyleSchema,

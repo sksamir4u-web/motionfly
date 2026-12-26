@@ -17,7 +17,7 @@ window.renderJob=async ({meta,video,voice})=>{
   if(!video && plan.scenes.every(s=>s.beats?.length)){
     const energy=computeVoiceEnvelope(voiceBuffer,30);
     plan=followSpeech(plan,energy,30);
-    const [logoImage,productImage]=await Promise.all([preloadImage(meta.logoUrl),preloadImage(meta.productImageUrl)]);
+    const [directorArt,logoImage,productImage]=await Promise.all([preloadImage(plan.direction?.art).catch(()=>null),preloadImage(meta.logoUrl),preloadImage(meta.productImageUrl)]);
     const ctx=new OfflineAudioContext(1,Math.ceil(plan.durationMs*48),48000);
     startProceduralAudioMix({ctx,destination:ctx.destination,plan,voiceBuffer,musicEnabled:meta.musicEnabled,startOffsetSec:0});
     const wav=await encodeAudioBufferToCompactWavBlob(await ctx.startRendering(),48000);
@@ -38,7 +38,7 @@ window.renderJob=async ({meta,video,voice})=>{
       }
       return changes>=7;
     };
-    const paint=(ms)=>renderFrame(painter,plan,ms,{width:1080,height:1920,logoImage,productImage,
+    const paint=(ms)=>renderFrame(painter,plan,ms,{width:1080,height:1920,directorArt,logoImage,productImage,
       brandName:meta.brandName,showCaptions:meta.showCaptions,voiceEnergy:energy[Math.floor(ms*.03)]||0});
     for(const cue of plan.captions){
       const ms=Math.min(cue.endMs-1,Math.round(cue.startMs+(cue.endMs-cue.startMs)*.7));
