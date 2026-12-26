@@ -1804,7 +1804,7 @@ export function renderFrame(
         ctx.strokeStyle=sun;ctx.lineWidth=1+j%4;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+80,y-32);ctx.stroke();
       }
     }
-    const textY=product&&phase===1?179:606;
+    const textY=product?(phase===1?174:674):606;
     const title=fitTextToBox(ctx,label,440,product?39:42,16,850,font,2);
     if(!product){
       ctx.fillStyle='#090d22eb';roundRectPath(ctx,28,textY-title.lines.length*title.lineH/2-15,484,title.lines.length*title.lineH+38,21);ctx.fill();
