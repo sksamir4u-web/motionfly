@@ -389,6 +389,14 @@ function AppShell() {
                 <p className="text-xs text-[#4E5369] leading-relaxed max-w-xs">
                   Turn Hindi, Hinglish, or English voice recordings and scripts into 40-second watermark-free vertical videos.
                 </p>
+                <div className="pt-1 space-y-0.5 text-xs text-[#4E5369]">
+                  <p>
+                    A product of <span className="font-semibold text-[#141624]">Pixfly Innovations Pvt. Ltd.</span>
+                  </p>
+                  <p className="tabular-nums text-[#737890]">
+                    GST: <span className="font-medium text-[#4E5369]">27AAPCP1338L1ZY</span>
+                  </p>
+                </div>
               </div>
 
               <div className="space-y-2.5">
@@ -418,8 +426,9 @@ function AppShell() {
               </div>
             </div>
 
-            <div className="border-t border-[#141624]/6 py-4 px-4 sm:px-6 text-center text-xs text-[#737890]">
-              © {new Date().getFullYear()} MotionFly AI. Powered by OpenAI. All rights reserved.
+            <div className="border-t border-[#141624]/6 py-4 px-4 sm:px-6 text-center text-xs text-[#737890] space-y-1">
+              <p>© {new Date().getFullYear()} MotionFly AI · Pixfly Innovations Pvt. Ltd. All rights reserved.</p>
+              <p className="tabular-nums">GST: 27AAPCP1338L1ZY</p>
             </div>
           </footer>
         )}
