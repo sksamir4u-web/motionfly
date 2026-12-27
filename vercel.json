@@ -77,6 +77,14 @@
       "destination": "https://motionfly-render.firebaseapp.com/__/firebase/init.json"
     },
     {
+      "source": "/aifloat/privacy-policy",
+      "destination": "/aifloat/privacy-policy/index.html"
+    },
+    {
+      "source": "/aifloat/privacy-policy/",
+      "destination": "/aifloat/privacy-policy/index.html"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

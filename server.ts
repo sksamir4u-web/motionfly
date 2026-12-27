@@ -18,6 +18,9 @@ async function startServer() {
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
+    app.get(['/aifloat/privacy-policy', '/aifloat/privacy-policy/'], (_req, res) => {
+      res.sendFile(path.join(distPath, 'aifloat', 'privacy-policy', 'index.html'));
+    });
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });

@@ -23,6 +23,7 @@ import { trackMetaPageView } from './lib/metaPixel.ts';
 import { MobileBottomBar } from './components/MobileBottomBar.tsx';
 import { ReferralPopup } from './components/ReferralPopup.tsx';
 import { WalletPage } from './components/WalletSection.tsx';
+import { AiFloatPrivacyPage } from './components/AiFloatPrivacyPage.tsx';
 
 const PATH_TO_PAGE: Record<string, NavPage> = {
   '/': 'home',
@@ -464,7 +465,20 @@ function AppShell() {
   );
 }
 
+function isAiFloatPrivacyPath(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.pathname.replace(/\/+$/, '').toLowerCase() === '/aifloat/privacy-policy';
+}
+
 export default function App() {
+  if (isAiFloatPrivacyPath()) {
+    return (
+      <ErrorBoundary>
+        <AiFloatPrivacyPage />
+      </ErrorBoundary>
+    );
+  }
+
   return (
     <ErrorBoundary>
       <FirebaseProvider>
