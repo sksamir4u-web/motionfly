@@ -33,7 +33,7 @@ export function Sidebar({
   onOpenUpgrade,
   onOpenInstall,
 }: SidebarProps) {
-  const { user, profile, isAdmin, authBusy, referralSettings, signInWithGoogle, signOutUser } = useFirebase();
+  const { user, profile, isAdmin, authBusy, referralSettings, visitorPricing, signInWithGoogle, signOutUser } = useFirebase();
 
   const navItems: Array<{ id: NavPage; label: string; icon: typeof Home; adminOnly?: boolean; accent?: boolean }> = [
     { id: 'home', label: 'Studio & Home', icon: Home },
@@ -166,10 +166,10 @@ export function Sidebar({
                   {!profile
                     ? 'Loading…'
                     : profile.hasPaidPlan || profile.role === 'admin'
-                    ? `${profile.creditsRemaining} video${profile.creditsRemaining === 1 ? '' : 's'} left · ₹9/vid`
+                    ? `${profile.creditsRemaining} video${profile.creditsRemaining === 1 ? '' : 's'} left · ${visitorPricing.perVideoFormatted}`
                     : profile.creditsRemaining > 0
-                    ? `${profile.creditsRemaining} free left · Upgrade ₹399`
-                    : 'No paid plan · ₹399 / 45 vid'}
+                    ? `${profile.creditsRemaining} free left · Upgrade ${visitorPricing.formatted}`
+                    : `No paid plan · ${visitorPricing.formatted} / 45 vid`}
                 </p>
               </div>
             </div>
@@ -183,7 +183,7 @@ export function Sidebar({
                 }}
                 className="flex-1 min-h-[40px] px-3 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
               >
-                Buy 45 Videos (₹399)
+                Buy 45 Videos ({visitorPricing.formatted})
               </button>
               <button
                 type="button"
@@ -207,7 +207,7 @@ export function Sidebar({
               }}
               className="w-full min-h-[44px] px-3 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#7C3AED] hover:brightness-110 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shadow-sm"
             >
-              Start Now ₹9/Video
+              Start Now {visitorPricing.perVideoFormatted}
             </button>
             <button
               type="button"

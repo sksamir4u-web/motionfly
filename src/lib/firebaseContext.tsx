@@ -60,6 +60,14 @@ import {
   type VideoRecord,
 } from './defaults.ts';
 import {
+  DEFAULT_GEO_PRICING,
+  normalizeCountryCode,
+  resolveCountryPrice,
+  sanitizeGeoPricingConfig,
+  type GeoPricingConfig,
+  type ResolvedCountryPrice,
+} from '../shared/geoPricing.ts';
+import {
   getNotificationPermissionState,
   playNotificationChime,
   requestBrowserNotificationPermission,
@@ -83,6 +91,10 @@ interface FirebaseContextValue {
   setPaymentSettingsLocal: (next: Omit<PaymentSettingsPublic, 'updatedAt'>) => void;
   referralSettings: ReferralSettingsPublic;
   setReferralSettingsLocal: (next: Omit<ReferralSettingsPublic, 'updatedAt'>) => void;
+  geoPricing: GeoPricingConfig;
+  setGeoPricingLocal: (next: GeoPricingConfig) => void;
+  visitorCountry: string;
+  visitorPricing: ResolvedCountryPrice;
   capturedRefCode: string;
   creditBonusNotice: { added: number; newBalance: number } | null;
   dismissCreditBonusNotice: () => void;
@@ -166,6 +178,21 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   const [referralSettings, setReferralSettings] = useState<ReferralSettingsPublic>({
     ...DEFAULT_REFERRAL_SETTINGS,
     updatedAt: null,
+  });
+  const [geoPricing, setGeoPricing] = useState<GeoPricingConfig>(DEFAULT_GEO_PRICING);
+  const [visitorCountry, setVisitorCountry] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'IN';
+    try {
+      const qCountry = new URLSearchParams(window.location.search).get('country');
+      if (qCountry && /^[a-zA-Z]{2}$/.test(qCountry.trim())) {
+        return normalizeCountryCode(qCountry);
+      }
+      const cached = sessionStorage.getItem('mf_geo_country_v1');
+      if (cached && /^[A-Z]{2}$/.test(cached)) return cached;
+    } catch {
+      // ignore storage errors
+    }
+    return 'IN';
   });
   const [capturedRefCode, setCapturedRefCode] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
@@ -370,6 +397,52 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         })
         .catch(() => {
           // Keep default ₹100 referral settings
+        });
+    }
+
+    // Load global geo-pricing config (cached 30 min) + detect visitor country from /api/geo
+    const cachedGeo = readCache<GeoPricingConfig>('mf_geo_pricing_v1');
+    if (cachedGeo) {
+      setGeoPricing(sanitizeGeoPricingConfig(cachedGeo));
+    } else {
+      void getDoc(doc(db, 'settings', 'geoPricingPublic'))
+        .then((snap) => {
+          if (!active) return;
+          if (snap.exists()) {
+            const clean = sanitizeGeoPricingConfig(snap.data());
+            setGeoPricing(clean);
+            writeCache('mf_geo_pricing_v1', clean);
+          }
+        })
+        .catch(() => {
+          // Keep default geo-pricing
+        });
+    }
+
+    const urlPreviewCountry =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('country') : null;
+    const hasPreviewCountry = Boolean(urlPreviewCountry && /^[a-zA-Z]{2}$/.test(urlPreviewCountry.trim()));
+    if (!hasPreviewCountry) {
+      void fetch('/api/geo', { credentials: 'same-origin' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { ok?: boolean; countryCode?: string; geoPricing?: GeoPricingConfig } | null) => {
+          if (!active || !data?.ok) return;
+          if (data.countryCode && /^[A-Z]{2}$/.test(data.countryCode)) {
+            setVisitorCountry(data.countryCode);
+            try {
+              sessionStorage.setItem('mf_geo_country_v1', data.countryCode);
+            } catch {
+              // ignore storage errors
+            }
+          }
+          if (data.geoPricing) {
+            const clean = sanitizeGeoPricingConfig(data.geoPricing);
+            setGeoPricing(clean);
+            writeCache('mf_geo_pricing_v1', clean);
+          }
+        })
+        .catch(() => {
+          // Fallback safely to India/INR display if /api/geo unreachable
         });
     }
 
@@ -1088,6 +1161,21 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const setGeoPricingLocal = useCallback((next: GeoPricingConfig) => {
+    const clean = sanitizeGeoPricingConfig(next);
+    setGeoPricing(clean);
+    try {
+      localStorage.setItem('mf_geo_pricing_v1', JSON.stringify({ ts: Date.now(), data: clean }));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const visitorPricing = useMemo<ResolvedCountryPrice>(
+    () => resolveCountryPrice(geoPricing, visitorCountry, plans[0]?.videoCredits || 45),
+    [geoPricing, visitorCountry, plans]
+  );
+
   const value = useMemo<FirebaseContextValue>(
     () => ({
       user,
@@ -1105,6 +1193,10 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       setPaymentSettingsLocal,
       referralSettings,
       setReferralSettingsLocal,
+      geoPricing,
+      setGeoPricingLocal,
+      visitorCountry,
+      visitorPricing,
       capturedRefCode,
       creditBonusNotice,
       dismissCreditBonusNotice,
@@ -1141,6 +1233,10 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       setPaymentSettingsLocal,
       referralSettings,
       setReferralSettingsLocal,
+      geoPricing,
+      setGeoPricingLocal,
+      visitorCountry,
+      visitorPricing,
       capturedRefCode,
       creditBonusNotice,
       dismissCreditBonusNotice,

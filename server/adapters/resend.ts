@@ -671,12 +671,32 @@ export async function sendPlanPurchaseEmailViaResend(params: {
 }
 
 // 1b. Automated Admin Celebratory Alert: "Congratulations! Sale Done" (sent to motionflyai@gmail.com)
+function formatAdminSaleAmount(amount: number, currency?: string): string {
+  const cur = String(currency || 'INR').toUpperCase();
+  const safeNum = Number.isFinite(amount) && amount > 0 ? amount : 0;
+  const formattedNum = Math.abs(safeNum - Math.round(safeNum)) < 0.005 ? String(Math.round(safeNum)) : safeNum.toFixed(2);
+  const symbolMap: Record<string, string> = {
+    INR: '₹',
+    USD: '$',
+    EUR: '€',
+    GBP: '£',
+    AED: 'AED ',
+    CAD: 'CA$',
+    AUD: 'A$',
+    SGD: 'S$',
+    SAR: 'SAR ',
+  };
+  return `${symbolMap[cur] || `${cur} `}${formattedNum}`;
+}
+
 export function buildSaleDoneAdminEmailHtml(params: {
   userName: string;
   userEmail: string;
   planName: string;
   creditsGranted: number;
   amountInr: number;
+  currency?: string;
+  countryName?: string;
   gateway: string;
   paymentId?: string;
   orderId?: string;
@@ -686,7 +706,8 @@ export function buildSaleDoneAdminEmailHtml(params: {
   const safeEmail = escapeHtml(params.userEmail || 'Unknown email');
   const safePlan = escapeHtml(params.planName || 'Pro Plan');
   const safeCredits = Math.max(1, Math.round(params.creditsGranted || 1));
-  const safeAmount = Math.max(0, Math.round(params.amountInr || 0));
+  const safeAmountText = escapeHtml(formatAdminSaleAmount(params.amountInr || 0, params.currency));
+  const safeCountry = params.countryName ? escapeHtml(params.countryName) : '';
   const safeGateway = escapeHtml(params.gateway || 'Online Payment');
   const baseHref = (sanitizeWebsiteHref(params.appUrl) || DEFAULT_APP_URL).replace(/\/+$/, '');
   const adminHref = `${baseHref}/arman`;
@@ -703,6 +724,9 @@ export function buildSaleDoneAdminEmailHtml(params: {
   const rows: string[] = [
     `<tr><td style="padding:8px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Customer</td><td style="padding:8px 0;color:#111827;font-size:13px;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">${safeName}</td></tr>`,
     `<tr><td style="padding:8px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Email</td><td style="padding:8px 0;color:#3730A3;font-size:13px;font-weight:600;text-align:right;border-bottom:1px solid #f1f5f9;"><a href="mailto:${safeEmail}" style="color:#3730A3;text-decoration:none;">${safeEmail}</a></td></tr>`,
+    ...(safeCountry
+      ? [`<tr><td style="padding:8px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Country</td><td style="padding:8px 0;color:#111827;font-size:13px;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">${safeCountry}</td></tr>`]
+      : []),
     `<tr><td style="padding:8px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Plan Purchased</td><td style="padding:8px 0;color:#111827;font-size:13px;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">${safePlan}</td></tr>`,
     `<tr><td style="padding:8px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Credits Granted</td><td style="padding:8px 0;color:#0D9488;font-size:13px;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">+${safeCredits} Full HD Video${safeCredits === 1 ? '' : 's'}</td></tr>`,
     `<tr><td style="padding:8px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Payment Gateway</td><td style="padding:8px 0;color:#111827;font-size:13px;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">${safeGateway}</td></tr>`,
@@ -726,15 +750,15 @@ export function buildSaleDoneAdminEmailHtml(params: {
         Congratulations · New Sale Completed
       </div>
       <div style="font-size:38px;font-weight:800;color:#065F46;line-height:1.1;">
-        ₹${safeAmount}
+        ${safeAmountText}
       </div>
       <div style="font-size:13.5px;font-weight:600;color:#047857;margin-top:8px;">
-        ${safePlan} · +${safeCredits} Video Credit${safeCredits === 1 ? '' : 's'}
+        ${safePlan} · +${safeCredits} Video Credit${safeCredits === 1 ? '' : 's'}${safeCountry ? ` · ${safeCountry}` : ''}
       </div>
     </div>
 
     <p style="margin:0 0 16px;font-size:14.5px;line-height:1.6;color:#1e293b;">
-      <strong>Badhai ho!</strong> Ek naya customer <strong>${safeName}</strong> ne MotionFly AI par <strong>${safePlan}</strong> purchase kar liya hai. Payment verify ho chuka hai aur user ke credits active hain.
+      <strong>Badhai ho!</strong> Ek naya customer <strong>${safeName}</strong>${safeCountry ? ` (${safeCountry})` : ''} ne MotionFly AI par <strong>${safePlan}</strong> purchase kar liya hai. Payment verify ho chuka hai aur user ke credits active hain.
     </p>
 
     <table cellpadding="0" cellspacing="0" border="0" width="100%" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:6px 16px;margin-bottom:22px;">
@@ -751,7 +775,7 @@ export function buildSaleDoneAdminEmailHtml(params: {
   return wrapMotionFlyEmailTemplate({
     badge: 'Sale Done',
     title: 'Congratulations! Sale Done',
-    subtitle: `₹${safeAmount} received from ${params.userName || 'Creator'} for ${params.planName || 'Pro Plan'}.`,
+    subtitle: `${formatAdminSaleAmount(params.amountInr || 0, params.currency)} received from ${params.userName || 'Creator'} for ${params.planName || 'Pro Plan'}.`,
     bodyHtml,
     signatureHtml: '',
   });
@@ -763,6 +787,8 @@ export async function sendSaleDoneAdminAlertViaResend(params: {
   planName: string;
   creditsGranted: number;
   amountInr: number;
+  currency?: string;
+  countryName?: string;
   gateway: string;
   paymentId?: string;
   orderId?: string;
@@ -776,7 +802,7 @@ export async function sendSaleDoneAdminAlertViaResend(params: {
   }
 
   const appUrl = (sanitizeWebsiteHref(params.appUrl || '') || DEFAULT_APP_URL).replace(/\/+$/, '');
-  const safeAmount = Math.max(0, Math.round(params.amountInr || 0));
+  const amountText = formatAdminSaleAmount(params.amountInr || 0, params.currency);
   const safeCredits = Math.max(1, Math.round(params.creditsGranted || 1));
   const safeName = (params.userName || params.userEmail || 'Creator').trim().slice(0, 80);
   const safePlan = (params.planName || 'Pro Plan').trim().slice(0, 60);
@@ -784,9 +810,10 @@ export async function sendSaleDoneAdminAlertViaResend(params: {
 
   const textBody =
     `Congratulations! Sale Done — MotionFly AI\n\n` +
-    `Amount: ₹${safeAmount}\n` +
+    `Amount: ${amountText}\n` +
     `Plan: ${safePlan} (+${safeCredits} video credits)\n` +
     `Customer: ${safeName} (${params.userEmail || 'Unknown email'})\n` +
+    (params.countryName ? `Country: ${params.countryName}\n` : '') +
     `Gateway: ${safeGateway}\n` +
     (params.paymentId ? `Payment ID: ${params.paymentId}\n` : '') +
     (params.orderId ? `Order ID: ${params.orderId}\n` : '') +
@@ -794,14 +821,16 @@ export async function sendSaleDoneAdminAlertViaResend(params: {
 
   return sendEmailViaResend({
     to: adminRecipient,
-    subject: `Congratulations! Sale Done — ₹${safeAmount} (${safePlan}) from ${safeName.slice(0, 40)}`.slice(0, 220),
+    subject: `Congratulations! Sale Done — ${amountText} (${safePlan}) from ${safeName.slice(0, 40)}`.slice(0, 220),
     bodyText: textBody,
     html: buildSaleDoneAdminEmailHtml({
       userName: safeName,
       userEmail: params.userEmail,
       planName: safePlan,
       creditsGranted: safeCredits,
-      amountInr: safeAmount,
+      amountInr: params.amountInr,
+      currency: params.currency,
+      countryName: params.countryName,
       gateway: safeGateway,
       paymentId: params.paymentId,
       orderId: params.orderId,

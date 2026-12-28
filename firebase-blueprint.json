@@ -161,6 +161,25 @@
       },
       "required": ["scriptVideoUrl", "audioVideoUrl", "rawVideoUrl", "updatedAt"]
     },
+    "GeoPricingPublic": {
+      "title": "Global Country Pricing Public",
+      "description": "Publicly readable country-wise currency and price configuration for India and international visitors, managed by admins.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "defaultIntl": {
+          "type": "object",
+          "properties": {
+            "currency": { "type": "string", "enum": ["INR", "USD", "EUR", "GBP", "AED", "CAD", "AUD", "SGD", "SAR"] },
+            "amount": { "type": "number" }
+          },
+          "required": ["currency", "amount"]
+        },
+        "countries": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["enabled", "defaultIntl", "countries", "updatedAt"]
+    },
     "TrialRequest": {
       "title": "Trial Request",
       "description": "One-time user request for 1 bonus Full HD trial video credit with notification opt-in status.",

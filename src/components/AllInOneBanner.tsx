@@ -9,6 +9,7 @@ import {
   Play,
   Sparkles,
 } from 'lucide-react';
+import { useFirebase } from '../lib/firebaseContext.tsx';
 
 export type BannerTargetTab = 'audio' | 'script';
 
@@ -132,6 +133,7 @@ interface AllInOneBannerProps {
 }
 
 export function AllInOneBanner({ onSelectMode }: AllInOneBannerProps) {
+  const { visitorPricing } = useFirebase();
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
 
@@ -215,7 +217,7 @@ export function AllInOneBanner({ onSelectMode }: AllInOneBannerProps) {
                   {slide.tag}
                 </span>
                 <span className={`hidden sm:inline text-[10px] font-bold uppercase tracking-wider ${slide.accentText} shrink-0`}>
-                  · ₹9/Video · No Expiry
+                  · {visitorPricing.perVideoFormatted} · No Expiry
                 </span>
               </div>
 
@@ -240,7 +242,9 @@ export function AllInOneBanner({ onSelectMode }: AllInOneBannerProps) {
               onClick={() => onSelectMode(slide.tab)}
               className="hidden sm:inline-flex min-h-[34px] px-3.5 rounded-xl bg-white hover:bg-[#F8FAFC] text-[#0B1126] text-xs font-extrabold items-center gap-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_6px_16px_rgba(0,0,0,0.22)] transition-transform duration-200 hover:-translate-y-0.5 cursor-pointer whitespace-nowrap"
             >
-              {slide.cta}
+              {slide.id === 'voiceover-studio'
+                ? `Start Now ${visitorPricing.perVideoFormatted}`
+                : slide.cta}
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
 

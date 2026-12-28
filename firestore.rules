@@ -276,6 +276,19 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidGeoPricingPublic(data) {
+      return data.keys().hasAll(['enabled', 'defaultIntl', 'countries', 'updatedAt'])
+        && data.keys().hasOnly(['enabled', 'defaultIntl', 'countries', 'updatedAt'])
+        && data.enabled is bool
+        && data.defaultIntl is map
+        && data.defaultIntl.keys().hasAll(['currency', 'amount'])
+        && data.defaultIntl.keys().hasOnly(['currency', 'amount'])
+        && data.defaultIntl.currency in ['INR', 'USD', 'EUR', 'GBP', 'AED', 'CAD', 'AUD', 'SGD', 'SAR']
+        && data.defaultIntl.amount is number && data.defaultIntl.amount > 0 && data.defaultIntl.amount <= 100000
+        && data.countries is map && data.countries.size() <= 40
+        && data.updatedAt is timestamp;
+    }
+
     function isValidReferralCode(data) {
       return data.keys().hasAll(['code', 'ownerUid', 'ownerName', 'createdAt'])
         && data.keys().hasOnly(['code', 'ownerUid', 'ownerName', 'createdAt'])
@@ -642,17 +655,18 @@ service cloud.firestore {
       allow update: if false;
     }
 
-    // ---- Public Payment Gateway Settings, Spotlight Videos, Referral Settings & Admin Email Config ----
+    // ---- Public Payment Gateway Settings, Spotlight Videos, Referral Settings, Geo Pricing & Admin Email Config ----
     match /settings/{settingId} {
-      allow get: if settingId == 'paymentPublic' || settingId == 'featureVideos' || settingId == 'referralPublic' || (settingId == 'emailPublic' && isAdmin());
+      allow get: if settingId == 'paymentPublic' || settingId == 'featureVideos' || settingId == 'referralPublic' || settingId == 'geoPricingPublic' || (settingId == 'emailPublic' && isAdmin());
       allow list: if false;
       allow create, update: if isAdmin() && incoming().updatedAt == request.time && (
         (settingId == 'paymentPublic' && isValidPaymentSettingsPublic(incoming())) ||
         (settingId == 'featureVideos' && isValidFeatureVideosPublic(incoming())) ||
         (settingId == 'referralPublic' && isValidReferralSettingsPublic(incoming())) ||
+        (settingId == 'geoPricingPublic' && isValidGeoPricingPublic(incoming())) ||
         (settingId == 'emailPublic' && isValidEmailSettingsPublic(incoming()))
       );
-      allow delete: if (settingId == 'paymentPublic' || settingId == 'featureVideos' || settingId == 'referralPublic' || settingId == 'emailPublic') && isAdmin();
+      allow delete: if (settingId == 'paymentPublic' || settingId == 'featureVideos' || settingId == 'referralPublic' || settingId == 'geoPricingPublic' || settingId == 'emailPublic') && isAdmin();
     }
 
     // ---- Admin-Only Payment & Email Secrets (strictly isolated from non-admins) ----

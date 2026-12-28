@@ -106,6 +106,7 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
     plans,
     paymentSettings,
     referralSettings,
+    visitorPricing,
     capturedRefCode,
     signInWithGoogle,
     signInForCheckout,
@@ -122,6 +123,7 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
   const [activatedOrder, setActivatedOrder] = useState<{
     planName: string;
     priceInr: number;
+    paidLabel: string;
     credits: number;
     paymentRef: string;
     gatewayLabel: string;
@@ -152,8 +154,8 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
         content_type: 'product',
         content_ids: [selectedPlan.id],
         content_name: selectedPlan.name,
-        value: selectedPlan.priceInr,
-        currency: 'INR',
+        value: visitorPricing.amount,
+        currency: visitorPricing.currency,
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -184,6 +186,10 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
     planName: string;
     priceInr: number;
     creditsGranted: number;
+    paidLabel?: string;
+    paidCurrency?: string;
+    paidAmount?: number;
+    countryCode?: string;
   }) => {
     const activeUser = auth.currentUser || user;
     if (!activeUser) throw new Error('Google session expired. Please contact Support with your Payment ID.');
@@ -255,7 +261,11 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
         paymentGateway: params.gateway,
         paymentRef: params.paymentId.slice(0, 120),
         orderRef: params.orderId.slice(0, 120),
-        paymentNote: `${params.gateway.toUpperCase()} verified (${params.paymentId})`.slice(0, 240),
+        paymentNote: (
+          params.paidCurrency && params.paidAmount
+            ? `${params.gateway.toUpperCase()} verified ${params.paidCurrency} ${params.paidAmount}${params.countryCode ? ` [${params.countryCode}]` : ''} (${params.paymentId})`
+            : `${params.gateway.toUpperCase()} verified (${params.paymentId})`
+        ).slice(0, 240),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -366,8 +376,8 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
       if (isNewSignup) {
         trackMetaEvent('CompleteRegistration', {
           content_name: params.planName,
-          value: Math.round(params.priceInr),
-          currency: 'INR',
+          value: params.paidAmount ?? Math.round(params.priceInr),
+          currency: params.paidCurrency || 'INR',
         });
       }
       trackMetaEvent(
@@ -376,8 +386,8 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
           content_type: 'product',
           content_ids: [params.planId],
           content_name: params.planName,
-          value: Math.round(params.priceInr),
-          currency: 'INR',
+          value: params.paidAmount ?? Math.round(params.priceInr),
+          currency: params.paidCurrency || 'INR',
           num_items: 1,
           order_id: params.orderId,
         },
@@ -389,6 +399,7 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
     setActivatedOrder({
       planName: params.planName,
       priceInr: params.priceInr,
+      paidLabel: params.paidLabel || `₹${params.priceInr}`,
       credits: params.creditsGranted,
       paymentRef: params.paymentId,
       gatewayLabel:
@@ -601,8 +612,8 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
           content_type: 'product',
           content_ids: [selectedPlan.id],
           content_name: selectedPlan.name,
-          value: selectedPlan.priceInr,
-          currency: 'INR',
+          value: visitorPricing.amount,
+          currency: visitorPricing.currency,
           num_items: 1,
         });
         const orderRes = await fetch('/api/payments/cashfree/create-order', {
@@ -672,6 +683,9 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
           planId?: string;
           planName?: string;
           priceInr?: number;
+          currency?: string;
+          amountCharged?: number;
+          countryCode?: string;
           creditsGranted?: number;
           message?: string;
         };
@@ -684,6 +698,11 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
           return;
         }
 
+        const paidCur = verifyData.currency || visitorPricing.currency;
+        const paidAmt = verifyData.amountCharged ?? visitorPricing.amount;
+        const paidLabel =
+          paidCur === 'INR' ? `₹${Math.round(paidAmt)}` : `${paidCur} ${paidAmt}`;
+
         await activateVerifiedPlan({
           gateway: 'cashfree',
           orderId: verifyData.orderId,
@@ -692,6 +711,10 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
           planName: verifyData.planName || selectedPlan.name,
           priceInr: verifyData.priceInr ?? selectedPlan.priceInr,
           creditsGranted: verifyData.creditsGranted ?? selectedPlan.videoCredits,
+          paidLabel,
+          paidCurrency: paidCur,
+          paidAmount: paidAmt,
+          countryCode: verifyData.countryCode || visitorPricing.countryCode,
         });
         return;
       }
@@ -727,7 +750,7 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
               Pay Once · Instant Signup · No Expiry
             </p>
             <h2 className="font-display text-2xl font-extrabold text-[#141624] mt-0.5">
-              Start Now ₹9/Video
+              Start Now {visitorPricing.perVideoFormatted}
             </h2>
             <p className="text-sm text-[#4E5369] mt-1">
               {reason || 'Your account activates immediately right after payment succeeds.'}
@@ -751,7 +774,7 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
               {activatedOrder.credits} Videos Unlocked!
             </h3>
             <p className="text-sm text-[#4E5369] max-w-md mx-auto leading-relaxed">
-              Payment of <strong className="text-[#141624]">₹{activatedOrder.priceInr}</strong> via{' '}
+              Payment of <strong className="text-[#141624]">{activatedOrder.paidLabel}</strong> via{' '}
               {activatedOrder.gatewayLabel} verified!{' '}
               <strong className="text-[#0D9488]">+{activatedOrder.credits} Full HD video credits</strong>{' '}
               (never expire) have been added to your account.
@@ -788,15 +811,20 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
                   </p>
                   <div className="flex items-baseline gap-2 mt-1">
                     <span className="font-display text-4xl font-extrabold tabular-nums">
-                      ₹{selectedPlan.priceInr}
+                      {visitorPricing.formatted}
                     </span>
                     <span className="text-sm font-semibold text-[#C4B5FD]">
                       / {selectedPlan.videoCredits} videos
                     </span>
                   </div>
+                  {!visitorPricing.isIndia && (
+                    <p className="text-[11px] font-semibold text-[#BAE6FD] mt-1">
+                      Showing {visitorPricing.countryName} pricing ({visitorPricing.currency})
+                    </p>
+                  )}
                 </div>
                 <span className="inline-flex items-center gap-1 rounded-xl bg-white/15 border border-white/25 px-2.5 py-1 text-xs font-extrabold text-[#FDE68A] whitespace-nowrap">
-                  ₹9 / Video
+                  {visitorPricing.perVideoFormatted}
                 </span>
               </div>
 
@@ -886,7 +914,7 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
 
             <p className="text-[11px] text-[#4E5369] flex items-center gap-1.5">
               <ShieldCheck className="h-3.5 w-3.5 text-[#0D9488] shrink-0" />
-              No free unpaid accounts. Select your Google email and complete ₹{selectedPlan.priceInr} payment to unlock immediately.
+              No free unpaid accounts. Select your Google email and complete {visitorPricing.formatted} payment to unlock immediately.
             </p>
 
             {error && (
@@ -904,7 +932,7 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
             >
               {submitting || authBusy
                 ? 'Opening secure checkout…'
-                : `Pay ₹${selectedPlan.priceInr} & ${profile ? 'Add' : 'Create Account +'}${selectedPlan.videoCredits} Videos`}
+                : `Pay ${visitorPricing.formatted} & ${profile ? 'Add' : 'Create Account +'}${selectedPlan.videoCredits} Videos`}
             </button>
 
             {!user && (

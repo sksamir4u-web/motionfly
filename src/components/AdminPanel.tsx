@@ -1,4 +1,5 @@
 import {TrainDirector} from './TrainDirector.tsx';
+import { AdminGeoPricingCard } from './AdminGeoPricingCard.tsx';
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -2445,6 +2446,8 @@ export function AdminPanel() {
               {savingPayments ? 'Saving…' : 'Save All Keys'}
             </button>
           </div>
+
+          <AdminGeoPricingCard pinToken={pinToken} />
         </div>
       )}
 

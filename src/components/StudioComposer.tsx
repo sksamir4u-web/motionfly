@@ -255,7 +255,7 @@ export function StudioComposer({
   onOpenUpgrade,
   onOpenVideos,
 }: StudioComposerProps) {
-  const { user, profile, authReady, authBusy, signInWithGoogle, refreshProfile, recordGeneratedVideo } = useFirebase();
+  const { user, profile, authReady, authBusy, visitorPricing, signInWithGoogle, refreshProfile, recordGeneratedVideo } = useFirebase();
 
   const [view, setView] = useState<ViewMode>('create');
   // Screen 1 ('audio' — Upload Final Voiceover) is the primary default option
@@ -1204,7 +1204,7 @@ export function StudioComposer({
           <div className="text-center space-y-2.5 px-1">
             <p className="inline-flex items-center justify-center gap-2 text-xs sm:text-[13px] font-bold tracking-wide text-[#7DD3FC]">
               <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" />
-              <span>₹9/Video · ₹399 for 45 Videos · Never Expires</span>
+              <span>{visitorPricing.perVideoFormatted} · {visitorPricing.formatted} for 45 Videos · Never Expires</span>
             </p>
             <h1 className="font-display text-[30px] sm:text-[44px] font-extrabold tracking-[-0.03em] leading-[1.08] text-white [text-wrap:balance]">
               Turn your voiceover into a{' '}
@@ -1809,11 +1809,13 @@ export function StudioComposer({
                     <button
                       type="button"
                       onClick={() =>
-                        onOpenUpgrade('Get 45 Full HD videos for ₹399 (just ₹9/Video, credits never expire).')
+                        onOpenUpgrade(
+                          `Get 45 Full HD videos for ${visitorPricing.formatted} (just ${visitorPricing.perVideoFormatted}, credits never expire).`
+                        )
                       }
                       className="w-full min-h-[52px] rounded-2xl bg-gradient-to-r from-[#2563EB] via-[#4F46E5] to-[#7C3AED] hover:opacity-95 text-white text-[15px] font-bold transition-all cursor-pointer shadow-[inset_0_1px_0_rgba(255,255,255,0.38),0_12px_30px_rgba(79,70,229,0.45)]"
                     >
-                      Start Now ₹9/Video — 45 Videos (₹399)
+                      Start Now {visitorPricing.perVideoFormatted} — 45 Videos ({visitorPricing.formatted})
                     </button>
                   ) : (
                     <button
@@ -1830,7 +1832,7 @@ export function StudioComposer({
                         {!user && authReady && <LogIn className="h-4 w-4" />}
                         {user
                           ? 'Generate Full HD Video'
-                          : 'Start Now ₹9/Video'}
+                          : `Start Now ${visitorPricing.perVideoFormatted}`}
                       </span>
                     </button>
                   )}
@@ -1838,7 +1840,7 @@ export function StudioComposer({
                   <p className="text-center text-xs text-[#94A3B8] tabular-nums">
                     {user && profile
                       ? `${profile.creditsRemaining} video${profile.creditsRemaining === 1 ? '' : 's'} remaining · Credits never expire · No watermark`
-                      : '₹399 for 45 Full HD videos · No expiry · Zero watermark'}
+                      : `${visitorPricing.formatted} for 45 Full HD videos · No expiry · Zero watermark`}
                   </p>
                 </div>
               </div>

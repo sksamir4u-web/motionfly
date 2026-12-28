@@ -38,11 +38,15 @@ import {
   createCashfreeOrder,
   createPayUCheckoutParams,
   createRazorpayOrder,
+  extractCountryCodeFromHeaders,
+  getEffectiveGeoPricing,
   getEffectivePaymentConfig,
+  setRuntimeGeoPricing,
   setRuntimePaymentConfig,
   verifyCashfreeOrder,
   verifyRazorpayPayment,
 } from './adapters/payments.ts';
+import { resolveCountryPrice } from '../src/shared/geoPricing.ts';
 import {
   ackBufferedInboundEmails,
   DEFAULT_APP_URL,
@@ -1497,6 +1501,31 @@ export function createApiApp(): express.Express {
     });
   });
 
+  // Public Geo-Location & Localized Pricing Endpoint (uses trusted Vercel/Cloudflare headers)
+  app.get('/api/geo', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const detectedCountry = extractCountryCodeFromHeaders(req.headers);
+    const geoConfig = await getEffectiveGeoPricing();
+    const pricing = resolveCountryPrice(geoConfig, detectedCountry);
+    res.json({
+      ok: true,
+      countryCode: detectedCountry,
+      pricing,
+      geoPricing: geoConfig,
+    });
+  });
+
+  // Admin runtime sync for Global Pricing (updates server cache immediately after Firestore save)
+  app.post('/api/admin/geo-pricing', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!(await isAdminAuthorized(req))) {
+      res.status(403).json({ ok: false, message: 'Admin authorization required.' });
+      return;
+    }
+    const clean = setRuntimeGeoPricing(req.body);
+    res.json({ ok: true, geoPricing: clean });
+  });
+
   app.post('/api/payments/razorpay/create-order', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!isSameOrigin(req)) {
@@ -1668,12 +1697,14 @@ export function createApiApp(): express.Express {
     const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
     const returnUrl = `${proto}://${rawHost}/profile`;
 
+    const detectedCountry = extractCountryCodeFromHeaders(req.headers);
     const order = await createCashfreeOrder({
       userId: userCheck.uid,
       userName: userCheck.name || 'Creator',
       userEmail: userCheck.email,
       planId: parsed.data.planId,
       returnUrl,
+      countryCode: detectedCountry,
     });
     if (!order.ok) {
       res.status(order.httpStatus).json(order);
@@ -1728,7 +1759,9 @@ export function createApiApp(): express.Express {
           userEmail: userCheck.email || '',
           planName: verified.plan.name,
           creditsGranted: verified.plan.videoCredits,
-          amountInr: verified.plan.priceInr,
+          amountInr: verified.amountCharged,
+          currency: verified.currency,
+          countryName: verified.countryName,
           gateway: 'Cashfree',
           paymentId: verified.paymentId,
           orderId: verified.orderId,
@@ -1742,7 +1775,7 @@ export function createApiApp(): express.Express {
             userName: userCheck.name || 'Creator',
             planName: verified.plan.name,
             creditsAdded: verified.plan.videoCredits,
-            amountInr: verified.plan.priceInr,
+            amountInr: verified.currency === 'INR' ? verified.amountCharged : 0,
             paymentId: verified.paymentId,
             orderId: verified.orderId,
             appUrl,
@@ -1760,6 +1793,10 @@ export function createApiApp(): express.Express {
       planId: verified.plan.id,
       planName: verified.plan.name,
       priceInr: verified.plan.priceInr,
+      currency: verified.currency,
+      amountCharged: verified.amountCharged,
+      countryCode: verified.countryCode,
+      countryName: verified.countryName,
       creditsGranted: verified.plan.videoCredits,
       verifiedAt: verified.verifiedAt,
     });

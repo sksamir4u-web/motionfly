@@ -1,4 +1,16 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  DEFAULT_GEO_PRICING,
+  normalizeCountryCode,
+  resolveCountryPrice,
+  roundAmountForCurrency,
+  sanitizeGeoPricingConfig,
+  type GeoPricingConfig,
+  type ResolvedCountryPrice,
+  type SupportedCurrency,
+} from '../../src/shared/geoPricing.ts';
 
 export interface ServerPlanEntry {
   id: string;
@@ -10,6 +22,104 @@ export interface ServerPlanEntry {
 export const SERVER_PAID_PLAN_CATALOG: Record<string, ServerPlanEntry> = {
   pack45: { id: 'pack45', name: 'Creator Pack', priceInr: 399, videoCredits: 45 },
 };
+
+// ---- Server-authoritative Geo-Pricing Cache (Runtime + Public Firestore REST) ----
+let runtimeGeoPricing: GeoPricingConfig | null = null;
+let firestoreGeoCache: { ts: number; data: GeoPricingConfig } | null = null;
+const GEO_CACHE_TTL_MS = 60_000;
+let cachedFirebaseProjectId: string | null = null;
+
+function getFirebaseProjectIdForRest(): string | null {
+  if (cachedFirebaseProjectId) return cachedFirebaseProjectId;
+  const envId = (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim();
+  if (envId) {
+    cachedFirebaseProjectId = envId;
+    return envId;
+  }
+  try {
+    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { projectId?: string };
+    cachedFirebaseProjectId = parsed.projectId || null;
+    return cachedFirebaseProjectId;
+  } catch {
+    return null;
+  }
+}
+
+function decodeFirestoreValue(val: unknown): unknown {
+  if (!val || typeof val !== 'object') return undefined;
+  const v = val as Record<string, unknown>;
+  if ('booleanValue' in v) return Boolean(v.booleanValue);
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('stringValue' in v) return String(v.stringValue);
+  if ('mapValue' in v) {
+    const fields = (v.mapValue as { fields?: Record<string, unknown> })?.fields;
+    if (!fields) return {};
+    const out: Record<string, unknown> = {};
+    for (const [k, fv] of Object.entries(fields)) {
+      out[k] = decodeFirestoreValue(fv);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+export function setRuntimeGeoPricing(raw: unknown): GeoPricingConfig {
+  const clean = sanitizeGeoPricingConfig(raw);
+  runtimeGeoPricing = clean;
+  firestoreGeoCache = { ts: Date.now(), data: clean };
+  return clean;
+}
+
+export async function getEffectiveGeoPricing(): Promise<GeoPricingConfig> {
+  if (firestoreGeoCache && Date.now() - firestoreGeoCache.ts < GEO_CACHE_TTL_MS) {
+    return firestoreGeoCache.data;
+  }
+  const projectId = getFirebaseProjectIdForRest();
+  if (projectId) {
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/settings/geoPricingPublic`;
+      const res = await fetch(url, { method: 'GET' });
+      if (res.ok) {
+        const docJson = (await res.json().catch(() => null)) as { fields?: Record<string, unknown> } | null;
+        if (docJson?.fields) {
+          const decoded: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(docJson.fields)) {
+            decoded[k] = decodeFirestoreValue(v);
+          }
+          const clean = sanitizeGeoPricingConfig(decoded);
+          firestoreGeoCache = { ts: Date.now(), data: clean };
+          return clean;
+        }
+      }
+    } catch {
+      // Fallback safely to runtime/default pricing
+    }
+  }
+  return runtimeGeoPricing || DEFAULT_GEO_PRICING;
+}
+
+export function extractCountryCodeFromHeaders(
+  headers: Record<string, string | string[] | undefined>
+): string {
+  const read = (key: string): string => {
+    const v = headers[key];
+    const first = Array.isArray(v) ? v[0] : v;
+    return String(first || '').split(',')[0].trim().toUpperCase();
+  };
+  const candidates = [
+    read('x-vercel-ip-country'),
+    read('cf-ipcountry'),
+    read('x-country-code'),
+  ];
+  for (const c of candidates) {
+    if (/^[A-Z]{2}$/.test(c) && c !== 'XX' && c !== 'T1') {
+      return c;
+    }
+  }
+  return 'IN';
+}
 
 export interface RuntimePaymentConfig {
   razorpayKeyId: string;
@@ -372,6 +482,7 @@ export async function createCashfreeOrder(params: {
   userEmail: string;
   planId: string;
   returnUrl: string;
+  countryCode?: string;
 }): Promise<
   | {
       ok: true;
@@ -379,6 +490,7 @@ export async function createCashfreeOrder(params: {
       paymentSessionId: string;
       mode: 'sandbox' | 'production';
       plan: ServerPlanEntry;
+      pricing: ResolvedCountryPrice;
     }
   | { ok: false; code: string; message: string; httpStatus: number }
 > {
@@ -397,6 +509,10 @@ export async function createCashfreeOrder(params: {
     };
   }
 
+  const geoConfig = await getEffectiveGeoPricing();
+  const pricing = resolveCountryPrice(geoConfig, params.countryCode || 'IN', plan.videoCredits);
+  const orderAmount = roundAmountForCurrency(pricing.amount, pricing.currency);
+
   const shortUid = params.userId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 10) || 'usr';
   const orderId = `cf_${shortUid}_${Date.now()}`.slice(0, 45);
   const safeCustomerId = params.userId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'creator';
@@ -414,8 +530,8 @@ export async function createCashfreeOrder(params: {
       },
       body: JSON.stringify({
         order_id: orderId,
-        order_amount: plan.priceInr,
-        order_currency: 'INR',
+        order_amount: orderAmount,
+        order_currency: pricing.currency,
         customer_details: {
           customer_id: safeCustomerId,
           customer_name: safeName,
@@ -425,11 +541,13 @@ export async function createCashfreeOrder(params: {
         order_meta: {
           return_url: `${params.returnUrl}?cf_order_id={order_id}`,
         },
-        order_note: `MotionFly AI ${plan.name} (${plan.videoCredits} videos)`,
+        order_note: `MotionFly AI ${plan.name} (${plan.videoCredits} videos) — ${pricing.countryCode} ${pricing.currency} ${orderAmount}`,
         order_tags: {
           userId: params.userId.slice(0, 64),
           planId: plan.id,
           credits: String(plan.videoCredits),
+          countryCode: pricing.countryCode,
+          currency: pricing.currency,
         },
       }),
     });
@@ -444,7 +562,9 @@ export async function createCashfreeOrder(params: {
       return {
         ok: false,
         code: 'CASHFREE_ORDER_FAILED',
-        message: data.message || 'Could not create Cashfree payment order. Check App ID, Secret Key & Mode.',
+        message:
+          data.message ||
+          `Could not create Cashfree ${pricing.currency} order. Ensure International Payments (${pricing.currency}) is active in your Cashfree dashboard.`,
         httpStatus: 502,
       };
     }
@@ -455,6 +575,7 @@ export async function createCashfreeOrder(params: {
       paymentSessionId: data.payment_session_id,
       mode: cfg.cashfreeMode,
       plan,
+      pricing,
     };
   } catch {
     return {
@@ -476,6 +597,10 @@ export async function verifyCashfreeOrder(params: {
       orderId: string;
       paymentId: string;
       plan: ServerPlanEntry;
+      currency: SupportedCurrency;
+      amountCharged: number;
+      countryCode: string;
+      countryName: string;
       verifiedAt: string;
     }
   | { ok: false; code: string; message: string; httpStatus: number }
@@ -546,10 +671,21 @@ export async function verifyCashfreeOrder(params: {
       return { ok: false, code: 'INVALID_PLAN', message: 'Unknown plan.', httpStatus: 400 };
     }
 
-    if (order.order_currency && order.order_currency !== 'INR') {
-      return { ok: false, code: 'CURRENCY_MISMATCH', message: 'Unexpected payment currency.', httpStatus: 400 };
+    const orderCountryCode = normalizeCountryCode(order.order_tags?.countryCode || 'IN');
+    const geoConfig = await getEffectiveGeoPricing();
+    const expectedPricing = resolveCountryPrice(geoConfig, orderCountryCode, plan.videoCredits);
+
+    const paidCurrency = String(order.order_currency || 'INR').toUpperCase();
+    if (paidCurrency !== expectedPricing.currency) {
+      return {
+        ok: false,
+        code: 'CURRENCY_MISMATCH',
+        message: `Unexpected payment currency (${paidCurrency} vs expected ${expectedPricing.currency}).`,
+        httpStatus: 400,
+      };
     }
-    if (typeof order.order_amount !== 'number' || Math.round(order.order_amount) !== Math.round(plan.priceInr)) {
+    const expectedAmount = roundAmountForCurrency(expectedPricing.amount, expectedPricing.currency);
+    if (typeof order.order_amount !== 'number' || Math.abs(order.order_amount - expectedAmount) > 0.02) {
       return {
         ok: false,
         code: 'AMOUNT_MISMATCH',
@@ -598,6 +734,10 @@ export async function verifyCashfreeOrder(params: {
       orderId: order.order_id,
       paymentId,
       plan,
+      currency: expectedPricing.currency,
+      amountCharged: expectedAmount,
+      countryCode: expectedPricing.countryCode,
+      countryName: expectedPricing.countryName,
       verifiedAt: new Date().toISOString(),
     };
   } catch {

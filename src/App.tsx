@@ -24,6 +24,7 @@ import { MobileBottomBar } from './components/MobileBottomBar.tsx';
 import { ReferralPopup } from './components/ReferralPopup.tsx';
 import { WalletPage } from './components/WalletSection.tsx';
 import { AiFloatPrivacyPage } from './components/AiFloatPrivacyPage.tsx';
+import { SampleReelsViewer } from './components/SampleReelsViewer.tsx';
 
 const PATH_TO_PAGE: Record<string, NavPage> = {
   '/': 'home',
@@ -52,14 +53,14 @@ const PAGE_TO_PATH: Record<NavPage, string> = {
   terms: '/terms',
   privacy: '/privacy',
   plans: '/',
-  samples: '/',
+  samples: '/samples',
 };
 
 function readInitialPageFromUrl(): NavPage {
   if (typeof window === 'undefined') return 'home';
   const normalized = window.location.pathname.replace(/\/+$/, '') || '/';
   const match = PATH_TO_PAGE[normalized.toLowerCase()];
-  if (!match || match === 'plans' || match === 'samples') return 'home';
+  if (!match || match === 'plans') return 'home';
   return match;
 }
 
@@ -77,6 +78,7 @@ function AppShell() {
     plans,
     samples,
     featureVideos,
+    visitorPricing,
     signInWithGoogle,
   } = useFirebase();
 
@@ -87,6 +89,7 @@ function AppShell() {
   const [upgradePlanId, setUpgradePlanId] = useState<string>('pack45');
   const [forceInstallPopup, setForceInstallPopup] = useState(false);
   const [referralPopupOpen, setReferralPopupOpen] = useState(false);
+  const [reelsAudioUnlockNonce, setReelsAudioUnlockNonce] = useState(0);
   const [tabOverride, setTabOverride] = useState<{
     tab: BannerTargetTab;
     nonce: number;
@@ -125,15 +128,24 @@ function AppShell() {
       return;
     }
     if (page === 'samples') {
-      setActivePage('home');
-      window.setTimeout(() => {
-        document.getElementById('samples-section')?.scrollIntoView({ behavior: 'smooth' });
-      }, 60);
+      // Increment nonce inside the user's click event so the first reel attempts unmuted autoplay immediately
+      setReelsAudioUnlockNonce((n) => n + 1);
+      setActivePage('samples');
       return;
     }
     setActivePage(page);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  // Lock background page scroll while the full-viewport Reels feed is open
+  useEffect(() => {
+    if (activePage !== 'samples') return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [activePage]);
 
   const openUpgrade = (reason?: string, planId = 'pack45') => {
     setUpgradeReason(reason);
@@ -162,8 +174,13 @@ function AppShell() {
       />
 
       {/* Main Content Area offset for Desktop Sidebar & Mobile Bottom Dock */}
-      <div className="flex-1 min-w-0 w-full flex flex-col lg:pl-[240px] pb-[calc(96px+env(safe-area-inset-bottom))] lg:pb-0">
-        {/* Mobile & Tablet compact top header */}
+      <div
+        className={`flex-1 min-w-0 w-full flex flex-col lg:pl-[240px] ${
+          activePage === 'samples' ? 'pb-0' : 'pb-[calc(96px+env(safe-area-inset-bottom))] lg:pb-0'
+        }`}
+      >
+        {/* Mobile & Tablet compact top header (hidden during immersive Sample Reels view) */}
+        {activePage !== 'samples' && (
         <header className="lg:hidden sticky top-0 z-30 h-16 px-3 bg-white/95 backdrop-blur-md border-b border-[#141624]/8 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
             <button
@@ -206,10 +223,11 @@ function AppShell() {
               onClick={() => openUpgrade()}
               className="min-h-[38px] px-3 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#7C3AED] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
             >
-              Start ₹9/Vid
+              Start {visitorPricing.perVideoFormatted.replace('/Video', '/Vid')}
             </button>
           )}
         </header>
+        )}
 
         {creditBonusNotice && (
           <div className="mx-3 mt-3 lg:mx-8 rounded-2xl bg-gradient-to-r from-[#3730A3] to-[#0D9488] text-white px-4 py-3 shadow-[0_12px_30px_rgba(55,48,163,0.22)] flex flex-wrap items-center justify-between gap-3 animate-fade-up">
@@ -371,6 +389,27 @@ function AppShell() {
           )}
 
           {activePage === 'videos' && <MyVideosView onNavigate={navigate} />}
+          {activePage === 'samples' && (
+            <SampleReelsViewer
+              samples={samples}
+              audioUnlockNonce={reelsAudioUnlockNonce}
+              onBack={() => navigate('home')}
+              onCreateLikeThis={(sample) => {
+                const hasCredits = Boolean(
+                  user && ((profile?.creditsRemaining ?? 0) > 0 || profile?.role === 'admin')
+                );
+                if (hasCredits) {
+                  setTabOverride({ tab: 'script', nonce: Date.now() });
+                  scrollToStudio();
+                } else {
+                  openUpgrade(
+                    `Create reels like "${sample.title}" in Full HD — ${visitorPricing.formatted} for 45 videos (${visitorPricing.perVideoFormatted}).`,
+                    'pack45'
+                  );
+                }
+              }}
+            />
+          )}
           {activePage === 'wallet' && <WalletPage onStartPlan={() => openUpgrade()} />}
           {activePage === 'profile' && <MyProfileView onOpenUpgrade={() => openUpgrade()} onOpenWallet={() => navigate('wallet')} />}
           {activePage === 'support' && <SupportPage />}
@@ -381,8 +420,8 @@ function AppShell() {
           {activePage === 'privacy' && <PrivacyPage />}
         </main>
 
-        {/* Footer with PWA App Install button & legal links (hidden inside /arman Admin Panel) */}
-        {activePage !== 'admin' && (
+        {/* Footer with PWA App Install button & legal links (hidden inside /arman Admin Panel & full-screen Sample Reels) */}
+        {activePage !== 'admin' && activePage !== 'samples' && (
           <footer className="border-t border-[#141624]/8 bg-white">
             <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 grid sm:grid-cols-3 gap-8 items-start">
               <div className="space-y-2.5">

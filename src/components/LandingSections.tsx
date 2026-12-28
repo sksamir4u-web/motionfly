@@ -20,6 +20,7 @@ import {
   type SampleVideo,
   type SubscriptionPlan,
 } from '../lib/defaults.ts';
+import { useFirebase } from '../lib/firebaseContext.tsx';
 import type { BannerTargetTab } from './AllInOneBanner.tsx';
 
 interface LandingSectionsProps {
@@ -377,6 +378,7 @@ export function LandingSections({
   onOpenMode,
   onBuyPlan,
 }: LandingSectionsProps) {
+  const { visitorPricing } = useFirebase();
   const [failedSpotlightUrls, setFailedSpotlightUrls] = useState<Record<string, boolean>>({});
   const [videoMuted, setVideoMuted] = useState(true);
   const heroVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -467,7 +469,7 @@ export function LandingSections({
                     onClick={onStartFree}
                     className="min-h-[44px] px-6 rounded-xl bg-white hover:bg-[#F8F9FC] text-[#141624] text-sm font-bold inline-flex items-center gap-2 transition-transform duration-200 hover:-translate-y-0.5 cursor-pointer whitespace-nowrap"
                   >
-                    Start Now ₹9/Video
+                    Start Now {visitorPricing.perVideoFormatted}
                     <ArrowRight className="h-4 w-4" />
                   </button>
                 </div>
@@ -578,10 +580,10 @@ export function LandingSections({
               No Software Download Required
             </p>
             <h2 className="font-display text-3xl sm:text-4xl font-extrabold leading-[1.1] tracking-tight [text-wrap:balance]">
-              Start Now — ₹9/Video
+              Start Now — {visitorPricing.perVideoFormatted}
             </h2>
             <p className="text-sm sm:text-[15px] text-white/75 leading-relaxed">
-              Get 45 Full HD 9:16 videos for just ₹399. Your credits never expire — upload your
+              Get 45 Full HD 9:16 videos for just {visitorPricing.formatted}. Your credits never expire — upload your
               final voiceover or write exact spoken lines right inside your browser.
             </p>
             <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -590,11 +592,11 @@ export function LandingSections({
                 onClick={() => onBuyPlan('pack45')}
                 className="min-h-[46px] px-6 rounded-xl bg-[#F59E0B] hover:bg-[#D97706] text-[#141624] text-sm font-bold inline-flex items-center gap-2 cursor-pointer transition-all duration-200 hover:-translate-y-0.5 whitespace-nowrap"
               >
-                Start Now ₹9/Video
+                Start Now {visitorPricing.perVideoFormatted}
                 <ArrowRight className="h-4 w-4" />
               </button>
               <span className="text-xs text-white/65">
-                ₹399 for 45 videos · No expiry · No watermark
+                {visitorPricing.formatted} for 45 videos · No expiry · No watermark
               </span>
             </div>
           </div>
@@ -666,10 +668,10 @@ export function LandingSections({
             One Simple Plan
           </p>
           <h2 className="font-display text-3xl sm:text-4xl font-extrabold text-[#141624] tracking-tight">
-            Just ₹9/Video. Never Expires.
+            Just {visitorPricing.perVideoFormatted}. Never Expires.
           </h2>
           <p className="text-sm text-[#4E5369]">
-            No subscriptions, no hidden tiers, no expiry dates. Pay ₹399 once and get 45 Full HD videos.
+            No subscriptions, no hidden tiers, no expiry dates. Pay {visitorPricing.formatted} once and get 45 Full HD videos.
           </p>
         </Reveal>
 
@@ -696,15 +698,20 @@ export function LandingSections({
                     </p>
                     <div className="flex items-baseline gap-2.5 mt-1">
                       <span className="font-display text-5xl font-extrabold tabular-nums">
-                        ₹{singlePlan.priceInr}
+                        {visitorPricing.formatted}
                       </span>
                       <span className="text-sm font-semibold text-[#C4B5FD]">
                         for {singlePlan.videoCredits} videos
                       </span>
                     </div>
+                    {!visitorPricing.isIndia && (
+                      <p className="text-xs font-semibold text-[#BAE6FD] mt-1">
+                        {visitorPricing.countryName} · {visitorPricing.currency}
+                      </p>
+                    )}
                   </div>
                   <span className="inline-flex items-center rounded-xl bg-white/15 border border-white/25 px-3 py-1.5 text-xs font-extrabold text-[#FDE68A] whitespace-nowrap">
-                    ₹9 / Video
+                    {visitorPricing.perVideoFormatted}
                   </span>
                 </div>
 
@@ -737,7 +744,7 @@ export function LandingSections({
                   onClick={() => onBuyPlan(singlePlan.id)}
                   className="relative z-10 w-full min-h-[52px] rounded-2xl bg-gradient-to-r from-[#38BDF8] via-[#6366F1] to-[#A855F7] hover:brightness-110 text-white text-base font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-[0_14px_32px_rgba(99,102,241,0.42)] transition-transform duration-200 hover:-translate-y-0.5"
                 >
-                  Start Now ₹9/Video
+                  Start Now {visitorPricing.perVideoFormatted}
                   <ArrowRight className="h-4 w-4" />
                 </button>
               </div>
@@ -759,10 +766,10 @@ export function LandingSections({
               One Simple Price · No Expiry
             </p>
             <h2 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight">
-              Create Full HD videos at just ₹9/Video.
+              Create Full HD videos at just {visitorPricing.perVideoFormatted}.
             </h2>
             <p className="text-sm text-white/80">
-              ₹399 for 45 videos · Upload or Write Final Voiceover · Zero watermark.
+              {visitorPricing.formatted} for 45 videos · Upload or Write Final Voiceover · Zero watermark.
             </p>
           </div>
           <button
@@ -770,7 +777,7 @@ export function LandingSections({
             onClick={() => onBuyPlan('pack45')}
             className="relative z-10 min-h-[48px] px-6 rounded-xl bg-white hover:bg-[#F8F9FC] text-[#3730A3] text-sm font-bold cursor-pointer whitespace-nowrap shrink-0 transition-transform duration-200 hover:-translate-y-0.5"
           >
-            Start Now ₹9/Video
+            Start Now {visitorPricing.perVideoFormatted}
           </button>
         </div>
       </Reveal>

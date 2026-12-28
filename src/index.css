@@ -249,3 +249,13 @@ textarea::-webkit-scrollbar-thumb,
   background: rgba(20, 22, 36, 0.16);
   border-radius: 3px;
 }
+
+/* Hide scrollbars on full-bleed vertical reels feed */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
