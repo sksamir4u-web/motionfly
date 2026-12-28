@@ -1,5 +1,5 @@
 import {Blueprint} from './blueprint.ts';
-import {poses} from './actors.ts';
+import { characters, poses } from './actors.ts';
 import { motifNames } from './motionCues.ts';
 import { z } from 'zod';
 
@@ -156,7 +156,7 @@ export const SceneItemSchema = z.object({
   startMs: z.number().int().min(0).max(APP_CONFIG.maxDurationMs),
   endMs: z.number().int().min(100).max(APP_CONFIG.maxDurationMs),
   kind: SceneKindSchema,
-  beats: z.array(z.object({pose:z.enum(poses).optional(),ms:z.number().int().nonnegative(),illustration:z.enum(motifNames).optional(),label:z.string().max(120)})).max(40).optional(),
+  beats: z.array(z.object({pose:z.enum(poses).optional(),character:z.enum(characters).optional(),ms:z.number().int().nonnegative(),illustration:z.enum(motifNames).optional(),label:z.string().max(120)})).max(40).optional(),
   focusMs: z.number().int().nonnegative().optional(),
   headline: z.string().trim().min(1).max(72),
   sublabel: z.string().trim().max(72).optional(),

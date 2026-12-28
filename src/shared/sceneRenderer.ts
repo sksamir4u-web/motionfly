@@ -1689,7 +1689,8 @@ export function renderFrame(
     ['kinetic', 'orbit_3d', 'icon_reveal'].includes(scene.kind);
   const hasIllustration = useIllustration && motionCues(plan).some(c => c.motif && c.ms >= scene.startMs && c.ms < scene.endMs);
   const phrase=plan.captions.find((c,i)=>timeMs>=c.startMs && timeMs<(plan.captions[i+1]?.startMs??plan.durationMs+1));
-  const beat=scene.beats?.find(b=>b.ms===cue?.ms);
+  const phraseBeat=phrase?scene.beats?.find(b=>b.ms>=phrase.startMs && b.ms<phrase.endMs):undefined;
+  const beat=scene.beats?.find(b=>b.ms===cue?.ms)??phraseBeat;
   const topic=plan.creative?.topic;
   const poster=topic==='cinema'||(topic==='product'&&!!productImage);
   if(poster){
@@ -1863,9 +1864,19 @@ export function renderFrame(
     const move=shot(seed,phrase?plan.captions.indexOf(phrase):cut,rule,calm);
     const hero=art || prop?.kind || (relevant && cue.motif);
     const presenter=!hero && !!plan.creative;
-    const actorPose=beat?.pose??(/[?？]/.test(phrase?.text??'')?'think':
-      plan.creative?.topic==='technology'?'type':plan.creative?.topic==='motivation' && last?'celebrate':
-      (['present','explain','think','present'] as const)[layout]);
+    const lineText=phrase?.text??'';
+    const isWarnLine=/\b(rust|rusted|rusty|stain|dirty|dust|damage|broken|crack|leak|error|problem|issue|wrong|mistake|jang|zang|ganda|kharab|nuksan|daag|dikkat|na ho|nahi)\b|जंग|ज़ंग|गंदा|खराब|नुकसान|समस्या|गलती|नहीं|नही/iu.test(lineText);
+    const isCleanLine=/\b(clean|wash|wipe|shine|polish|sparkle|saaf|safai|chamak)\b|साफ|साफ़|सफाई|चमक/iu.test(lineText);
+    const isFixLine=/\b(fix|repair|service|tool|wrench|mechanic|coating|theek|thik|marammat)\b|मरम्मत|ठीक|रिपेयर/iu.test(lineText);
+    const fallbackPose=(['present','point','explain','think','present','explain'] as const)[(activeIdx+seed)%6];
+    const actorPose=beat?.pose??(
+      isWarnLine?'warn':isCleanLine?'clean':isFixLine?'fix':
+      /[?？]/.test(lineText)?'think':
+      plan.creative?.topic==='technology'?'type':
+      plan.creative?.topic==='motivation' && last?'celebrate':
+      fallbackPose
+    );
+    const sceneSeed=seed+activeIdx*3+cut;
     if(plan.creative){
       ctx.save();ctx.scale(w/540,h/960);
       setDesign(ctx,layout,timeMs/1000,palette.ink,palette.accent);
@@ -1914,7 +1925,7 @@ export function renderFrame(
       ctx.shadowColor='rgba(9,5,50,.24)';ctx.shadowBlur=0;ctx.shadowOffsetY=h*.003;
       if(hero==='climb'){
         ctx.save();ctx.translate(-68,20);ctx.scale(.71,.71);
-        performer(ctx,seed,'celebrate',timeMs,voiceEnergy,'motivation');ctx.restore();
+        performer(ctx,sceneSeed,'celebrate',timeMs,voiceEnergy,'motivation',beat?.character);ctx.restore();
         ctx.translate(96,33);ctx.scale(.46,.46);
       }
       if(art){const s=Math.min(320/art.naturalWidth,237/art.naturalHeight);ctx.drawImage(art,-art.naturalWidth*s/2,-art.naturalHeight*s/2,art.naturalWidth*s,art.naturalHeight*s)}else if(prop)paintProp(ctx,prop,timeMs,side);
@@ -1927,7 +1938,7 @@ export function renderFrame(
       halo.addColorStop(0,hexToRgba(palette.accentSecondary,.58));
       halo.addColorStop(1,hexToRgba(palette.accentSecondary,0));
       ctx.fillStyle=halo;ctx.fillRect(-178,-185,356,358);
-      performer(ctx,seed,actorPose,timeMs,voiceEnergy,plan.creative!.topic);
+      performer(ctx,sceneSeed,actorPose,timeMs,voiceEnergy,plan.creative!.topic,beat?.character);
     }else{
       ctx.rotate(-.09*side+age*.00004);
       for(let i=0;i<5;i++){

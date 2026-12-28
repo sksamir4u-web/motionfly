@@ -36,7 +36,10 @@ const themes={
   health:['#092831','#086c77','#74ffd6'],travel:['#152343','#2d5db6','#ffd78f'],
   food:['#321822','#9c341d','#ffdc75'],general:['#171532','#6536cf','#cfef66']
 };
-const subjects:Record<string,Brief['topic']>={shop:'product',banking:'banking',money:'banking',chart:'business',dashboard:'business',education:'education',book:'education',tech:'technology',code:'technology',health:'health',fitness:'health',travel:'travel',route:'travel',climb:'motivation',goal:'motivation',food:'food'};
+const subjects:Record<string,Brief['topic']>={
+  shop:'product',warning:'product',clean:'product',repair:'technology',shield:'product',water:'product',car:'product',delivery:'business',battery:'technology',quality:'product',compare:'product',result:'product',
+  banking:'banking',money:'banking',chart:'business',dashboard:'business',education:'education',book:'education',tech:'technology',code:'technology',health:'health',fitness:'health',travel:'travel',route:'travel',climb:'motivation',goal:'motivation',food:'food'
+};
 function infer(script:string,product:boolean):Brief{
   const votes=script.split(/\s+/).map(w=>subjects[match(w)??'']).filter(Boolean);
   const topic=product?'product':votes.sort((a,b)=>votes.filter(x=>x===b).length-votes.filter(x=>x===a).length)[0]||'general';
@@ -67,13 +70,15 @@ export function finishDirection(plan:ScenePlan,script:string,brief?:Brief,measur
       const unsafe=/free time|free hand|sugar.free|home loan|बिना ब्याज|खाली समय|फ्री टाइम|घर बैठे|होम लोन/iu.test(line);
       const decline=/loss|declin|fell|dropped|गिर|घट|नुकसान/iu.test(line);
       let illustration=b.illustration;
-      if(!anchor||unsafe||(!literal && (profile.tone==='serious'||profile.topic==='health')) ||
+      const alwaysAllowedSerious=illustration && ['warning','clean','repair','shield','water','fire','car','delivery','battery','quality','compare','result'].includes(illustration);
+      if(!anchor||unsafe||(!literal && !alwaysAllowedSerious && (profile.tone==='serious'||profile.topic==='health')) ||
          (illustration==='chart'&&decline))illustration=undefined;
-      if(literal&&illustration&&literal!==illustration)illustration=literal;
+      if(literal&&illustration&&literal!==illustration && !alwaysAllowedSerious)illustration=literal;
       const label=b.label.trim();
       const protect=/\d|नहीं|बिना|नही|मत|\b(no|not|never|without)\b/iu.test(cue.text);
-      const pose=profile.tone==='serious' && b.pose==='celebrate'?'explain' as const:b.pose;
-      return {...b,pose,illustration,label:(!protect&&label&&cue.text.includes(label))?label:cue.text};
+      const pose=illustration==='warning' && b.pose==='celebrate'?'warn' as const:
+        profile.tone==='serious' && b.pose==='celebrate'?'explain' as const:b.pose;
+      return {...b,pose,character:b.character,illustration,label:(!protect&&label&&cue.text.includes(label))?label:cue.text};
     }).filter(b=>b!==undefined);
     const first=beats?.[0];
     return {...s,beats,illustration:s.showProduct?undefined:first?.illustration,

@@ -1,4 +1,4 @@
-import {poses,type Pose} from '../src/shared/actors.ts';
+import {characters,poses,type CharacterId,type Pose} from '../src/shared/actors.ts';
 import type {ScenePlan, SceneItem, WordTimestamp, CaptionCue} from '../src/shared/sceneSchema.ts';
 import {match, type Motif} from '../src/shared/motionCues.ts';
 
@@ -65,14 +65,16 @@ export function speechPhrases(words:WordTimestamp[],duration:number):CaptionCue[
   return cues;
 }
 
-export type Direction = {pose?:Pose;id:number; focus:string; illustration:Motif|'none'; headline:string; product:boolean};
-const priority = (m:Motif)=>['upload','download','edit','voice','script','camera','money','fitness','food','travel','house'].includes(m)?3:
+export type Direction = {pose?:Pose;character?:CharacterId;id:number; focus:string; illustration:Motif|'none'; headline:string; product:boolean};
+const priority = (m:Motif)=>['warning','clean','repair','shield','water','fire','car','delivery','battery','quality','compare','result','upload','download','edit','voice','script','camera','money','fitness','food','travel','house'].includes(m)?3:
   ['reel','tech','idea','goal','planet','book','speed'].includes(m)?1:2;
+
+const STRICT_LITERAL_MOTIFS: Motif[] = ['money','clock','offer','chart','heart','goal','tech'];
 
 function choose(words:WordTimestamp[],direction?:Direction){
   const line=words.map(w=>w.word).join(' ');
   const unsupported=/\b(free time|free hand|interest free|heart attack|heart disease|home loan|home work|home office|stock market|homework|free space)\b|दिल का दौरा|दिल की बीमारी|खाली समय|फ्री टाइम|होम लोन|घर बैठे/iu.test(line);
-  
+
   if(direction?.illustration==='none' && !direction.product) return;
   const hits=words.flatMap((w,i)=>{
     const motif=match(w.word);
@@ -87,13 +89,14 @@ function choose(words:WordTimestamp[],direction?:Direction){
     return [{motif,word:w,score}];
   }).sort((a,b)=>b.score-a.score);
   if(hits.length) return hits[0];
-  // For synonyms require a literal source anchor. Never trust a free-floating
-  // diagram or a picture assigned to some other part of the narration.
-  const anchor=words.find(w=>normalize(w.word)===normalize(direction?.focus||''));
-  if(!unsupported && anchor && direction?.illustration && direction.illustration!=='none' &&
-      normalize(anchor.word).length>2 && !match(anchor.word)){
+  // Trust OpenAI's contextual cartoon illustration when no hardcoded regex matched,
+  // while blocking unsafe metaphors and fake charts on negative lines.
+  const anchor=words.find(w=>normalize(w.word)===normalize(direction?.focus||'')) ?? words[0];
+  if(!unsupported && anchor && direction?.illustration && direction.illustration!=='none'){
     const motif=direction.illustration;
-    if (['money','clock','offer','chart','heart','goal','tech'].includes(motif)) return;
+    if(motif==='chart' && /loss|declin|down|fell|गिर|घटा|कम हुई|नुकसान/iu.test(line)) return;
+    if(unsupported && ['heart','house','offer'].includes(motif)) return;
+    if(STRICT_LITERAL_MOTIFS.includes(motif) && !match(anchor.word)) return;
     return {motif,word:anchor,score:2};
   }
 }
@@ -114,8 +117,21 @@ export function directSpeech(plan:ScenePlan,words:WordTimestamp[],directions:Dir
     const safe=label.length<=72?label:tokens(label).reduce((s,w)=>s.length+w.length<71?s+' '+w:s,'').trim() || label.slice(0,72);
     const product=!!plan.showProductImage && (direction?.product || hero?.motif==='shop');
     const pose=direction?.pose && poses.includes(direction.pose)?direction.pose:undefined;
-    return {cue,hero,product,pose,headline:safe,index:i,weight:hero?.score??0};
+    const rawChar=direction?.character && characters.includes(direction.character)?direction.character:undefined;
+    return {cue,hero,product,pose,character:rawChar,headline:safe,index:i,weight:hero?.score??0};
   });
+  // Ensure consecutive shots cycle cleanly across distinct characters when omitted or repeated.
+  let prevChar: CharacterId | undefined;
+  for (let i = 0; i < shots.length; i++) {
+    const s = shots[i];
+    if (!s.character || s.character === prevChar) {
+      const startIdx = s.character ? (characters.indexOf(s.character) + 1) % characters.length : i % characters.length;
+      let nextChar = characters[startIdx];
+      if (nextChar === prevChar) nextChar = characters[(startIdx + 1) % characters.length];
+      s.character = nextChar;
+    }
+    prevChar = s.character;
+  }
   // Prefer distinct clauses and real pauses. Enforce a minimum hold without drifting
   // any cut off the original spoken boundary.
   const chosen=[shots[0]];
@@ -149,11 +165,11 @@ export function directSpeech(plan:ScenePlan,words:WordTimestamp[],directions:Dir
     const headline=combined.length<=48?combined:primary?.headline||s.headline;
     const kind=closing?'closing':'kinetic';
     const emphasisWord=tokens(headline).filter(w=>w.length<=32).sort((a,b)=>b.length-a.length)[0];
-    const beats=parts.map(p=>({ms:p.hero?.word.startMs??p.cue.startMs,illustration:p.hero?.motif,pose:p.pose,label:p.headline}));
+    const beats=parts.map(p=>({ms:p.hero?.word.startMs??p.cue.startMs,illustration:p.hero?.motif,pose:p.pose,character:p.character,label:p.headline}));
     return {startMs,endMs,headline,emphasisWord,beats,focusMs:primary?.hero?.word.startMs??words.find(w=>w.startMs>=startMs && w.startMs<endMs)?.startMs??startMs,kind,illustration:showProduct?undefined:motif,
       visual:'none',object3d:'none',particles:'none',cameraMove:i%2?'drift':'push_in',
       showProduct,showLogoHero:closing,transition:i%2?'slide':'fade',
-      sfx:!motif && !showProduct && !closing?'none':motif==='offer'||closing?'chime':motif==='clock'?'tick':i%2?'click':'pop'};
+      sfx:!motif && !showProduct && !closing?'none':motif==='warning'||motif==='fire'?'bass_impact':motif==='offer'||motif==='result'||motif==='quality'||closing?'chime':motif==='clock'?'tick':i%2?'click':'pop'};
   });
   return {...plan,motionWords:words,scenes,timingSource:'word'};
 }

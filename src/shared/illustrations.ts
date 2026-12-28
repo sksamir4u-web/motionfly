@@ -394,6 +394,214 @@ export function illustrate(c: CanvasRenderingContext2D, motif: Motif, elapsed: n
       c.bezierCurveTo(50,-143,230,-48,0,95); c.fillStyle=pink; c.fill();
       line(-77,0,-24,0,paper); line(-24,0,-10,-24,paper); line(-10,-24,8,30,paper);
       line(8,30,24,0,paper); line(24,0,77,0,paper); break;
+    case 'warning': {
+      // Rusted/damaged steel plate + pulsing warning triangle
+      c.save();
+      c.rotate(.035*sin(t*12));
+      box(-148,18,296,68,14,'#5b2c20');
+      box(-144,22,288,58,12,'#85432e');
+      // Rust patches
+      [[-92,42,26],[-28,58,20],[48,36,28],[102,60,18]].forEach(([x,y,r])=>dot(x,y,r,'#b45309'));
+      // Alert triangle above
+      const shake=4*sin(t*16);
+      c.translate(shake,-30);
+      c.beginPath(); c.moveTo(0,-78); c.lineTo(82,58); c.lineTo(-82,58); c.closePath();
+      c.fillStyle='#ef4444'; c.fill();
+      c.lineWidth=10; c.strokeStyle=paper; c.stroke();
+      box(-9,-30,18,46,7,paper); dot(0,34,10,paper);
+      c.restore();
+      break;
+    }
+    case 'clean': {
+      // Spray bottle + sweeping shine wipe + animated sparkles
+      c.save();
+      box(-132,32,264,58,16,'#0284c7');
+      const sweep=-110+220*((sin(t*3)+1)/2);
+      box(sweep-24,22,48,78,10,paper);
+      c.translate(-55,-18); c.rotate(-.12+.06*sin(t*4));
+      box(-32,-26,64,78,14,paper);
+      box(-24,0,48,40,8,'#38bdf8');
+      box(-12,-50,24,26,6,yellow);
+      box(-8,-62,48,16,7,'#0d9488');
+      // Spray mist bursts
+      for(let i=0;i<6;i++){
+        const p=(t*2+i*.18)%1;
+        dot(46+p*120,-54+(i-2.5)*22*p,5+4*(1-p),'#7dd3fc');
+      }
+      c.restore();
+      // Gleaming sparkle stars
+      [[94,-52,22],[132,6,15],[-122,-42,18]].forEach(([x,y,sz],i)=>{
+        const s=.65+.45*Math.abs(sin(t*5+i));
+        c.save(); c.translate(x,y); c.scale(s,s);
+        c.fillStyle=i===2?'#38bdf8':yellow;
+        c.beginPath();
+        for(let k=0;k<8;k++){
+          const r=k%2===0?sz:sz*.32, a=k*PI/4;
+          if(k===0)c.moveTo(r*cos(a),r*sin(a)); else c.lineTo(r*cos(a),r*sin(a));
+        }
+        c.closePath(); c.fill(); c.restore();
+      });
+      break;
+    }
+    case 'repair': {
+      // Interlocking spinning gears + tightening wrench
+      for(const [gx,gy,gr,dir] of [[-78,-22,50,1],[68,36,42,-1]]){
+        c.save(); c.translate(gx,gy); c.rotate(dir*t*1.6);
+        dot(0,0,gr,dir>0?violet:'#0ea5e9');
+        for(let k=0;k<8;k++){
+          c.save(); c.rotate(k*PI/4);
+          box(-9,-gr-12,18,18,4,dir>0?violet:'#0ea5e9'); c.restore();
+        }
+        dot(0,0,gr*.46,ink); dot(0,0,gr*.2,paper); c.restore();
+      }
+      c.save(); c.rotate(-.55+.28*sin(t*5));
+      box(-16,-112,32,190,12,paper);
+      dot(0,-98,38,paper); dot(10,-108,20,ink);
+      dot(0,72,26,yellow); dot(0,72,11,ink);
+      c.restore();
+      break;
+    }
+    case 'shield': {
+      // Protective shield with sweeping sheen + bold checkmark
+      c.save();
+      c.scale(.92+.08*enter,.92+.08*enter);
+      c.beginPath();
+      c.moveTo(0,-112); c.lineTo(106,-72); c.lineTo(94,28);
+      c.quadraticCurveTo(72,92,0,118); c.quadraticCurveTo(-72,92,-94,28);
+      c.lineTo(-106,-72); c.closePath();
+      c.fillStyle=paper; c.fill();
+      c.save(); c.scale(.86,.86);
+      c.beginPath();
+      c.moveTo(0,-112); c.lineTo(106,-72); c.lineTo(94,28);
+      c.quadraticCurveTo(72,92,0,118); c.quadraticCurveTo(-72,92,-94,28);
+      c.lineTo(-106,-72); c.closePath();
+      c.fillStyle='#0d9488'; c.fill(); c.restore();
+      line(-42,4,-8,38,paper,18); line(-8,38,52,-30,paper,18);
+      dot(74,-76,12+4*sin(t*6),yellow);
+      c.restore();
+      break;
+    }
+    case 'water': {
+      // Bouncing droplet + expanding ripples
+      const dy=12*sin(t*4)-20;
+      for(let i=0;i<3;i++){
+        const p=(t*.9+i*.33)%1;
+        c.save(); c.globalAlpha=1-p; c.strokeStyle='#38bdf8'; c.lineWidth=6;
+        c.beginPath(); c.ellipse(0,78,34+p*106,10+p*24,0,0,PI*2); c.stroke(); c.restore();
+      }
+      c.save(); c.translate(0,dy);
+      c.beginPath(); c.moveTo(0,-92); c.bezierCurveTo(74,-18,86,68,0,74);
+      c.bezierCurveTo(-86,68,-74,-18,0,-92); c.fillStyle='#0ea5e9'; c.fill();
+      dot(-22,12,12,'#bae6fd'); dot(-10,-16,6,paper);
+      c.restore();
+      break;
+    }
+    case 'fire': {
+      const f=1+.08*sin(t*12);
+      c.scale(f,1/f+.06*sin(t*9));
+      c.beginPath(); c.moveTo(0,-112); c.bezierCurveTo(86,-22,102,88,0,104);
+      c.bezierCurveTo(-102,88,-86,-22,0,-112); c.fillStyle='#ea580c'; c.fill();
+      c.beginPath(); c.moveTo(0,-48); c.bezierCurveTo(46,4,52,72,0,86);
+      c.bezierCurveTo(-52,72,-46,4,0,-48); c.fillStyle=yellow; c.fill();
+      dot(0,48,22,paper);
+      for(let i=0;i<5;i++){
+        const p=(t*1.6+i*.22)%1;
+        dot(-44+i*22,-90-p*44,5*(1-p),yellow);
+      }
+      break;
+    }
+    case 'car': {
+      // Speeding side-profile car + rotating wheels + headlights
+      for(let i=0;i<4;i++){
+        const lx=-180+((t*240+i*110)%360);
+        line(lx,94,lx+52,94,paper,5);
+      }
+      c.translate(0,3*sin(t*14));
+      c.beginPath(); c.moveTo(-132,32); c.lineTo(-96,-24); c.lineTo(-36,-66);
+      c.lineTo(54,-66); c.lineTo(98,-18); c.lineTo(148,-4); c.lineTo(148,46);
+      c.lineTo(-132,46); c.closePath();
+      c.fillStyle=accent; c.fill();
+      // Windows
+      c.fillStyle='#e0f2fe';
+      c.beginPath(); c.moveTo(-78,-22); c.lineTo(-32,-54); c.lineTo(44,-54); c.lineTo(78,-22); c.closePath(); c.fill();
+      box(134,4,20,16,5,yellow);
+      // Wheels
+      for(const wx of [-78,84]){
+        dot(wx,46,32,ink); dot(wx,46,18,paper);
+        c.save(); c.translate(wx,46); c.rotate(t*9);
+        line(-14,0,14,0,ink,5); line(0,-14,0,14,ink,5); c.restore();
+      }
+      break;
+    }
+    case 'delivery': {
+      // Sliding parcel box + express chevrons
+      for(let i=0;i<3;i++) line(-162+i*14,-22+i*22,-112+i*14,-22+i*22,yellow,8);
+      c.translate(18*(1-enter)+6*sin(t*3),0);
+      box(-96,-58,192,134,16,'#d97706');
+      box(-96,-58,192,38,14,'#f59e0b');
+      box(-18,-58,36,134,4,'#fef3c7');
+      box(42,26,38,28,6,paper);
+      line(50,40,72,40,ink,4);
+      break;
+    }
+    case 'battery': {
+      // Charging battery bars + lightning flash
+      box(-112,-76,208,152,22,paper);
+      box(-98,-62,180,124,14,ink);
+      box(98,-30,24,60,8,paper);
+      const bars=1+Math.floor((t*2.4)%4);
+      for(let i=0;i<4;i++){
+        box(-82+i*40,-44,30,88,6,i<bars?(bars>=3?'#10b981':yellow):'#334155');
+      }
+      c.beginPath(); c.moveTo(10,-46); c.lineTo(-22,6); c.lineTo(4,6);
+      c.lineTo(-10,48); c.lineTo(28,-8); c.lineTo(2,-8); c.closePath();
+      c.fillStyle=yellow; c.fill();
+      break;
+    }
+    case 'quality': {
+      // Golden trophy + orbiting stars
+      box(-58,76,116,22,8,yellow); box(-22,42,44,40,6,'#d97706');
+      c.beginPath(); c.moveTo(-78,-84); c.lineTo(78,-84); c.lineTo(52,32);
+      c.quadraticCurveTo(0,68,-52,32); c.closePath(); c.fillStyle=yellow; c.fill();
+      c.strokeStyle=yellow; c.lineWidth=11;
+      c.beginPath(); c.arc(-78,-36,28,PI*.5,PI*1.5); c.stroke();
+      c.beginPath(); c.arc(78,-36,28,-PI*.5,PI*.5); c.stroke();
+      dot(0,-24,24,paper);
+      for(let i=0;i<4;i++){
+        const a=t*2+i*PI/2;
+        dot(126*cos(a),62*sin(a)-14,7,i%2?'#38bdf8':yellow);
+      }
+      break;
+    }
+    case 'compare': {
+      // Animated Before / After split card wipe
+      const split=-110+220*(.5+.32*sin(t*2.4));
+      box(-152,-98,304,196,20,paper);
+      c.save(); c.beginPath(); c.roundRect(-142,-88,284,176,14); c.clip();
+      // Before (dull rust/red)
+      c.fillStyle='#7f1d1d'; c.fillRect(-142,-88,284,176);
+      line(-102,-32,-48,22,'#fca5a5',14); line(-48,-32,-102,22,'#fca5a5',14);
+      // After (clean teal/green)
+      c.fillStyle='#0d9488'; c.fillRect(split,-88,284,176);
+      line(46,-2,72,24,paper,14); line(72,24,114,-34,paper,14);
+      // Moving divider bar
+      box(split-5,-88,10,176,5,yellow);
+      c.restore();
+      dot(split,0,22,yellow);
+      line(split-7,0,split+7,0,ink,5);
+      break;
+    }
+    case 'result': {
+      // Crisp verified checkmark burst
+      for(let i=0;i<8;i++){
+        const a=i*PI/4;
+        const r=96+26*enter;
+        line(r*.84*cos(a),r*.84*sin(a),r*1.12*cos(a),r*1.12*sin(a),i%2?yellow:'#38bdf8',8);
+      }
+      dot(0,0,88*enter,paper); dot(0,0,76*enter,'#10b981');
+      line(-34,4,-8,32,paper,16); line(-8,32,40,-24,paper,16);
+      break;
+    }
   }
   c.restore();
 }

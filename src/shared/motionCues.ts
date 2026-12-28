@@ -34,6 +34,18 @@ const motifs = {
   chart: /^(growth|sales|revenue|profit|बिक्री|मुनाफा|विकास)$/iu,
   book: /^(book|study|learn|किताब|पढ़ाई|सीखो)$/iu,
   heart: /^(heart|love|दिल|प्यार)$/iu,
+  warning: /^(warning|alert|problem|issue|error|rust|rusted|rusty|stain|stains|dirt|dirty|dust|damage|damaged|broken|crack|leak|risk|danger|mistake|wrong|jang|zang|ganda|gandagi|kharab|nuksan|samasya|dikkat|galti|daag|khatra|जंग|ज़ंग|गंदा|गंदगी|खराब|नुकसान|समस्या|दिक्कत|गलती|दाग|खतरा|टूट|टूटा|धूल)$/iu,
+  clean: /^(clean|cleaning|wash|wipe|scrub|shine|shiny|polish|sparkle|fresh|spotless|soap|detergent|saaf|safai|chamak|chamke|dhona|taza|taaza|साफ|साफ़|सफाई|सफ़ाई|चमक|चमके|धोना|ताजा|ताज़ा|चमचमा)$/iu,
+  repair: /^(fix|repair|repairs|service|servicing|tools?|wrench|mechanic|plumber|electrician|paint|coating|install|installation|maintenance|marammat|theek|thik|mistri|मरम्मत|ठीक|रिपेयर|सर्विस|औजार|पेंट|कोटिंग|मिस्त्री|बदलो)$/iu,
+  shield: /^(protect|protection|safe|safety|secure|guarantee|warranty|strong|durable|guard|shield|rustproof|waterproof|suraksha|surakshit|bima|bachao|bachaye|majboot|mazboot|सुरक्षा|सुरक्षित|गारंटी|वारंटी|बचाव|रक्षा|मजबूत|मज़बूत|कवच)$/iu,
+  water: /^(water|liquid|drops?|spray|bottle|oil|wet|wash|fluid|paani|pani|boond|tel|पानी|बूंद|स्प्रे|तेल|बोतल|गीला|भीग)$/iu,
+  fire: /^(fire|heat|hot|burn|flame|urgent|aag|garmi|garam|आग|गर्मी|गर्म|जल|जलन)$/iu,
+  car: /^(car|cars|bike|bikes|vehicle|scooter|tyre|tire|engine|drive|driving|auto|gadi|gaadi|motor|गाड़ी|कार|बाइक|स्कूटर|इंजन|टायर|वाहन)$/iu,
+  delivery: /^(deliver|delivery|package|parcel|box|shipping|courier|dispatch|ship|डिलीवरी|पार्सल|बॉक्स|कूरियर|शिपिंग|डिलीवर)$/iu,
+  battery: /^(battery|charge|charger|charging|power|electric|electricity|current|voltage|bijli|बैटरी|चार्ज|चार्जर|बिजली|पावर|करंट)$/iu,
+  quality: /^(quality|best|premium|rating|review|reviews|top|award|trophy|winner|certified|original|number|क्वालिटी|प्रीमियम|बेस्ट|शानदार|रिव्यू|असली|ट्रॉफी|नंबर)$/iu,
+  compare: /^(vs|versus|before|after|compare|comparison|difference|better|farq|fark|pehle|baad|behtar|तुलना|पहले|बाद|फर्क|फ़र्क|बेहतर|अंतर)$/iu,
+  result: /^(done|ready|complete|completed|solved|solution|instant|fixed|perfect|hal|samadhan|tayar|taiyar|poora|puri|पूरा|पूरी|तैयार|समाधान|हल|पक्का|बिल्कुल)$/iu,
 };
 export const motifNames = Object.keys(motifs) as [keyof typeof motifs, ...(keyof typeof motifs)[]];
 export type Motif = keyof typeof motifs;
