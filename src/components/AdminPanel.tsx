@@ -93,6 +93,7 @@ export function AdminPanel() {
     authReady,
     getIdToken,
     paymentSettings,
+    setPaymentSettingsLocal,
     featureVideos,
     setFeatureVideosLocal,
     notificationPermission,
@@ -217,6 +218,7 @@ export function AdminPanel() {
   const [showCashfreeSecret, setShowCashfreeSecret] = useState(false);
   const [savingPayments, setSavingPayments] = useState(false);
   const [paymentLoaded, setPaymentLoaded] = useState(false);
+  const [paymentNotice, setPaymentNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const flash = (kind: 'ok' | 'err', text: string) => {
     setStatusBanner({ kind, text });
@@ -1023,8 +1025,11 @@ export function AdminPanel() {
   };
 
   const handleSavePaymentSettings = async (overrideGateway?: PaymentGatewayMode) => {
+    setPaymentNotice(null);
     if (!isAdmin) {
-      flash('err', 'Please sign in as motionflyai@gmail.com using the bottom-left sidebar button to save payment settings.');
+      const msg = 'Please sign in as motionflyai@gmail.com using the bottom-left sidebar button to save payment settings.';
+      setPaymentNotice({ kind: 'err', text: msg });
+      flash('err', msg);
       return;
     }
     const nextActive = overrideGateway ?? activeGateway;
@@ -1035,28 +1040,47 @@ export function AdminPanel() {
     const cleanCashfreeAppId = cashfreeAppId.trim().slice(0, 120);
     const cleanCashfreeSecret = cashfreeSecretKey.trim().slice(0, 160);
 
-    if (nextActive === 'cashfree' && (!cleanCashfreeAppId || !cleanCashfreeSecret)) {
-      flash('err', 'Please enter both Cashfree App ID and Secret Key before activating Cashfree.');
+    // Only block turning ON a gateway whose required keys haven't been entered yet (never block saving drafts)
+    if (overrideGateway === 'cashfree' && (!cleanCashfreeAppId || !cleanCashfreeSecret)) {
+      const msg = 'Enter Cashfree App ID & Secret Key below first, then tap Turn ON.';
+      setPaymentNotice({ kind: 'err', text: msg });
+      flash('err', msg);
+      return;
+    }
+    if (overrideGateway === 'razorpay' && (!cleanRzpId || !cleanRzpSecret)) {
+      const msg = 'Enter Razorpay Key ID & Key Secret below first, then tap Turn ON.';
+      setPaymentNotice({ kind: 'err', text: msg });
+      flash('err', msg);
+      return;
+    }
+    if (overrideGateway === 'payu' && (!cleanPayuKey || !cleanPayuSalt)) {
+      const msg = 'Enter PayU Merchant Key & Salt below first, then tap Turn ON.';
+      setPaymentNotice({ kind: 'err', text: msg });
+      flash('err', msg);
       return;
     }
 
-    const nextRzpOn = nextActive === 'razorpay' ? true : razorpayEnabled && nextActive === 'none';
-    const nextPayuOn = nextActive === 'payu' ? true : payuEnabled && nextActive === 'none';
-    const nextCashfreeOn = nextActive === 'cashfree' ? true : cashfreeEnabled && nextActive === 'none';
+    const nextRzpOn = nextActive === 'razorpay';
+    const nextPayuOn = nextActive === 'payu';
+    const nextCashfreeOn = nextActive === 'cashfree';
+
+    const publicPayload = {
+      activeGateway: nextActive,
+      razorpayEnabled: nextRzpOn,
+      razorpayKeyId: cleanRzpId,
+      payuEnabled: nextPayuOn,
+      payuMerchantKey: cleanPayuKey,
+      payuMode,
+      cashfreeEnabled: nextCashfreeOn,
+      cashfreeAppId: cleanCashfreeAppId,
+      cashfreeMode,
+    };
 
     setSavingPayments(true);
     try {
       const batch = writeBatch(db);
       batch.set(doc(db, 'settings', 'paymentPublic'), {
-        activeGateway: nextActive,
-        razorpayEnabled: nextActive === 'razorpay' ? true : nextRzpOn,
-        razorpayKeyId: cleanRzpId,
-        payuEnabled: nextActive === 'payu' ? true : nextPayuOn,
-        payuMerchantKey: cleanPayuKey,
-        payuMode,
-        cashfreeEnabled: nextActive === 'cashfree' ? true : nextCashfreeOn,
-        cashfreeAppId: cleanCashfreeAppId,
-        cashfreeMode,
+        ...publicPayload,
         updatedAt: serverTimestamp(),
       });
       batch.set(doc(db, 'adminSecrets', 'payment'), {
@@ -1066,11 +1090,7 @@ export function AdminPanel() {
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
-      try {
-        localStorage.removeItem('mf_pay_pub_cache_v1');
-      } catch {
-        // ignore
-      }
+
       const idToken = await getIdToken(false);
       const token = idToken || pinToken;
       void fetch('/api/admin/payments/config', {
@@ -1091,25 +1111,32 @@ export function AdminPanel() {
           cashfreeMode,
         }),
       }).catch(() => {});
+
       setActiveGateway(nextActive);
-      setRazorpayEnabled(nextActive === 'razorpay' ? true : nextRzpOn);
-      setPayuEnabled(nextActive === 'payu' ? true : nextPayuOn);
-      setCashfreeEnabled(nextActive === 'cashfree' ? true : nextCashfreeOn);
+      setRazorpayEnabled(nextRzpOn);
+      setPayuEnabled(nextPayuOn);
+      setCashfreeEnabled(nextCashfreeOn);
+      setPaymentSettingsLocal(publicPayload);
+
       const label =
-        nextActive === 'razorpay'
-          ? 'Razorpay direct auto-activation is now ON.'
+        nextActive === 'cashfree'
+          ? `Cashfree (${cashfreeMode === 'sandbox' ? 'Sandbox' : 'Live'}) is now ON. All saved keys kept safe.`
+          : nextActive === 'razorpay'
+          ? 'Razorpay is now ON. All saved keys kept safe.'
           : nextActive === 'payu'
-          ? 'PayU direct checkout is now ON.'
-          : nextActive === 'cashfree'
-          ? `Cashfree (${cashfreeMode === 'sandbox' ? 'Sandbox' : 'Live Production'}) is now ACTIVE.`
-          : 'Online gateways turned off.';
-      flash('ok', `Payment settings saved — ${label}`);
+          ? 'PayU is now ON. All saved keys kept safe.'
+          : 'Manual / UPI Note is now active. All saved keys kept safe.';
+      setPaymentNotice({ kind: 'ok', text: label });
+      flash('ok', label);
     } catch (err) {
-      try {
-        handleFirestoreError(err, OperationType.WRITE, 'settings/paymentPublic');
-      } catch {
-        flash('err', 'Could not save payment settings. Make sure latest Firestore rules are deployed.');
-      }
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const isPermissionError =
+        rawMsg.toLowerCase().includes('permission') || rawMsg.toLowerCase().includes('insufficient');
+      const friendly = isPermissionError
+        ? 'Firestore blocked saving Cashfree! Update firestore.rules in Firebase Console (motionfly-render → Firestore Database → Rules → Publish), then click Turn ON again.'
+        : `Could not save payment settings: ${rawMsg}`;
+      setPaymentNotice({ kind: 'err', text: friendly });
+      flash('err', friendly);
     } finally {
       setSavingPayments(false);
     }
@@ -2056,35 +2083,56 @@ export function AdminPanel() {
                   Active Payment Gateway
                 </h2>
                 <p className="text-xs text-[#4E5369] mt-0.5">
-                  Turn ON Razorpay, PayU, or Cashfree (or switch back to manual UPI request anytime).
+                  Save keys once in any gateway below — tap whichever gateway you want ON. Saved keys never erase when switching.
                 </p>
               </div>
-              <span className="text-xs font-bold text-[#0D9488] uppercase tracking-wider">
+              <span className="text-xs font-bold px-3 py-1 rounded-full bg-[#ECFDF5] text-[#059669] uppercase tracking-wider">
                 Live: {paymentSettings.activeGateway === 'none' ? 'Manual / UPI' : paymentSettings.activeGateway}
               </span>
             </div>
+
+            {paymentNotice && (
+              <div
+                className={`rounded-xl px-4 py-3 text-xs font-semibold flex items-start gap-2 border ${
+                  paymentNotice.kind === 'ok'
+                    ? 'bg-[#F0FDFA] border-[#0D9488]/30 text-[#0F766E]'
+                    : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                }`}
+              >
+                {paymentNotice.kind === 'ok' ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                )}
+                <span>{paymentNotice.text}</span>
+              </div>
+            )}
 
             <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
               {[
                 {
                   id: 'cashfree' as PaymentGatewayMode,
                   title: 'Cashfree',
-                  desc: 'Cashfree PG popup checkout (UPI, Cards, Netbanking)',
+                  desc: 'UPI, Cards, Netbanking modal checkout',
+                  saved: Boolean(cashfreeAppId.trim() && cashfreeSecretKey.trim()),
                 },
                 {
                   id: 'razorpay' as PaymentGatewayMode,
                   title: 'Razorpay',
                   desc: 'UPI, Cards, Netbanking popup checkout',
+                  saved: Boolean(razorpayKeyId.trim() && razorpayKeySecret.trim()),
                 },
                 {
                   id: 'payu' as PaymentGatewayMode,
                   title: 'PayU',
-                  desc: 'PayU India hosted checkout (Test / Live)',
+                  desc: 'PayU India hosted checkout',
+                  saved: Boolean(payuMerchantKey.trim() && payuMerchantSalt.trim()),
                 },
                 {
                   id: 'none' as PaymentGatewayMode,
                   title: 'Manual / UPI Note',
-                  desc: 'Users submit UPI ref for admin approval',
+                  desc: 'Users submit UPI ref for approval',
+                  saved: true,
                 },
               ].map((opt) => {
                 const isOn = activeGateway === opt.id;
@@ -2092,16 +2140,12 @@ export function AdminPanel() {
                   <button
                     key={opt.id}
                     type="button"
-                    onClick={() => {
-                      setActiveGateway(opt.id);
-                      setRazorpayEnabled(opt.id === 'razorpay');
-                      setPayuEnabled(opt.id === 'payu');
-                      setCashfreeEnabled(opt.id === 'cashfree');
-                    }}
-                    className={`rounded-2xl p-4 text-left border transition-all cursor-pointer space-y-1.5 ${
+                    disabled={savingPayments}
+                    onClick={() => void handleSavePaymentSettings(opt.id)}
+                    className={`rounded-2xl p-4 text-left border transition-all cursor-pointer disabled:opacity-60 space-y-1.5 ${
                       isOn
-                        ? 'border-[#3730A3] bg-[#3730A3]/[0.05] ring-2 ring-[#3730A3]/20'
-                        : 'border-[#141624]/12 bg-[#F8F9FC]/60 hover:border-[#3730A3]/35'
+                        ? 'border-[#0D9488] bg-[#F0FDFA] ring-2 ring-[#0D9488]/20'
+                        : 'border-[#141624]/12 bg-[#F8F9FC]/60 hover:border-[#3730A3]/40'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -2109,11 +2153,15 @@ export function AdminPanel() {
                         {opt.title}
                       </span>
                       <span
-                        className={`text-[11px] font-bold uppercase tracking-wider ${
-                          isOn ? 'text-[#0D9488]' : 'text-[#737890]'
+                        className={`text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                          isOn
+                            ? 'bg-[#0D9488] text-white'
+                            : opt.saved && opt.id !== 'none'
+                            ? 'bg-[#EEF2FF] text-[#3730A3]'
+                            : 'text-[#737890]'
                         }`}
                       >
-                        {isOn ? 'ON' : 'OFF'}
+                        {isOn ? 'ON' : opt.saved && opt.id !== 'none' ? 'Ready' : 'OFF'}
                       </span>
                     </div>
                     <p className="text-xs text-[#4E5369] leading-relaxed">{opt.desc}</p>
@@ -2123,143 +2171,124 @@ export function AdminPanel() {
             </div>
           </div>
 
-          {/* Cashfree Dedicated Config & Activate Card */}
-          <div
-            className={`bg-white rounded-2xl border p-5 sm:p-6 space-y-4 transition-colors ${
-              activeGateway === 'cashfree'
-                ? 'border-[#0D9488]/50 ring-2 ring-[#0D9488]/15'
-                : 'border-[#141624]/10'
-            }`}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="font-display text-base font-extrabold text-[#141624]">
-                  Cashfree Payments Settings
-                </h3>
-                <p className="text-xs text-[#4E5369]">
-                  Enter App ID &amp; Secret Key from Cashfree Merchant Dashboard → Developers → API Keys
-                </p>
-              </div>
-              <span
-                className={`text-xs font-bold px-3 py-1 rounded-full ${
-                  activeGateway === 'cashfree'
-                    ? 'bg-[#ECFDF5] text-[#059669]'
-                    : 'bg-[#F1F5F9] text-[#64748B]'
-                }`}
-              >
-                {activeGateway === 'cashfree' ? 'Active (ON)' : 'Inactive'}
-              </span>
-            </div>
-
-            <div className="grid md:grid-cols-3 gap-3">
-              <div className="space-y-1">
-                <label htmlFor="cf-app-id" className="block text-xs font-semibold text-[#141624]">
-                  Cashfree App ID (public)
-                </label>
-                <input
-                  id="cf-app-id"
-                  type="text"
-                  maxLength={120}
-                  placeholder="Enter Cashfree App ID"
-                  value={cashfreeAppId}
-                  onChange={(e) => setCashfreeAppId(e.target.value)}
-                  className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm font-mono"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label htmlFor="cf-secret-key" className="block text-xs font-semibold text-[#141624]">
-                  Cashfree Secret Key (admin-only)
-                </label>
-                <div className="relative">
-                  <input
-                    id="cf-secret-key"
-                    type={showCashfreeSecret ? 'text' : 'password'}
-                    maxLength={160}
-                    placeholder="cfsk_ma_prod_... or test key"
-                    value={cashfreeSecretKey}
-                    onChange={(e) => setCashfreeSecretKey(e.target.value)}
-                    className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] pl-3.5 pr-10 text-sm font-mono"
-                  />
+          {/* Uniform Gateway Key Cards (keys stay saved permanently) */}
+          <div className="grid lg:grid-cols-3 gap-5">
+            {/* Cashfree Config */}
+            <div
+              className={`bg-white rounded-2xl border p-5 space-y-4 ${
+                activeGateway === 'cashfree'
+                  ? 'border-[#0D9488]/50 ring-2 ring-[#0D9488]/15'
+                  : 'border-[#141624]/10'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-base font-extrabold text-[#141624]">Cashfree</h3>
+                  <p className="text-[11px] text-[#4E5369]">App ID &amp; Secret Key</p>
+                </div>
+                {activeGateway === 'cashfree' ? (
+                  <span className="min-h-[34px] px-3 rounded-lg bg-[#0D9488] text-white text-xs font-bold inline-flex items-center">
+                    ON
+                  </span>
+                ) : (
                   <button
                     type="button"
-                    onClick={() => setShowCashfreeSecret((v) => !v)}
-                    aria-label={showCashfreeSecret ? 'Hide Cashfree secret key' : 'Show Cashfree secret key'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#737890] hover:text-[#141624] cursor-pointer"
+                    disabled={savingPayments}
+                    onClick={() => void handleSavePaymentSettings('cashfree')}
+                    className="min-h-[34px] px-3 rounded-lg bg-[#F8F9FC] border border-[#141624]/15 hover:border-[#0D9488] hover:text-[#0D9488] text-[#141624] text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
                   >
-                    {showCashfreeSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    Turn ON
                   </button>
+                )}
+              </div>
+
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <label htmlFor="cf-app-id" className="block text-xs font-semibold text-[#141624]">
+                    Cashfree App ID
+                  </label>
+                  <input
+                    id="cf-app-id"
+                    type="text"
+                    maxLength={120}
+                    placeholder="Enter App ID"
+                    value={cashfreeAppId}
+                    onChange={(e) => setCashfreeAppId(e.target.value)}
+                    className="w-full min-h-[40px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3 text-sm font-mono"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="cf-secret-key" className="block text-xs font-semibold text-[#141624]">
+                    Cashfree Secret Key
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="cf-secret-key"
+                      type={showCashfreeSecret ? 'text' : 'password'}
+                      maxLength={160}
+                      placeholder="cfsk_ma_prod_..."
+                      value={cashfreeSecretKey}
+                      onChange={(e) => setCashfreeSecretKey(e.target.value)}
+                      className="w-full min-h-[40px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] pl-3 pr-10 text-sm font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCashfreeSecret((v) => !v)}
+                      aria-label={showCashfreeSecret ? 'Hide Cashfree secret key' : 'Show Cashfree secret key'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#737890] hover:text-[#141624] cursor-pointer"
+                    >
+                      {showCashfreeSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="cf-mode" className="block text-xs font-semibold text-[#141624]">
+                    Mode
+                  </label>
+                  <select
+                    id="cf-mode"
+                    value={cashfreeMode}
+                    onChange={(e) =>
+                      setCashfreeMode(e.target.value === 'sandbox' ? 'sandbox' : 'production')
+                    }
+                    className="w-full min-h-[40px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3 text-sm"
+                  >
+                    <option value="production">Live Production</option>
+                    <option value="sandbox">Sandbox / Test</option>
+                  </select>
                 </div>
               </div>
-
-              <div className="space-y-1">
-                <label htmlFor="cf-mode" className="block text-xs font-semibold text-[#141624]">
-                  Environment Mode
-                </label>
-                <select
-                  id="cf-mode"
-                  value={cashfreeMode}
-                  onChange={(e) =>
-                    setCashfreeMode(e.target.value === 'sandbox' ? 'sandbox' : 'production')
-                  }
-                  className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
-                >
-                  <option value="production">Live Production</option>
-                  <option value="sandbox">Sandbox / Test</option>
-                </select>
-              </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <p className="text-[11px] text-[#4E5369]">
-                Secret Key is stored inside the admin-only collection and never exposed to users. For cold-start reliability on Vercel, you can also set <span className="font-mono">CASHFREE_APP_ID</span>, <span className="font-mono">CASHFREE_SECRET_KEY</span> &amp; <span className="font-mono">CASHFREE_MODE</span>.
-              </p>
-              <button
-                type="button"
-                disabled={savingPayments}
-                onClick={() =>
-                  void handleSavePaymentSettings(activeGateway === 'cashfree' ? 'none' : 'cashfree')
-                }
-                className={`min-h-[42px] px-5 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60 ${
-                  activeGateway === 'cashfree'
-                    ? 'bg-[#DC2626] hover:bg-[#B91C1C] text-white'
-                    : 'bg-[#0D9488] hover:bg-[#0F766E] text-white'
-                }`}
-              >
-                {savingPayments
-                  ? 'Saving…'
-                  : activeGateway === 'cashfree'
-                  ? 'Deactivate Cashfree'
-                  : 'Save & Activate Cashfree'}
-              </button>
-            </div>
-          </div>
-
-          {/* Razorpay & PayU Credential Cards */}
-          <div className="grid lg:grid-cols-2 gap-6">
             {/* Razorpay Config */}
-            <div className="bg-white rounded-2xl border border-[#141624]/10 p-5 sm:p-6 space-y-4">
-              <div className="flex items-center justify-between gap-3">
+            <div
+              className={`bg-white rounded-2xl border p-5 space-y-4 ${
+                activeGateway === 'razorpay'
+                  ? 'border-[#0D9488]/50 ring-2 ring-[#0D9488]/15'
+                  : 'border-[#141624]/10'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
                 <div>
-                  <h3 className="font-display text-base font-extrabold text-[#141624]">
-                    Razorpay Settings
-                  </h3>
-                  <p className="text-xs text-[#4E5369]">
-                    Add your Key ID &amp; Key Secret from Razorpay Dashboard
-                  </p>
+                  <h3 className="font-display text-base font-extrabold text-[#141624]">Razorpay</h3>
+                  <p className="text-[11px] text-[#4E5369]">Key ID &amp; Key Secret</p>
                 </div>
-                <button
-                  type="button"
-                  disabled={savingPayments}
-                  onClick={() => void handleSavePaymentSettings(activeGateway === 'razorpay' ? 'none' : 'razorpay')}
-                  className={`min-h-[36px] px-3 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
-                    activeGateway === 'razorpay'
-                      ? 'bg-[#0D9488] text-white'
-                      : 'bg-[#F8F9FC] border border-[#141624]/12 text-[#141624] hover:border-[#3730A3]'
-                  }`}
-                >
-                  {activeGateway === 'razorpay' ? 'Active (ON)' : 'Turn ON'}
-                </button>
+                {activeGateway === 'razorpay' ? (
+                  <span className="min-h-[34px] px-3 rounded-lg bg-[#0D9488] text-white text-xs font-bold inline-flex items-center">
+                    ON
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={savingPayments}
+                    onClick={() => void handleSavePaymentSettings('razorpay')}
+                    className="min-h-[34px] px-3 rounded-lg bg-[#F8F9FC] border border-[#141624]/15 hover:border-[#0D9488] hover:text-[#0D9488] text-[#141624] text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                  >
+                    Turn ON
+                  </button>
+                )}
               </div>
 
               <div className="space-y-3">
@@ -2306,28 +2335,32 @@ export function AdminPanel() {
             </div>
 
             {/* PayU Config */}
-            <div className="bg-white rounded-2xl border border-[#141624]/10 p-5 sm:p-6 space-y-4">
-              <div className="flex items-center justify-between gap-3">
+            <div
+              className={`bg-white rounded-2xl border p-5 space-y-4 ${
+                activeGateway === 'payu'
+                  ? 'border-[#0D9488]/50 ring-2 ring-[#0D9488]/15'
+                  : 'border-[#141624]/10'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
                 <div>
-                  <h3 className="font-display text-base font-extrabold text-[#141624]">
-                    PayU Settings
-                  </h3>
-                  <p className="text-xs text-[#4E5369]">
-                    Add Merchant Key &amp; Salt from PayU Dashboard
-                  </p>
+                  <h3 className="font-display text-base font-extrabold text-[#141624]">PayU</h3>
+                  <p className="text-[11px] text-[#4E5369]">Merchant Key &amp; Salt</p>
                 </div>
-                <button
-                  type="button"
-                  disabled={savingPayments}
-                  onClick={() => void handleSavePaymentSettings(activeGateway === 'payu' ? 'none' : 'payu')}
-                  className={`min-h-[36px] px-3 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
-                    activeGateway === 'payu'
-                      ? 'bg-[#0D9488] text-white'
-                      : 'bg-[#F8F9FC] border border-[#141624]/12 text-[#141624] hover:border-[#3730A3]'
-                  }`}
-                >
-                  {activeGateway === 'payu' ? 'Active (ON)' : 'Turn ON'}
-                </button>
+                {activeGateway === 'payu' ? (
+                  <span className="min-h-[34px] px-3 rounded-lg bg-[#0D9488] text-white text-xs font-bold inline-flex items-center">
+                    ON
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={savingPayments}
+                    onClick={() => void handleSavePaymentSettings('payu')}
+                    className="min-h-[34px] px-3 rounded-lg bg-[#F8F9FC] border border-[#141624]/15 hover:border-[#0D9488] hover:text-[#0D9488] text-[#141624] text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                  >
+                    Turn ON
+                  </button>
+                )}
               </div>
 
               <div className="space-y-3">
@@ -2399,7 +2432,7 @@ export function AdminPanel() {
               onClick={() => void handleSavePaymentSettings()}
               className="min-h-[44px] px-6 rounded-xl bg-[#3730A3] hover:bg-[#312E81] disabled:opacity-60 text-white text-sm font-bold cursor-pointer whitespace-nowrap shrink-0"
             >
-              {savingPayments ? 'Saving…' : 'Save Payment Settings'}
+              {savingPayments ? 'Saving…' : 'Save All Keys'}
             </button>
           </div>
         </div>

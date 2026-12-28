@@ -80,6 +80,7 @@ interface FirebaseContextValue {
   featureVideos: FeatureVideosSettings;
   setFeatureVideosLocal: (next: Omit<FeatureVideosSettings, 'updatedAt'>) => void;
   paymentSettings: PaymentSettingsPublic;
+  setPaymentSettingsLocal: (next: Omit<PaymentSettingsPublic, 'updatedAt'>) => void;
   referralSettings: ReferralSettingsPublic;
   setReferralSettingsLocal: (next: Omit<ReferralSettingsPublic, 'updatedAt'>) => void;
   capturedRefCode: string;
@@ -1077,6 +1078,16 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const setPaymentSettingsLocal = useCallback((next: Omit<PaymentSettingsPublic, 'updatedAt'>) => {
+    const merged: PaymentSettingsPublic = { ...next, updatedAt: null };
+    setPaymentSettings(merged);
+    try {
+      localStorage.setItem('mf_pay_pub_cache_v1', JSON.stringify({ ts: Date.now(), data: merged }));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   const value = useMemo<FirebaseContextValue>(
     () => ({
       user,
@@ -1091,6 +1102,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       featureVideos,
       setFeatureVideosLocal,
       paymentSettings,
+      setPaymentSettingsLocal,
       referralSettings,
       setReferralSettingsLocal,
       capturedRefCode,
@@ -1126,6 +1138,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       featureVideos,
       setFeatureVideosLocal,
       paymentSettings,
+      setPaymentSettingsLocal,
       referralSettings,
       setReferralSettingsLocal,
       capturedRefCode,
