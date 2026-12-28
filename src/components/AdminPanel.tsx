@@ -680,6 +680,15 @@ export function AdminPanel() {
         planName: order.planName,
         amountInr: order.priceInr,
         orderId: order.id,
+        paymentId: order.paymentRef || undefined,
+        gateway:
+          order.paymentGateway === 'razorpay'
+            ? 'Razorpay'
+            : order.paymentGateway === 'cashfree'
+            ? 'Cashfree'
+            : order.paymentGateway === 'payu'
+            ? 'PayU'
+            : 'Manual / UPI Approved',
       });
 
       flash(
@@ -753,6 +762,7 @@ export function AdminPanel() {
     amountInr?: number;
     orderId?: string;
     paymentId?: string;
+    gateway?: string;
   }): Promise<{ emailed: boolean; message?: string }> => {
     try {
       const idToken = await getIdToken(false);

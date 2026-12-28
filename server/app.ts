@@ -56,6 +56,7 @@ import {
   sendFirstVideoClaimAdminAlertViaResend,
   sendInboundForwardAlertToAdmin,
   sendPlanPurchaseEmailViaResend,
+  sendSaleDoneAdminAlertViaResend,
   sendSupportAdminAlertEmailViaResend,
   sendSupportAutoReplyEmailViaResend,
   sendTrialCreditCongratsEmailViaResend,
@@ -888,6 +889,7 @@ export function createApiApp(): express.Express {
         amountInr: z.number().min(0).max(10_000_000).optional(),
         orderId: z.string().trim().max(120).optional(),
         paymentId: z.string().trim().max(120).optional(),
+        gateway: z.string().trim().max(40).optional(),
         appUrl: z.string().trim().max(200).optional(),
       })
       .safeParse(req.body);
@@ -924,6 +926,20 @@ export function createApiApp(): express.Express {
             isBonusTrial: parsed.data.kind === 'trial',
             appUrl: resolvedAppUrl,
           });
+
+    if (parsed.data.kind === 'plan' && (parsed.data.amountInr ?? 0) > 0) {
+      await sendSaleDoneAdminAlertViaResend({
+        userName: parsed.data.toName,
+        userEmail: parsed.data.toEmail,
+        planName: parsed.data.planName || 'Pro Plan',
+        creditsGranted: parsed.data.creditsAdded,
+        amountInr: parsed.data.amountInr ?? 0,
+        gateway: parsed.data.gateway || 'Manual / UPI Approved',
+        paymentId: parsed.data.paymentId,
+        orderId: parsed.data.orderId,
+        appUrl: resolvedAppUrl,
+      }).catch(() => {});
+    }
 
     if (!sent.ok) {
       res.status(sent.notConfigured ? 503 : 502).json({
@@ -1546,22 +1562,43 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    // Best-effort branded order confirmation email via Resend (active automatically once API key is configured)
+    // Best-effort buyer confirmation + admin "Congratulations! Sale Done" email via Resend
+    // Awaited with allSettled so Vercel serverless doesn't freeze before Resend receives the request.
     const emailCfg = getEffectiveEmailConfig();
-    if (userCheck.email && emailCfg.apiKey) {
+    if (emailCfg.apiKey) {
       const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
       const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
-      const appUrl = rawHost ? `${proto}://${rawHost}` : 'https://motionfly-ten.vercel.app';
-      void sendPlanPurchaseEmailViaResend({
-        to: userCheck.email,
-        userName: userCheck.name || 'Creator',
-        planName: verified.plan.name,
-        creditsAdded: verified.plan.videoCredits,
-        amountInr: verified.plan.priceInr,
-        paymentId: verified.paymentId,
-        orderId: verified.orderId,
-        appUrl,
-      }).catch(() => {});
+      const safeProto = proto === 'http' || proto === 'https' ? proto : 'https';
+      const appUrl =
+        rawHost && /^[a-z0-9.-]+(?::\d+)?$/i.test(rawHost) ? `${safeProto}://${rawHost}` : DEFAULT_APP_URL;
+      const mailTasks: Promise<unknown>[] = [
+        sendSaleDoneAdminAlertViaResend({
+          userName: userCheck.name || userCheck.email?.split('@')[0] || 'Creator',
+          userEmail: userCheck.email || '',
+          planName: verified.plan.name,
+          creditsGranted: verified.plan.videoCredits,
+          amountInr: verified.plan.priceInr,
+          gateway: 'Razorpay',
+          paymentId: verified.paymentId,
+          orderId: verified.orderId,
+          appUrl,
+        }),
+      ];
+      if (userCheck.email) {
+        mailTasks.push(
+          sendPlanPurchaseEmailViaResend({
+            to: userCheck.email,
+            userName: userCheck.name || 'Creator',
+            planName: verified.plan.name,
+            creditsAdded: verified.plan.videoCredits,
+            amountInr: verified.plan.priceInr,
+            paymentId: verified.paymentId,
+            orderId: verified.orderId,
+            appUrl,
+          })
+        );
+      }
+      await Promise.allSettled(mailTasks);
     }
 
     res.json({
@@ -1677,21 +1714,42 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    // Best-effort buyer confirmation + admin "Congratulations! Sale Done" email via Resend
     const emailCfg = getEffectiveEmailConfig();
-    if (userCheck.email && emailCfg.apiKey) {
+    if (emailCfg.apiKey) {
       const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
       const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
-      const appUrl = rawHost ? `${proto}://${rawHost}` : 'https://motionflyai.com';
-      void sendPlanPurchaseEmailViaResend({
-        to: userCheck.email,
-        userName: userCheck.name || 'Creator',
-        planName: verified.plan.name,
-        creditsAdded: verified.plan.videoCredits,
-        amountInr: verified.plan.priceInr,
-        paymentId: verified.paymentId,
-        orderId: verified.orderId,
-        appUrl,
-      }).catch(() => {});
+      const safeProto = proto === 'http' || proto === 'https' ? proto : 'https';
+      const appUrl =
+        rawHost && /^[a-z0-9.-]+(?::\d+)?$/i.test(rawHost) ? `${safeProto}://${rawHost}` : DEFAULT_APP_URL;
+      const mailTasks: Promise<unknown>[] = [
+        sendSaleDoneAdminAlertViaResend({
+          userName: userCheck.name || userCheck.email?.split('@')[0] || 'Creator',
+          userEmail: userCheck.email || '',
+          planName: verified.plan.name,
+          creditsGranted: verified.plan.videoCredits,
+          amountInr: verified.plan.priceInr,
+          gateway: 'Cashfree',
+          paymentId: verified.paymentId,
+          orderId: verified.orderId,
+          appUrl,
+        }),
+      ];
+      if (userCheck.email) {
+        mailTasks.push(
+          sendPlanPurchaseEmailViaResend({
+            to: userCheck.email,
+            userName: userCheck.name || 'Creator',
+            planName: verified.plan.name,
+            creditsAdded: verified.plan.videoCredits,
+            amountInr: verified.plan.priceInr,
+            paymentId: verified.paymentId,
+            orderId: verified.orderId,
+            appUrl,
+          })
+        );
+      }
+      await Promise.allSettled(mailTasks);
     }
 
     res.json({

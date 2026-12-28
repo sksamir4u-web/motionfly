@@ -670,6 +670,151 @@ export async function sendPlanPurchaseEmailViaResend(params: {
   });
 }
 
+// 1b. Automated Admin Celebratory Alert: "Congratulations! Sale Done" (sent to motionflyai@gmail.com)
+export function buildSaleDoneAdminEmailHtml(params: {
+  userName: string;
+  userEmail: string;
+  planName: string;
+  creditsGranted: number;
+  amountInr: number;
+  gateway: string;
+  paymentId?: string;
+  orderId?: string;
+  appUrl: string;
+}): string {
+  const safeName = escapeHtml(params.userName || 'Creator');
+  const safeEmail = escapeHtml(params.userEmail || 'Unknown email');
+  const safePlan = escapeHtml(params.planName || 'Pro Plan');
+  const safeCredits = Math.max(1, Math.round(params.creditsGranted || 1));
+  const safeAmount = Math.max(0, Math.round(params.amountInr || 0));
+  const safeGateway = escapeHtml(params.gateway || 'Online Payment');
+  const baseHref = (sanitizeWebsiteHref(params.appUrl) || DEFAULT_APP_URL).replace(/\/+$/, '');
+  const adminHref = `${baseHref}/arman`;
+  const saleTimeIst = new Date().toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+
+  const rows: string[] = [
+    `<tr><td style="padding:8px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Customer</td><td style="padding:8px 0;color:#111827;font-size:13px;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">${safeName}</td></tr>`,
+    `<tr><td style="padding:8px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Email</td><td style="padding:8px 0;color:#3730A3;font-size:13px;font-weight:600;text-align:right;border-bottom:1px solid #f1f5f9;"><a href="mailto:${safeEmail}" style="color:#3730A3;text-decoration:none;">${safeEmail}</a></td></tr>`,
+    `<tr><td style="padding:8px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Plan Purchased</td><td style="padding:8px 0;color:#111827;font-size:13px;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">${safePlan}</td></tr>`,
+    `<tr><td style="padding:8px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Credits Granted</td><td style="padding:8px 0;color:#0D9488;font-size:13px;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">+${safeCredits} Full HD Video${safeCredits === 1 ? '' : 's'}</td></tr>`,
+    `<tr><td style="padding:8px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Payment Gateway</td><td style="padding:8px 0;color:#111827;font-size:13px;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">${safeGateway}</td></tr>`,
+    `<tr><td style="padding:8px 0;color:#64748b;font-size:13px;${params.paymentId || params.orderId ? 'border-bottom:1px solid #f1f5f9;' : ''}">Sale Time (IST)</td><td style="padding:8px 0;color:#334155;font-size:12.5px;font-weight:600;text-align:right;${params.paymentId || params.orderId ? 'border-bottom:1px solid #f1f5f9;' : ''}">${escapeHtml(saleTimeIst)}</td></tr>`,
+  ];
+
+  if (params.paymentId) {
+    rows.push(
+      `<tr><td style="padding:8px 0;color:#64748b;font-size:13px;${params.orderId ? 'border-bottom:1px solid #f1f5f9;' : ''}">Payment ID</td><td style="padding:8px 0;color:#334155;font-size:12px;font-family:monospace;text-align:right;${params.orderId ? 'border-bottom:1px solid #f1f5f9;' : ''}">${escapeHtml(params.paymentId)}</td></tr>`
+    );
+  }
+  if (params.orderId) {
+    rows.push(
+      `<tr><td style="padding:8px 0;color:#64748b;font-size:13px;">Order ID</td><td style="padding:8px 0;color:#334155;font-size:12px;font-family:monospace;text-align:right;">${escapeHtml(params.orderId)}</td></tr>`
+    );
+  }
+
+  const bodyHtml = `
+    <div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:14px;padding:22px 20px;text-align:center;margin-bottom:20px;">
+      <div style="font-size:11.5px;font-weight:800;text-transform:uppercase;letter-spacing:0.9px;color:#047857;margin-bottom:6px;">
+        Congratulations · New Sale Completed
+      </div>
+      <div style="font-size:38px;font-weight:800;color:#065F46;line-height:1.1;">
+        ₹${safeAmount}
+      </div>
+      <div style="font-size:13.5px;font-weight:600;color:#047857;margin-top:8px;">
+        ${safePlan} · +${safeCredits} Video Credit${safeCredits === 1 ? '' : 's'}
+      </div>
+    </div>
+
+    <p style="margin:0 0 16px;font-size:14.5px;line-height:1.6;color:#1e293b;">
+      <strong>Badhai ho!</strong> Ek naya customer <strong>${safeName}</strong> ne MotionFly AI par <strong>${safePlan}</strong> purchase kar liya hai. Payment verify ho chuka hai aur user ke credits active hain.
+    </p>
+
+    <table cellpadding="0" cellspacing="0" border="0" width="100%" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:6px 16px;margin-bottom:22px;">
+      ${rows.join('')}
+    </table>
+
+    <div style="text-align:center;margin:8px 0 4px;">
+      <a href="${escapeHtml(adminHref)}" style="display:inline-block;background:#047857;color:#ffffff;text-decoration:none;font-size:14.5px;font-weight:700;padding:13px 30px;border-radius:10px;">
+        View Order in Admin Panel →
+      </a>
+    </div>
+  `;
+
+  return wrapMotionFlyEmailTemplate({
+    badge: 'Sale Done',
+    title: 'Congratulations! Sale Done',
+    subtitle: `₹${safeAmount} received from ${params.userName || 'Creator'} for ${params.planName || 'Pro Plan'}.`,
+    bodyHtml,
+    signatureHtml: '',
+  });
+}
+
+export async function sendSaleDoneAdminAlertViaResend(params: {
+  userName: string;
+  userEmail: string;
+  planName: string;
+  creditsGranted: number;
+  amountInr: number;
+  gateway: string;
+  paymentId?: string;
+  orderId?: string;
+  appUrl?: string;
+}): Promise<{ ok: boolean; id?: string; error?: string; notConfigured?: boolean }> {
+  const cfg = getEffectiveEmailConfig();
+  const updatesFrom = (cfg.updatesFromEmail || NO_REPLY_EMAIL).trim();
+  const adminRecipient = getAdminAlertEmail();
+  if (!cfg.apiKey || !updatesFrom || !adminRecipient) {
+    return { ok: false, notConfigured: true, error: 'Resend API key is not configured yet.' };
+  }
+
+  const appUrl = (sanitizeWebsiteHref(params.appUrl || '') || DEFAULT_APP_URL).replace(/\/+$/, '');
+  const safeAmount = Math.max(0, Math.round(params.amountInr || 0));
+  const safeCredits = Math.max(1, Math.round(params.creditsGranted || 1));
+  const safeName = (params.userName || params.userEmail || 'Creator').trim().slice(0, 80);
+  const safePlan = (params.planName || 'Pro Plan').trim().slice(0, 60);
+  const safeGateway = (params.gateway || 'Online Payment').trim().slice(0, 40);
+
+  const textBody =
+    `Congratulations! Sale Done — MotionFly AI\n\n` +
+    `Amount: ₹${safeAmount}\n` +
+    `Plan: ${safePlan} (+${safeCredits} video credits)\n` +
+    `Customer: ${safeName} (${params.userEmail || 'Unknown email'})\n` +
+    `Gateway: ${safeGateway}\n` +
+    (params.paymentId ? `Payment ID: ${params.paymentId}\n` : '') +
+    (params.orderId ? `Order ID: ${params.orderId}\n` : '') +
+    `\nOpen Admin Panel: ${appUrl}/arman`;
+
+  return sendEmailViaResend({
+    to: adminRecipient,
+    subject: `Congratulations! Sale Done — ₹${safeAmount} (${safePlan}) from ${safeName.slice(0, 40)}`.slice(0, 220),
+    bodyText: textBody,
+    html: buildSaleDoneAdminEmailHtml({
+      userName: safeName,
+      userEmail: params.userEmail,
+      planName: safePlan,
+      creditsGranted: safeCredits,
+      amountInr: safeAmount,
+      gateway: safeGateway,
+      paymentId: params.paymentId,
+      orderId: params.orderId,
+      appUrl,
+    }),
+    overrideFrom: updatesFrom,
+    overrideFromName: cfg.updatesFromName || 'MotionFly AI',
+    replyTo: params.userEmail && params.userEmail.includes('@') ? params.userEmail : SUPPORT_EMAIL,
+    attachSignature: false,
+    isAutomated: true,
+  });
+}
+
 // 2. Automated Branded Email: Credits Added by Admin (or Bonus Trial Approved)
 export function buildTrialCongratsEmailHtml(params: {
   userName: string;
