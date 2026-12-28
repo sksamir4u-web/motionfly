@@ -484,12 +484,24 @@ export function MyProfileView({
           <p className="font-display text-xl font-extrabold text-[#141624] mt-1">
             {profile.role === 'admin'
               ? 'Admin Access'
+              : profile.proSource === 'admin_grant' && profile.hasPaidPlan
+              ? 'Pro Activated'
               : profile.hasPaidPlan
               ? '₹9/Video Pack'
               : profile.planId === 'free' || profile.freeVideoUsed || profile.totalVideosCreated > 0
               ? 'Old Free Account'
               : 'No Active Plan'}
           </p>
+          {profile.proExpiresAt && typeof profile.proExpiresAt.toMillis === 'function' && (
+            <p
+              className={`text-[11px] mt-1 font-medium ${
+                profile.proExpiresAt.toMillis() < Date.now() ? 'text-[#B91C1C]' : 'text-[#059669]'
+              }`}
+            >
+              {profile.proExpiresAt.toMillis() < Date.now() ? 'Expired ' : 'Valid till '}
+              {formatTimestamp(profile.proExpiresAt)}
+            </p>
+          )}
         </div>
         <div className="bg-white rounded-2xl border border-[#141624]/10 p-4">
           <p className="text-xs text-[#4E5369]">Credits Left</p>

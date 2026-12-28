@@ -29,8 +29,10 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
+  writeBatch,
   runTransaction,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -52,6 +54,7 @@ import {
   generateReferralCode,
   type FeatureVideosSettings,
   type PaymentSettingsPublic,
+  type PreApprovedProGrant,
   type ReferralSettingsPublic,
   type SampleVideo,
   type SubscriptionPlan,
@@ -463,18 +466,63 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
 
     const work = (async (): Promise<UserProfile | null> => {
       const ref = doc(db, 'users', firebaseUser.uid);
-      const isBootstrapAdmin =
-        (firebaseUser.email || '').toLowerCase() === ADMIN_BOOTSTRAP_EMAIL.toLowerCase();
+      const emailLower = (firebaseUser.email || '').trim().toLowerCase();
+      const isValidEmailKey =
+        emailLower.length >= 3 &&
+        emailLower.length <= 120 &&
+        /^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/.test(emailLower);
+      const isBootstrapAdmin = emailLower === ADMIN_BOOTSTRAP_EMAIL.toLowerCase();
 
       try {
         await firebaseUser.getIdToken().catch(() => {});
-        const existingSnap = await getDoc(ref).catch(() => null);
+        const [existingSnap, grantSnap] = await Promise.all([
+          getDoc(ref).catch(() => null),
+          isValidEmailKey
+            ? getDoc(doc(db, 'preApprovedPro', emailLower)).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+
+        const rawGrant = grantSnap?.exists() ? (grantSnap.data() as PreApprovedProGrant) : null;
+        const activeGrant = rawGrant && rawGrant.status === 'active' ? rawGrant : null;
+
         if (existingSnap?.exists()) {
-          return existingSnap.data() as UserProfile;
+          const existingProfile = existingSnap.data() as UserProfile;
+          // If admin pre-approved an extra Pro grant for this email, claim it atomically right now
+          if (activeGrant) {
+            try {
+              const grantCredits = Math.max(1, Math.min(10000, Math.round(activeGrant.credits || 45)));
+              const grantDays = Math.max(1, Math.min(365, Math.round(activeGrant.durationDays || 30)));
+              const currentCredits =
+                typeof existingProfile.creditsRemaining === 'number'
+                  ? existingProfile.creditsRemaining
+                  : 0;
+              const batch = writeBatch(db);
+              batch.update(ref, {
+                planId: activeGrant.planId || 'pack45',
+                creditsRemaining: currentCredits + grantCredits,
+                hasPaidPlan: true,
+                proSource: 'admin_grant',
+                proExpiresAt: Timestamp.fromMillis(Date.now() + grantDays * 86400000),
+                updatedAt: serverTimestamp(),
+              });
+              batch.update(doc(db, 'preApprovedPro', emailLower), {
+                status: 'claimed',
+                claimedByUid: firebaseUser.uid,
+                claimedAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              await batch.commit();
+              const updated = await getDoc(ref).catch(() => null);
+              if (updated?.exists()) return updated.data() as UserProfile;
+            } catch (claimErr) {
+              console.warn('Pre-approved Pro claim on existing user skipped:', claimErr);
+            }
+          }
+          return existingProfile;
         }
 
-        // PAY-FIRST GATE: Never auto-create unpaid regular user accounts on login/signup!
-        if (!createIfMissing && !isBootstrapAdmin) {
+        // PAY-FIRST GATE: Allow auto-signup ONLY if checkout is creating, bootstrap admin, OR email has active admin Pro grant
+        if (!createIfMissing && !isBootstrapAdmin && !activeGrant) {
           return null;
         }
 
@@ -482,28 +530,53 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
           .trim()
           .slice(0, 80);
         const refCode = generateReferralCode(firebaseUser.uid);
+
+        const grantCredits = activeGrant
+          ? Math.max(1, Math.min(10000, Math.round(activeGrant.credits || 45)))
+          : 0;
+        const grantDays = activeGrant
+          ? Math.max(1, Math.min(365, Math.round(activeGrant.durationDays || 30)))
+          : 30;
+
         const newProfile: Record<string, unknown> = {
           uid: firebaseUser.uid,
           email: (firebaseUser.email || '').slice(0, 120),
           displayName: cleanName || 'Creator',
           role: isBootstrapAdmin ? 'admin' : 'user',
-          planId: 'pack45',
-          creditsRemaining: 0,
+          planId: activeGrant ? activeGrant.planId || 'pack45' : 'pack45',
+          creditsRemaining: activeGrant ? grantCredits : 0,
           freeVideoUsed: false,
           totalVideosCreated: 0,
           referralCode: refCode,
           walletBalanceInr: 0,
           totalReferralEarningsInr: 0,
           totalReferrals: 0,
-          hasPaidPlan: isBootstrapAdmin,
+          hasPaidPlan: isBootstrapAdmin || Boolean(activeGrant),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
+        if (activeGrant) {
+          newProfile.proSource = 'admin_grant';
+          newProfile.proExpiresAt = Timestamp.fromMillis(Date.now() + grantDays * 86400000);
+        }
         if (firebaseUser.photoURL && firebaseUser.photoURL.length <= 600) {
           newProfile.photoURL = firebaseUser.photoURL;
         }
 
-        await setDoc(ref, newProfile);
+        if (activeGrant) {
+          const batch = writeBatch(db);
+          batch.set(ref, newProfile);
+          batch.update(doc(db, 'preApprovedPro', emailLower), {
+            status: 'claimed',
+            claimedByUid: firebaseUser.uid,
+            claimedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+        } else {
+          await setDoc(ref, newProfile);
+        }
+
         await setDoc(doc(db, 'referralCodes', refCode), {
           code: refCode,
           ownerUid: firebaseUser.uid,
@@ -938,6 +1011,22 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
             currentTotal = typeof data.totalVideosCreated === 'number' ? Math.floor(data.totalVideosCreated) : 0;
             currentPlanId = typeof data.planId === 'string' && data.planId ? data.planId : 'pack45';
             wasFreeVideoUsed = Boolean(data.freeVideoUsed);
+
+            // Enforce 1-month / configured validity for admin-granted Pro accounts
+            if (
+              data.proSource === 'admin_grant' &&
+              data.proExpiresAt &&
+              typeof data.proExpiresAt.toMillis === 'function' &&
+              data.proExpiresAt.toMillis() < Date.now()
+            ) {
+              return {
+                saved: false,
+                creditsAfter: currentCredits,
+                planId: currentPlanId,
+                isFirstVideo: false,
+                error: 'Your Pro access validity has expired. Please upgrade to continue creating videos.',
+              };
+            }
           }
 
           if (currentCredits < 1) {

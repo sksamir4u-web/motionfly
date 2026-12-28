@@ -35,6 +35,23 @@ export interface UserProfile {
   totalReferralEarningsInr?: number;
   totalReferrals?: number;
   hasPaidPlan?: boolean;
+  proSource?: 'payment' | 'admin_grant';
+  proExpiresAt?: Timestamp | null;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface PreApprovedProGrant {
+  email: string;
+  planId: string;
+  planName: string;
+  credits: number;
+  durationDays: number;
+  note?: string;
+  status: 'active' | 'claimed' | 'revoked';
+  grantedBy: string;
+  claimedByUid?: string;
+  claimedAt?: Timestamp | null;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }

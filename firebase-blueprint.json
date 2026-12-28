@@ -25,6 +25,8 @@
         "creditsRemaining": { "type": "integer" },
         "freeVideoUsed": { "type": "boolean" },
         "totalVideosCreated": { "type": "integer" },
+        "proSource": { "type": "string", "enum": ["payment", "admin_grant"] },
+        "proExpiresAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -198,6 +200,26 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "userId", "userEmail", "userName", "note", "notificationsEnabled", "status", "userNotified", "congratsEmailed", "createdAt", "updatedAt"]
+    },
+    "PreApprovedPro": {
+      "title": "Pre-Approved Pro Grant",
+      "description": "Admin-granted email allowlist for automatic Pro plan activation (e.g., 45 videos, 30 days) on Google sign-in/signup.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 120, "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$" },
+        "planId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "planName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "credits": { "type": "integer" },
+        "durationDays": { "type": "integer" },
+        "note": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["active", "claimed", "revoked"] },
+        "grantedBy": { "type": "string", "format": "email", "maxLength": 120 },
+        "claimedByUid": { "type": "string", "maxLength": 128 },
+        "claimedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "planId", "planName", "credits", "durationDays", "status", "grantedBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -240,6 +262,10 @@
     "/trialRequests/{reqId}": {
       "schema": { "$ref": "#/entities/TrialRequest" },
       "description": "One-time user requests for 1 extra free trial video credit."
+    },
+    "/preApprovedPro/{emailKey}": {
+      "schema": { "$ref": "#/entities/PreApprovedPro" },
+      "description": "Admin-managed email allowlist for automatic Pro plan activation upon Google sign-in."
     }
   }
 }

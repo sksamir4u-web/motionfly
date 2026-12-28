@@ -1,5 +1,6 @@
 import {TrainDirector} from './TrainDirector.tsx';
 import { AdminGeoPricingCard } from './AdminGeoPricingCard.tsx';
+import { AdminPreApprovedProCard } from './AdminPreApprovedProCard.tsx';
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -1702,6 +1703,12 @@ export function AdminPanel() {
 
       {tab === 'users' && (
         <div className="space-y-4">
+          <AdminPreApprovedProCard
+            users={users}
+            isAdmin={isAdmin}
+            adminEmail={user?.email || ADMIN_BOOTSTRAP_EMAIL}
+          />
+
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-1.5">
               {(
@@ -1799,6 +1806,8 @@ export function AdminPanel() {
                     const badgeLabel =
                       userTier === 'admin'
                         ? 'Admin'
+                        : u.proSource === 'admin_grant' && u.hasPaidPlan
+                        ? 'Pro (Granted)'
                         : userTier === 'paid'
                         ? 'Paid ₹399'
                         : userTier === 'legacy_free'
@@ -1849,9 +1858,21 @@ export function AdminPanel() {
                               />
                             </div>
                           ) : (
-                            <span className={`text-xs font-bold px-2.5 py-1 rounded-full whitespace-nowrap ${badgeClass}`}>
-                              {badgeLabel}
-                            </span>
+                            <div className="space-y-0.5">
+                              <span className={`inline-block text-xs font-bold px-2.5 py-1 rounded-full whitespace-nowrap ${badgeClass}`}>
+                                {badgeLabel}
+                              </span>
+                              {u.proExpiresAt && typeof u.proExpiresAt.toMillis === 'function' && (
+                                <p
+                                  className={`text-[10px] font-medium whitespace-nowrap ${
+                                    u.proExpiresAt.toMillis() < Date.now() ? 'text-[#B91C1C]' : 'text-[#737890]'
+                                  }`}
+                                >
+                                  {u.proExpiresAt.toMillis() < Date.now() ? 'Expired ' : 'Till '}
+                                  {formatTimestamp(u.proExpiresAt)}
+                                </p>
+                              )}
+                            </div>
                           )}
                         </td>
                         <td className="py-3 px-4 tabular-nums">

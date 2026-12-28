@@ -13,6 +13,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidEmailKey(id) {
+      return id is string && id.size() >= 3 && id.size() <= 120 && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -59,7 +63,7 @@ service cloud.firestore {
           'creditsRemaining', 'freeVideoUsed', 'totalVideosCreated',
           'referralCode', 'referredByCode', 'referredByUid',
           'walletBalanceInr', 'totalReferralEarningsInr', 'totalReferrals',
-          'hasPaidPlan', 'createdAt', 'updatedAt'
+          'hasPaidPlan', 'proSource', 'proExpiresAt', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && data.email is string && data.email.size() <= 120
@@ -77,6 +81,32 @@ service cloud.firestore {
         && (!('totalReferralEarningsInr' in data) || (data.totalReferralEarningsInr is int && data.totalReferralEarningsInr >= 0 && data.totalReferralEarningsInr <= 10000000))
         && (!('totalReferrals' in data) || (data.totalReferrals is int && data.totalReferrals >= 0 && data.totalReferrals <= 100000))
         && (!('hasPaidPlan' in data) || data.hasPaidPlan is bool)
+        && (!('proSource' in data) || data.proSource in ['payment', 'admin_grant'])
+        && (!('proExpiresAt' in data) || data.proExpiresAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPreApprovedPro(data) {
+      return data.keys().hasAll([
+          'email', 'planId', 'planName', 'credits', 'durationDays',
+          'status', 'grantedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email', 'planId', 'planName', 'credits', 'durationDays',
+          'note', 'status', 'grantedBy', 'claimedByUid', 'claimedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidEmailKey(data.email)
+        && isValidId(data.planId)
+        && data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 40
+        && data.credits is int && data.credits >= 1 && data.credits <= 10000
+        && data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 365
+        && (!('note' in data) || (data.note is string && data.note.size() <= 160))
+        && data.status in ['active', 'claimed', 'revoked']
+        && data.grantedBy is string && data.grantedBy.size() <= 120
+        && (!('claimedByUid' in data) || (data.claimedByUid is string && data.claimedByUid.size() <= 128))
+        && (!('claimedAt' in data) || data.claimedAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -495,6 +525,21 @@ service cloud.firestore {
             incoming().hasPaidPlan == true
             && exists(/databases/$(database)/documents/plans/$(incoming().planId))
             && incoming().creditsRemaining == get(/databases/$(database)/documents/plans/$(incoming().planId)).data.videoCredits
+          ) ||
+          (
+            // Atomic first-time claim of an admin pre-approved Pro grant matching the verified Google email
+            ('email' in request.auth.token)
+            && exists(/databases/$(database)/documents/preApprovedPro/$(request.auth.token.email.lower()))
+            && get(/databases/$(database)/documents/preApprovedPro/$(request.auth.token.email.lower())).data.status == 'active'
+            && getAfter(/databases/$(database)/documents/preApprovedPro/$(request.auth.token.email.lower())).data.status == 'claimed'
+            && getAfter(/databases/$(database)/documents/preApprovedPro/$(request.auth.token.email.lower())).data.claimedByUid == request.auth.uid
+            && incoming().planId == get(/databases/$(database)/documents/preApprovedPro/$(request.auth.token.email.lower())).data.planId
+            && incoming().creditsRemaining == get(/databases/$(database)/documents/preApprovedPro/$(request.auth.token.email.lower())).data.credits
+            && incoming().hasPaidPlan == true
+            && incoming().proSource == 'admin_grant'
+            && ('proExpiresAt' in incoming())
+            && incoming().proExpiresAt > request.time
+            && incoming().proExpiresAt <= request.time + duration.value(get(/databases/$(database)/documents/preApprovedPro/$(request.auth.token.email.lower())).data.durationDays + 1, 'd')
           )
         );
       allow update: if isValidId(userId)
@@ -530,6 +575,22 @@ service cloud.firestore {
                 && ('walletBalanceInr' in existing())
                 && incoming().walletBalanceInr >= 0
                 && incoming().walletBalanceInr < existing().walletBalanceInr
+              ) ||
+              // Action 6: Owner atomically claims a single-use admin pre-approved Pro grant matching verified email
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['planId', 'creditsRemaining', 'hasPaidPlan', 'proSource', 'proExpiresAt', 'updatedAt'])
+                && ('email' in request.auth.token)
+                && exists(/databases/$(database)/documents/preApprovedPro/$(request.auth.token.email.lower()))
+                && get(/databases/$(database)/documents/preApprovedPro/$(request.auth.token.email.lower())).data.status == 'active'
+                && getAfter(/databases/$(database)/documents/preApprovedPro/$(request.auth.token.email.lower())).data.status == 'claimed'
+                && getAfter(/databases/$(database)/documents/preApprovedPro/$(request.auth.token.email.lower())).data.claimedByUid == request.auth.uid
+                && incoming().planId == get(/databases/$(database)/documents/preApprovedPro/$(request.auth.token.email.lower())).data.planId
+                && incoming().creditsRemaining == existing().creditsRemaining + get(/databases/$(database)/documents/preApprovedPro/$(request.auth.token.email.lower())).data.credits
+                && incoming().hasPaidPlan == true
+                && incoming().proSource == 'admin_grant'
+                && ('proExpiresAt' in incoming())
+                && incoming().proExpiresAt > request.time
+                && incoming().proExpiresAt <= request.time + duration.value(get(/databases/$(database)/documents/preApprovedPro/$(request.auth.token.email.lower())).data.durationDays + 1, 'd')
               )
             )
           ) ||
@@ -859,6 +920,39 @@ service cloud.firestore {
           )
         );
       allow delete: if isAdmin();
+    }
+    // ---- Pre-Approved Pro Email Grants (admin managed, single-use claim by matching verified email) ----
+    match /preApprovedPro/{emailKey} {
+      allow get: if isValidEmailKey(emailKey) && (
+        isAdmin() ||
+        (isVerified() && ('email' in request.auth.token) && request.auth.token.email.lower() == emailKey)
+      );
+      allow list: if isAdmin();
+      allow create: if isValidEmailKey(emailKey)
+        && isAdmin()
+        && isValidPreApprovedPro(incoming())
+        && incoming().email == emailKey
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidEmailKey(emailKey)
+        && isValidPreApprovedPro(incoming())
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isVerified()
+            && ('email' in request.auth.token)
+            && request.auth.token.email.lower() == emailKey
+            && existing().status == 'active'
+            && incoming().status == 'claimed'
+            && incoming().claimedByUid == request.auth.uid
+            && incoming().claimedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedByUid', 'claimedAt', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidEmailKey(emailKey) && isAdmin();
     }
   }
 }
