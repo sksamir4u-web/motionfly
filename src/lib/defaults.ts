@@ -143,7 +143,7 @@ export interface SubscriptionOrder {
   creditsGranted: number;
   status: 'pending' | 'active' | 'rejected' | 'cancelled';
   paymentNote?: string;
-  paymentGateway?: 'razorpay' | 'payu' | 'manual';
+  paymentGateway?: 'razorpay' | 'payu' | 'cashfree' | 'manual';
   paymentRef?: string;
   orderRef?: string;
   createdAt?: Timestamp | null;
@@ -186,7 +186,7 @@ export interface ContactMessage {
   createdAt?: Timestamp | null;
 }
 
-export type PaymentGatewayMode = 'none' | 'razorpay' | 'payu';
+export type PaymentGatewayMode = 'none' | 'razorpay' | 'payu' | 'cashfree';
 
 export interface PaymentSettingsPublic {
   activeGateway: PaymentGatewayMode;
@@ -195,6 +195,9 @@ export interface PaymentSettingsPublic {
   payuEnabled: boolean;
   payuMerchantKey: string;
   payuMode: 'test' | 'live';
+  cashfreeEnabled?: boolean;
+  cashfreeAppId?: string;
+  cashfreeMode?: 'sandbox' | 'production';
   updatedAt?: Timestamp | null;
 }
 
@@ -205,6 +208,9 @@ export const DEFAULT_PAYMENT_SETTINGS: Omit<PaymentSettingsPublic, 'updatedAt'> 
   payuEnabled: false,
   payuMerchantKey: '',
   payuMode: 'test',
+  cashfreeEnabled: false,
+  cashfreeAppId: '',
+  cashfreeMode: 'production',
 };
 
 export type SignatureLayout = 'side-by-side' | 'stacked' | 'minimal';

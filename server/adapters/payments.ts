@@ -17,6 +17,9 @@ export interface RuntimePaymentConfig {
   payuMerchantKey: string;
   payuMerchantSalt: string;
   payuMode: 'test' | 'live';
+  cashfreeAppId: string;
+  cashfreeSecretKey: string;
+  cashfreeMode: 'sandbox' | 'production';
 }
 
 let runtimePaymentConfig: Partial<RuntimePaymentConfig> = {};
@@ -62,16 +65,31 @@ export function setRuntimePaymentConfig(cfg: Partial<RuntimePaymentConfig>): voi
     payuMerchantKey: cfg.payuMerchantKey?.trim() || runtimePaymentConfig.payuMerchantKey || '',
     payuMerchantSalt: cfg.payuMerchantSalt?.trim() || runtimePaymentConfig.payuMerchantSalt || '',
     payuMode: cfg.payuMode === 'live' ? 'live' : runtimePaymentConfig.payuMode || 'test',
+    cashfreeAppId: cfg.cashfreeAppId?.trim() || runtimePaymentConfig.cashfreeAppId || '',
+    cashfreeSecretKey: cfg.cashfreeSecretKey?.trim() || runtimePaymentConfig.cashfreeSecretKey || '',
+    cashfreeMode:
+      cfg.cashfreeMode === 'production' || cfg.cashfreeMode === 'sandbox'
+        ? cfg.cashfreeMode
+        : runtimePaymentConfig.cashfreeMode || 'production',
   };
 }
 
 export function getEffectivePaymentConfig(): RuntimePaymentConfig {
+  const envCfMode = (process.env.CASHFREE_MODE || '').trim().toLowerCase();
   return {
     razorpayKeyId: (process.env.RAZORPAY_KEY_ID || runtimePaymentConfig.razorpayKeyId || '').trim(),
     razorpayKeySecret: (process.env.RAZORPAY_KEY_SECRET || runtimePaymentConfig.razorpayKeySecret || '').trim(),
     payuMerchantKey: (process.env.PAYU_MERCHANT_KEY || runtimePaymentConfig.payuMerchantKey || '').trim(),
     payuMerchantSalt: (process.env.PAYU_MERCHANT_SALT || runtimePaymentConfig.payuMerchantSalt || '').trim(),
     payuMode: runtimePaymentConfig.payuMode || 'test',
+    cashfreeAppId: (process.env.CASHFREE_APP_ID || runtimePaymentConfig.cashfreeAppId || '').trim(),
+    cashfreeSecretKey: (process.env.CASHFREE_SECRET_KEY || runtimePaymentConfig.cashfreeSecretKey || '').trim(),
+    cashfreeMode:
+      envCfMode === 'sandbox'
+        ? 'sandbox'
+        : envCfMode === 'production'
+        ? 'production'
+        : runtimePaymentConfig.cashfreeMode || 'production',
   };
 }
 
@@ -338,4 +356,256 @@ export function createPayUCheckoutParams(params: {
       hash,
     },
   };
+}
+
+// ---- Cashfree PG API v2023-08-01 ----
+const CASHFREE_API_VERSION = '2023-08-01';
+const consumedCashfreeOrders = new Set<string>();
+
+function getCashfreeBaseUrl(mode: 'sandbox' | 'production'): string {
+  return mode === 'sandbox' ? 'https://sandbox.cashfree.com/pg' : 'https://api.cashfree.com/pg';
+}
+
+export async function createCashfreeOrder(params: {
+  userId: string;
+  userName: string;
+  userEmail: string;
+  planId: string;
+  returnUrl: string;
+}): Promise<
+  | {
+      ok: true;
+      orderId: string;
+      paymentSessionId: string;
+      mode: 'sandbox' | 'production';
+      plan: ServerPlanEntry;
+    }
+  | { ok: false; code: string; message: string; httpStatus: number }
+> {
+  const plan = SERVER_PAID_PLAN_CATALOG[params.planId];
+  if (!plan) {
+    return { ok: false, code: 'INVALID_PLAN', message: 'Selected plan is not available.', httpStatus: 400 };
+  }
+  const cfg = getEffectivePaymentConfig();
+  if (!cfg.cashfreeAppId || !cfg.cashfreeSecretKey) {
+    return {
+      ok: false,
+      code: 'CASHFREE_NOT_CONFIGURED',
+      message:
+        'Cashfree App ID & Secret Key are not configured on the server yet. Save & Activate Cashfree inside Admin → Payments (or set CASHFREE_APP_ID & CASHFREE_SECRET_KEY in Vercel Env Vars).',
+      httpStatus: 503,
+    };
+  }
+
+  const shortUid = params.userId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 10) || 'usr';
+  const orderId = `cf_${shortUid}_${Date.now()}`.slice(0, 45);
+  const safeCustomerId = params.userId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'creator';
+  const safeName = (params.userName || 'Creator').replace(/[^\w\s.-]/g, '').trim().slice(0, 50) || 'Creator';
+  const safeEmail = params.userEmail.trim().slice(0, 100);
+
+  try {
+    const res = await fetch(`${getCashfreeBaseUrl(cfg.cashfreeMode)}/orders`, {
+      method: 'POST',
+      headers: {
+        'x-client-id': cfg.cashfreeAppId,
+        'x-client-secret': cfg.cashfreeSecretKey,
+        'x-api-version': CASHFREE_API_VERSION,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        order_id: orderId,
+        order_amount: plan.priceInr,
+        order_currency: 'INR',
+        customer_details: {
+          customer_id: safeCustomerId,
+          customer_name: safeName,
+          customer_email: safeEmail,
+          customer_phone: '9999999999',
+        },
+        order_meta: {
+          return_url: `${params.returnUrl}?cf_order_id={order_id}`,
+        },
+        order_note: `MotionFly AI ${plan.name} (${plan.videoCredits} videos)`,
+        order_tags: {
+          userId: params.userId.slice(0, 64),
+          planId: plan.id,
+          credits: String(plan.videoCredits),
+        },
+      }),
+    });
+
+    const data = (await res.json().catch(() => ({}))) as {
+      order_id?: string;
+      payment_session_id?: string;
+      message?: string;
+    };
+
+    if (!res.ok || !data.order_id || !data.payment_session_id) {
+      return {
+        ok: false,
+        code: 'CASHFREE_ORDER_FAILED',
+        message: data.message || 'Could not create Cashfree payment order. Check App ID, Secret Key & Mode.',
+        httpStatus: 502,
+      };
+    }
+
+    return {
+      ok: true,
+      orderId: data.order_id,
+      paymentSessionId: data.payment_session_id,
+      mode: cfg.cashfreeMode,
+      plan,
+    };
+  } catch {
+    return {
+      ok: false,
+      code: 'CASHFREE_NETWORK_ERROR',
+      message: 'Could not reach Cashfree servers. Please try again in a moment.',
+      httpStatus: 502,
+    };
+  }
+}
+
+export async function verifyCashfreeOrder(params: {
+  userId: string;
+  orderId: string;
+  planId: string;
+}): Promise<
+  | {
+      ok: true;
+      orderId: string;
+      paymentId: string;
+      plan: ServerPlanEntry;
+      verifiedAt: string;
+    }
+  | { ok: false; code: string; message: string; httpStatus: number }
+> {
+  const cfg = getEffectivePaymentConfig();
+  if (!cfg.cashfreeAppId || !cfg.cashfreeSecretKey) {
+    return {
+      ok: false,
+      code: 'CASHFREE_NOT_CONFIGURED',
+      message: 'Cashfree App ID & Secret Key are not configured on the server.',
+      httpStatus: 503,
+    };
+  }
+
+  if (consumedCashfreeOrders.has(params.orderId)) {
+    return {
+      ok: false,
+      code: 'ORDER_ALREADY_USED',
+      message: 'This Cashfree order has already been credited to an account.',
+      httpStatus: 409,
+    };
+  }
+
+  const baseUrl = getCashfreeBaseUrl(cfg.cashfreeMode);
+  const headers = {
+    'x-client-id': cfg.cashfreeAppId,
+    'x-client-secret': cfg.cashfreeSecretKey,
+    'x-api-version': CASHFREE_API_VERSION,
+  };
+
+  try {
+    const orderRes = await fetch(`${baseUrl}/orders/${encodeURIComponent(params.orderId)}`, { headers });
+    const order = (await orderRes.json().catch(() => ({}))) as {
+      order_id?: string;
+      order_status?: string;
+      order_amount?: number;
+      order_currency?: string;
+      order_tags?: Record<string, string>;
+      customer_details?: { customer_id?: string };
+      message?: string;
+    };
+
+    if (!orderRes.ok || !order.order_id) {
+      return {
+        ok: false,
+        code: 'CASHFREE_ORDER_LOOKUP_FAILED',
+        message: order.message || 'Could not verify Cashfree order status.',
+        httpStatus: 502,
+      };
+    }
+
+    const expectedOwner = order.order_tags?.userId;
+    const expectedCustId = params.userId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+    if (
+      (expectedOwner && expectedOwner !== params.userId) ||
+      (!expectedOwner && order.customer_details?.customer_id && order.customer_details.customer_id !== expectedCustId)
+    ) {
+      return {
+        ok: false,
+        code: 'ORDER_USER_MISMATCH',
+        message: 'This payment order belongs to a different account.',
+        httpStatus: 403,
+      };
+    }
+
+    const plan = SERVER_PAID_PLAN_CATALOG[order.order_tags?.planId || params.planId];
+    if (!plan) {
+      return { ok: false, code: 'INVALID_PLAN', message: 'Unknown plan.', httpStatus: 400 };
+    }
+
+    if (order.order_currency && order.order_currency !== 'INR') {
+      return { ok: false, code: 'CURRENCY_MISMATCH', message: 'Unexpected payment currency.', httpStatus: 400 };
+    }
+    if (typeof order.order_amount !== 'number' || Math.round(order.order_amount) !== Math.round(plan.priceInr)) {
+      return {
+        ok: false,
+        code: 'AMOUNT_MISMATCH',
+        message: 'Paid amount does not match the selected plan price.',
+        httpStatus: 400,
+      };
+    }
+    if (order.order_status !== 'PAID') {
+      return {
+        ok: false,
+        code: 'PAYMENT_NOT_PAID',
+        message: `Payment status is "${order.order_status || 'PENDING'}". If you paid, wait a few seconds and retry verification.`,
+        httpStatus: 402,
+      };
+    }
+
+    // Fetch exact Cashfree payment reference ID (cf_payment_id) when available
+    let paymentId = order.order_id;
+    try {
+      const payRes = await fetch(`${baseUrl}/orders/${encodeURIComponent(params.orderId)}/payments`, { headers });
+      if (payRes.ok) {
+        const payments = (await payRes.json().catch(() => [])) as Array<{
+          cf_payment_id?: string | number;
+          payment_status?: string;
+        }>;
+        const successPay = Array.isArray(payments)
+          ? payments.find((p) => p.payment_status === 'SUCCESS') || payments[0]
+          : undefined;
+        if (successPay?.cf_payment_id !== undefined && String(successPay.cf_payment_id).length >= 4) {
+          paymentId = String(successPay.cf_payment_id);
+        }
+      }
+    } catch {
+      // Order is already verified PAID above; fallback to order_id reference
+    }
+
+    while (consumedCashfreeOrders.size > MAX_CONSUMED_PAYMENTS) {
+      const oldest = consumedCashfreeOrders.values().next().value;
+      if (!oldest) break;
+      consumedCashfreeOrders.delete(oldest);
+    }
+    consumedCashfreeOrders.add(params.orderId);
+
+    return {
+      ok: true,
+      orderId: order.order_id,
+      paymentId,
+      plan,
+      verifiedAt: new Date().toISOString(),
+    };
+  } catch {
+    return {
+      ok: false,
+      code: 'CASHFREE_NETWORK_ERROR',
+      message: 'Could not reach Cashfree verification API. Please try again.',
+      httpStatus: 502,
+    };
+  }
 }

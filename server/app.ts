@@ -35,10 +35,12 @@ import {
   verifyFirebaseUserBearer,
 } from './adapters/cloudinary.ts';
 import {
+  createCashfreeOrder,
   createPayUCheckoutParams,
   createRazorpayOrder,
   getEffectivePaymentConfig,
   setRuntimePaymentConfig,
+  verifyCashfreeOrder,
   verifyRazorpayPayment,
 } from './adapters/payments.ts';
 import {
@@ -1460,6 +1462,9 @@ export function createApiApp(): express.Express {
         payuMerchantKey: z.string().max(120).optional(),
         payuMerchantSalt: z.string().max(160).optional(),
         payuMode: z.enum(['test', 'live']).optional(),
+        cashfreeAppId: z.string().max(120).optional(),
+        cashfreeSecretKey: z.string().max(160).optional(),
+        cashfreeMode: z.enum(['sandbox', 'production']).optional(),
       })
       .safeParse(req.body);
     if (!parsed.success) {
@@ -1472,6 +1477,7 @@ export function createApiApp(): express.Express {
       ok: true,
       razorpayReady: Boolean(effective.razorpayKeyId && effective.razorpayKeySecret),
       payuReady: Boolean(effective.payuMerchantKey && effective.payuMerchantSalt),
+      cashfreeReady: Boolean(effective.cashfreeAppId && effective.cashfreeSecretKey),
     });
   });
 
@@ -1603,6 +1609,102 @@ export function createApiApp(): express.Express {
       return;
     }
     res.json(init);
+  });
+
+  app.post('/api/payments/cashfree/create-order', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOrigin(req)) {
+      res.status(403).json({ ok: false, message: 'Same-origin request required.' });
+      return;
+    }
+    const userCheck = await verifyFirebaseUserBearer(req.headers.authorization);
+    if (!userCheck.ok || !userCheck.uid || !userCheck.email) {
+      res.status(401).json({ ok: false, message: userCheck.reason || 'Please sign in with Google first.' });
+      return;
+    }
+    const parsed = z.object({ planId: z.string().trim().min(1).max(40) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Please select a valid plan.' });
+      return;
+    }
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const returnUrl = `${proto}://${rawHost}/profile`;
+
+    const order = await createCashfreeOrder({
+      userId: userCheck.uid,
+      userName: userCheck.name || 'Creator',
+      userEmail: userCheck.email,
+      planId: parsed.data.planId,
+      returnUrl,
+    });
+    if (!order.ok) {
+      res.status(order.httpStatus).json(order);
+      return;
+    }
+    res.json(order);
+  });
+
+  app.post('/api/payments/cashfree/verify', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOrigin(req)) {
+      res.status(403).json({ ok: false, message: 'Same-origin request required.' });
+      return;
+    }
+    const userCheck = await verifyFirebaseUserBearer(req.headers.authorization);
+    if (!userCheck.ok || !userCheck.uid) {
+      res.status(401).json({ ok: false, message: userCheck.reason || 'Please sign in with Google first.' });
+      return;
+    }
+    const parsed = z
+      .object({
+        orderId: z.string().trim().min(4).max(120),
+        planId: z.string().trim().min(1).max(40),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Incomplete Cashfree verification payload.' });
+      return;
+    }
+
+    const verified = await verifyCashfreeOrder({
+      userId: userCheck.uid,
+      orderId: parsed.data.orderId,
+      planId: parsed.data.planId,
+    });
+    if (!verified.ok) {
+      res.status(verified.httpStatus).json(verified);
+      return;
+    }
+
+    const emailCfg = getEffectiveEmailConfig();
+    if (userCheck.email && emailCfg.apiKey) {
+      const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+      const appUrl = rawHost ? `${proto}://${rawHost}` : 'https://motionflyai.com';
+      void sendPlanPurchaseEmailViaResend({
+        to: userCheck.email,
+        userName: userCheck.name || 'Creator',
+        planName: verified.plan.name,
+        creditsAdded: verified.plan.videoCredits,
+        amountInr: verified.plan.priceInr,
+        paymentId: verified.paymentId,
+        orderId: verified.orderId,
+        appUrl,
+      }).catch(() => {});
+    }
+
+    res.json({
+      ok: true,
+      verified: true,
+      orderId: verified.orderId,
+      paymentId: verified.paymentId,
+      planId: verified.plan.id,
+      planName: verified.plan.name,
+      priceInr: verified.plan.priceInr,
+      creditsGranted: verified.plan.videoCredits,
+      verifiedAt: verified.verifiedAt,
+    });
   });
 
   app.post('/api/jobs/:jobId/complete', (req, res) => {

@@ -199,7 +199,7 @@ export function AdminPanel() {
       .catch(() => {});
   }, [authReady, isAdmin]);
 
-  // Payment gateway configuration state (Razorpay / PayU)
+  // Payment gateway configuration state (Razorpay / PayU / Cashfree)
   const [activeGateway, setActiveGateway] = useState<PaymentGatewayMode>(DEFAULT_PAYMENT_SETTINGS.activeGateway);
   const [razorpayEnabled, setRazorpayEnabled] = useState(false);
   const [razorpayKeyId, setRazorpayKeyId] = useState('');
@@ -208,8 +208,13 @@ export function AdminPanel() {
   const [payuMerchantKey, setPayuMerchantKey] = useState('');
   const [payuMerchantSalt, setPayuMerchantSalt] = useState('');
   const [payuMode, setPayuMode] = useState<'test' | 'live'>('test');
+  const [cashfreeEnabled, setCashfreeEnabled] = useState(false);
+  const [cashfreeAppId, setCashfreeAppId] = useState('');
+  const [cashfreeSecretKey, setCashfreeSecretKey] = useState('');
+  const [cashfreeMode, setCashfreeMode] = useState<'sandbox' | 'production'>('production');
   const [showRzpSecret, setShowRzpSecret] = useState(false);
   const [showPayuSalt, setShowPayuSalt] = useState(false);
+  const [showCashfreeSecret, setShowCashfreeSecret] = useState(false);
   const [savingPayments, setSavingPayments] = useState(false);
   const [paymentLoaded, setPaymentLoaded] = useState(false);
 
@@ -440,30 +445,52 @@ export function AdminPanel() {
         let loadedPayuKey = '';
         let loadedPayuSalt = '';
         let loadedPayuMode: 'test' | 'live' = 'test';
+        let loadedCashfreeAppId = '';
+        let loadedCashfreeSecret = '';
+        let loadedCashfreeMode: 'sandbox' | 'production' = 'production';
         if (pubSnap?.exists()) {
           const data = pubSnap.data();
-          const gw = data.activeGateway === 'razorpay' || data.activeGateway === 'payu' ? data.activeGateway : 'none';
+          const gw =
+            data.activeGateway === 'razorpay' ||
+            data.activeGateway === 'payu' ||
+            data.activeGateway === 'cashfree'
+              ? data.activeGateway
+              : 'none';
           loadedRzpId = String(data.razorpayKeyId || '');
           loadedPayuKey = String(data.payuMerchantKey || '');
           loadedPayuMode = data.payuMode === 'live' ? 'live' : 'test';
+          loadedCashfreeAppId = String(data.cashfreeAppId || '');
+          loadedCashfreeMode = data.cashfreeMode === 'sandbox' ? 'sandbox' : 'production';
           setActiveGateway(gw);
           setRazorpayEnabled(Boolean(data.razorpayEnabled));
           setRazorpayKeyId(loadedRzpId);
           setPayuEnabled(Boolean(data.payuEnabled));
           setPayuMerchantKey(loadedPayuKey);
           setPayuMode(loadedPayuMode);
+          setCashfreeEnabled(Boolean(data.cashfreeEnabled));
+          setCashfreeAppId(loadedCashfreeAppId);
+          setCashfreeMode(loadedCashfreeMode);
         }
         if (secSnap?.exists()) {
           const sec = secSnap.data();
           loadedRzpSecret = String(sec.razorpayKeySecret || '');
           loadedPayuSalt = String(sec.payuMerchantSalt || '');
+          loadedCashfreeSecret = String(sec.cashfreeSecretKey || '');
           setRazorpayKeySecret(loadedRzpSecret);
           setPayuMerchantSalt(loadedPayuSalt);
+          setCashfreeSecretKey(loadedCashfreeSecret);
         }
         // Hydrate server payment runtime cache so direct checkout verification works seamlessly
         const idToken = await getIdToken(false);
         const token = idToken || pinToken;
-        if (loadedRzpId || loadedRzpSecret || loadedPayuKey || loadedPayuSalt) {
+        if (
+          loadedRzpId ||
+          loadedRzpSecret ||
+          loadedPayuKey ||
+          loadedPayuSalt ||
+          loadedCashfreeAppId ||
+          loadedCashfreeSecret
+        ) {
           void fetch('/api/admin/payments/config', {
             method: 'POST',
             credentials: 'same-origin',
@@ -477,6 +504,9 @@ export function AdminPanel() {
               payuMerchantKey: loadedPayuKey,
               payuMerchantSalt: loadedPayuSalt,
               payuMode: loadedPayuMode,
+              cashfreeAppId: loadedCashfreeAppId,
+              cashfreeSecretKey: loadedCashfreeSecret,
+              cashfreeMode: loadedCashfreeMode,
             }),
           }).catch(() => {});
         }
@@ -1002,9 +1032,17 @@ export function AdminPanel() {
     const cleanRzpSecret = razorpayKeySecret.trim().slice(0, 160);
     const cleanPayuKey = payuMerchantKey.trim().slice(0, 120);
     const cleanPayuSalt = payuMerchantSalt.trim().slice(0, 160);
+    const cleanCashfreeAppId = cashfreeAppId.trim().slice(0, 120);
+    const cleanCashfreeSecret = cashfreeSecretKey.trim().slice(0, 160);
 
-    const nextRzpOn = nextActive === 'razorpay' ? true : razorpayEnabled && nextActive !== 'payu';
-    const nextPayuOn = nextActive === 'payu' ? true : payuEnabled && nextActive !== 'razorpay';
+    if (nextActive === 'cashfree' && (!cleanCashfreeAppId || !cleanCashfreeSecret)) {
+      flash('err', 'Please enter both Cashfree App ID and Secret Key before activating Cashfree.');
+      return;
+    }
+
+    const nextRzpOn = nextActive === 'razorpay' ? true : razorpayEnabled && nextActive === 'none';
+    const nextPayuOn = nextActive === 'payu' ? true : payuEnabled && nextActive === 'none';
+    const nextCashfreeOn = nextActive === 'cashfree' ? true : cashfreeEnabled && nextActive === 'none';
 
     setSavingPayments(true);
     try {
@@ -1016,11 +1054,15 @@ export function AdminPanel() {
         payuEnabled: nextActive === 'payu' ? true : nextPayuOn,
         payuMerchantKey: cleanPayuKey,
         payuMode,
+        cashfreeEnabled: nextActive === 'cashfree' ? true : nextCashfreeOn,
+        cashfreeAppId: cleanCashfreeAppId,
+        cashfreeMode,
         updatedAt: serverTimestamp(),
       });
       batch.set(doc(db, 'adminSecrets', 'payment'), {
         razorpayKeySecret: cleanRzpSecret,
         payuMerchantSalt: cleanPayuSalt,
+        cashfreeSecretKey: cleanCashfreeSecret,
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
@@ -1044,16 +1086,22 @@ export function AdminPanel() {
           payuMerchantKey: cleanPayuKey,
           payuMerchantSalt: cleanPayuSalt,
           payuMode,
+          cashfreeAppId: cleanCashfreeAppId,
+          cashfreeSecretKey: cleanCashfreeSecret,
+          cashfreeMode,
         }),
       }).catch(() => {});
       setActiveGateway(nextActive);
       setRazorpayEnabled(nextActive === 'razorpay' ? true : nextRzpOn);
       setPayuEnabled(nextActive === 'payu' ? true : nextPayuOn);
+      setCashfreeEnabled(nextActive === 'cashfree' ? true : nextCashfreeOn);
       const label =
         nextActive === 'razorpay'
           ? 'Razorpay direct auto-activation is now ON.'
           : nextActive === 'payu'
           ? 'PayU direct checkout is now ON.'
+          : nextActive === 'cashfree'
+          ? `Cashfree (${cashfreeMode === 'sandbox' ? 'Sandbox' : 'Live Production'}) is now ACTIVE.`
           : 'Online gateways turned off.';
       flash('ok', `Payment settings saved — ${label}`);
     } catch (err) {
@@ -2008,16 +2056,21 @@ export function AdminPanel() {
                   Active Payment Gateway
                 </h2>
                 <p className="text-xs text-[#4E5369] mt-0.5">
-                  Turn ON either Razorpay or PayU (or switch back to manual UPI request anytime).
+                  Turn ON Razorpay, PayU, or Cashfree (or switch back to manual UPI request anytime).
                 </p>
               </div>
               <span className="text-xs font-bold text-[#0D9488] uppercase tracking-wider">
-                Live: {(paymentSettings.activeGateway === 'none' ? 'Manual / UPI' : paymentSettings.activeGateway)}
+                Live: {paymentSettings.activeGateway === 'none' ? 'Manual / UPI' : paymentSettings.activeGateway}
               </span>
             </div>
 
-            <div className="grid sm:grid-cols-3 gap-3">
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
               {[
+                {
+                  id: 'cashfree' as PaymentGatewayMode,
+                  title: 'Cashfree',
+                  desc: 'Cashfree PG popup checkout (UPI, Cards, Netbanking)',
+                },
                 {
                   id: 'razorpay' as PaymentGatewayMode,
                   title: 'Razorpay',
@@ -2041,16 +2094,9 @@ export function AdminPanel() {
                     type="button"
                     onClick={() => {
                       setActiveGateway(opt.id);
-                      if (opt.id === 'razorpay') {
-                        setRazorpayEnabled(true);
-                        setPayuEnabled(false);
-                      } else if (opt.id === 'payu') {
-                        setPayuEnabled(true);
-                        setRazorpayEnabled(false);
-                      } else {
-                        setRazorpayEnabled(false);
-                        setPayuEnabled(false);
-                      }
+                      setRazorpayEnabled(opt.id === 'razorpay');
+                      setPayuEnabled(opt.id === 'payu');
+                      setCashfreeEnabled(opt.id === 'cashfree');
                     }}
                     className={`rounded-2xl p-4 text-left border transition-all cursor-pointer space-y-1.5 ${
                       isOn
@@ -2074,6 +2120,118 @@ export function AdminPanel() {
                   </button>
                 );
               })}
+            </div>
+          </div>
+
+          {/* Cashfree Dedicated Config & Activate Card */}
+          <div
+            className={`bg-white rounded-2xl border p-5 sm:p-6 space-y-4 transition-colors ${
+              activeGateway === 'cashfree'
+                ? 'border-[#0D9488]/50 ring-2 ring-[#0D9488]/15'
+                : 'border-[#141624]/10'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-extrabold text-[#141624]">
+                  Cashfree Payments Settings
+                </h3>
+                <p className="text-xs text-[#4E5369]">
+                  Enter App ID &amp; Secret Key from Cashfree Merchant Dashboard → Developers → API Keys
+                </p>
+              </div>
+              <span
+                className={`text-xs font-bold px-3 py-1 rounded-full ${
+                  activeGateway === 'cashfree'
+                    ? 'bg-[#ECFDF5] text-[#059669]'
+                    : 'bg-[#F1F5F9] text-[#64748B]'
+                }`}
+              >
+                {activeGateway === 'cashfree' ? 'Active (ON)' : 'Inactive'}
+              </span>
+            </div>
+
+            <div className="grid md:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <label htmlFor="cf-app-id" className="block text-xs font-semibold text-[#141624]">
+                  Cashfree App ID (public)
+                </label>
+                <input
+                  id="cf-app-id"
+                  type="text"
+                  maxLength={120}
+                  placeholder="Enter Cashfree App ID"
+                  value={cashfreeAppId}
+                  onChange={(e) => setCashfreeAppId(e.target.value)}
+                  className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm font-mono"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="cf-secret-key" className="block text-xs font-semibold text-[#141624]">
+                  Cashfree Secret Key (admin-only)
+                </label>
+                <div className="relative">
+                  <input
+                    id="cf-secret-key"
+                    type={showCashfreeSecret ? 'text' : 'password'}
+                    maxLength={160}
+                    placeholder="cfsk_ma_prod_... or test key"
+                    value={cashfreeSecretKey}
+                    onChange={(e) => setCashfreeSecretKey(e.target.value)}
+                    className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] pl-3.5 pr-10 text-sm font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCashfreeSecret((v) => !v)}
+                    aria-label={showCashfreeSecret ? 'Hide Cashfree secret key' : 'Show Cashfree secret key'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#737890] hover:text-[#141624] cursor-pointer"
+                  >
+                    {showCashfreeSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="cf-mode" className="block text-xs font-semibold text-[#141624]">
+                  Environment Mode
+                </label>
+                <select
+                  id="cf-mode"
+                  value={cashfreeMode}
+                  onChange={(e) =>
+                    setCashfreeMode(e.target.value === 'sandbox' ? 'sandbox' : 'production')
+                  }
+                  className="w-full min-h-[42px] rounded-xl border border-[#141624]/14 bg-[#F8F9FC] px-3.5 text-sm"
+                >
+                  <option value="production">Live Production</option>
+                  <option value="sandbox">Sandbox / Test</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <p className="text-[11px] text-[#4E5369]">
+                Secret Key is stored inside the admin-only collection and never exposed to users. For cold-start reliability on Vercel, you can also set <span className="font-mono">CASHFREE_APP_ID</span>, <span className="font-mono">CASHFREE_SECRET_KEY</span> &amp; <span className="font-mono">CASHFREE_MODE</span>.
+              </p>
+              <button
+                type="button"
+                disabled={savingPayments}
+                onClick={() =>
+                  void handleSavePaymentSettings(activeGateway === 'cashfree' ? 'none' : 'cashfree')
+                }
+                className={`min-h-[42px] px-5 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+                  activeGateway === 'cashfree'
+                    ? 'bg-[#DC2626] hover:bg-[#B91C1C] text-white'
+                    : 'bg-[#0D9488] hover:bg-[#0F766E] text-white'
+                }`}
+              >
+                {savingPayments
+                  ? 'Saving…'
+                  : activeGateway === 'cashfree'
+                  ? 'Deactivate Cashfree'
+                  : 'Save & Activate Cashfree'}
+              </button>
             </div>
           </div>
 
@@ -2233,7 +2391,7 @@ export function AdminPanel() {
 
           <div className="bg-[#F8F9FC] rounded-2xl border border-[#141624]/10 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <p className="text-xs text-[#4E5369] leading-relaxed max-w-2xl">
-              Private secrets (<span className="font-mono">Key Secret</span> / <span className="font-mono">Merchant Salt</span>) are isolated inside an admin-only Firestore document and never exposed to users. For automated server-side webhook verification on Vercel, also set <span className="font-mono">RAZORPAY_KEY_SECRET</span> or <span className="font-mono">PAYU_MERCHANT_SALT</span> in your Vercel Environment Variables.
+              Private secrets (<span className="font-mono">Key Secret</span> / <span className="font-mono">Merchant Salt</span> / <span className="font-mono">Cashfree Secret Key</span>) are isolated inside an admin-only Firestore document and never exposed to users. For automated server-side verification on Vercel, also set <span className="font-mono">CASHFREE_SECRET_KEY</span>, <span className="font-mono">RAZORPAY_KEY_SECRET</span>, or <span className="font-mono">PAYU_MERCHANT_SALT</span> in your Vercel Environment Variables.
             </p>
             <button
               type="button"

@@ -124,12 +124,15 @@
       "description": "Non-secret checkout gateway selection and public merchant identifiers managed by admins.",
       "type": "object",
       "properties": {
-        "activeGateway": { "type": "string", "enum": ["none", "razorpay", "payu"] },
+        "activeGateway": { "type": "string", "enum": ["none", "razorpay", "payu", "cashfree"] },
         "razorpayEnabled": { "type": "boolean" },
         "razorpayKeyId": { "type": "string", "maxLength": 120 },
         "payuEnabled": { "type": "boolean" },
         "payuMerchantKey": { "type": "string", "maxLength": 120 },
         "payuMode": { "type": "string", "enum": ["test", "live"] },
+        "cashfreeEnabled": { "type": "boolean" },
+        "cashfreeAppId": { "type": "string", "maxLength": 120 },
+        "cashfreeMode": { "type": "string", "enum": ["sandbox", "production"] },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["activeGateway", "razorpayEnabled", "razorpayKeyId", "payuEnabled", "payuMerchantKey", "payuMode", "updatedAt"]
@@ -141,6 +144,7 @@
       "properties": {
         "razorpayKeySecret": { "type": "string", "maxLength": 160 },
         "payuMerchantSalt": { "type": "string", "maxLength": 160 },
+        "cashfreeSecretKey": { "type": "string", "maxLength": 160 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["razorpayKeySecret", "payuMerchantSalt", "updatedAt"]

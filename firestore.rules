@@ -143,7 +143,7 @@ service cloud.firestore {
         && data.creditsGranted is int && data.creditsGranted >= 1 && data.creditsGranted <= 100000
         && data.status in ['pending', 'active', 'rejected', 'cancelled']
         && (!('paymentNote' in data) || (data.paymentNote is string && data.paymentNote.size() <= 240))
-        && (!('paymentGateway' in data) || data.paymentGateway in ['razorpay', 'payu', 'manual'])
+        && (!('paymentGateway' in data) || data.paymentGateway in ['razorpay', 'payu', 'cashfree', 'manual'])
         && (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 120))
         && (!('orderRef' in data) || (data.orderRef is string && data.orderRef.size() <= 120))
         && data.createdAt is timestamp
@@ -191,22 +191,27 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'activeGateway', 'razorpayEnabled', 'razorpayKeyId',
-          'payuEnabled', 'payuMerchantKey', 'payuMode', 'updatedAt'
+          'payuEnabled', 'payuMerchantKey', 'payuMode',
+          'cashfreeEnabled', 'cashfreeAppId', 'cashfreeMode', 'updatedAt'
         ])
-        && data.activeGateway in ['none', 'razorpay', 'payu']
+        && data.activeGateway in ['none', 'razorpay', 'payu', 'cashfree']
         && data.razorpayEnabled is bool
         && data.razorpayKeyId is string && data.razorpayKeyId.size() <= 120
         && data.payuEnabled is bool
         && data.payuMerchantKey is string && data.payuMerchantKey.size() <= 120
         && data.payuMode in ['test', 'live']
+        && (!('cashfreeEnabled' in data) || data.cashfreeEnabled is bool)
+        && (!('cashfreeAppId' in data) || (data.cashfreeAppId is string && data.cashfreeAppId.size() <= 120))
+        && (!('cashfreeMode' in data) || data.cashfreeMode in ['sandbox', 'production'])
         && data.updatedAt is timestamp;
     }
 
     function isValidPaymentSecretsAdmin(data) {
       return data.keys().hasAll(['razorpayKeySecret', 'payuMerchantSalt', 'updatedAt'])
-        && data.keys().hasOnly(['razorpayKeySecret', 'payuMerchantSalt', 'updatedAt'])
+        && data.keys().hasOnly(['razorpayKeySecret', 'payuMerchantSalt', 'cashfreeSecretKey', 'updatedAt'])
         && data.razorpayKeySecret is string && data.razorpayKeySecret.size() <= 160
         && data.payuMerchantSalt is string && data.payuMerchantSalt.size() <= 160
+        && (!('cashfreeSecretKey' in data) || (data.cashfreeSecretKey is string && data.cashfreeSecretKey.size() <= 160))
         && data.updatedAt is timestamp;
     }
 
@@ -587,7 +592,7 @@ service cloud.firestore {
             incoming().status == 'active'
             && incoming().priceInr > 0
             && ('paymentGateway' in incoming())
-            && incoming().paymentGateway in ['razorpay', 'payu']
+            && incoming().paymentGateway in ['razorpay', 'payu', 'cashfree']
             && ('paymentRef' in incoming())
             && incoming().paymentRef.size() >= 6
             && ('orderRef' in incoming())

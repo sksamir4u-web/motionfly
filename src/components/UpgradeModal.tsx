@@ -66,6 +66,34 @@ function loadRazorpayScript(): Promise<boolean> {
   });
 }
 
+interface CashfreeInstance {
+  checkout: (options: {
+    paymentSessionId: string;
+    redirectTarget?: '_modal' | '_self' | '_blank';
+  }) => Promise<{
+    error?: { message?: string };
+    paymentDetails?: { paymentMessage?: string };
+    redirect?: boolean;
+  }>;
+}
+
+type CashfreeConstructor = (options: { mode: 'sandbox' | 'production' }) => CashfreeInstance;
+
+function loadCashfreeScript(): Promise<boolean> {
+  if (typeof window === 'undefined') return Promise.resolve(false);
+  if ((window as unknown as { Cashfree?: CashfreeConstructor }).Cashfree) {
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    const script = document.createElement('script');
+    script.src = 'https://sdk.cashfree.com/js/v3/cashfree.js';
+    script.async = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
+
 function safeSubIdFromRef(prefix: string, ref: string): string {
   const clean = ref.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
   return `${prefix}_${clean || Date.now()}`;
@@ -143,8 +171,13 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
     paymentSettings.payuEnabled &&
     paymentSettings.payuMerchantKey.trim().length > 2;
 
+  const cashfreeReady =
+    paymentSettings.activeGateway === 'cashfree' &&
+    Boolean(paymentSettings.cashfreeEnabled) &&
+    String(paymentSettings.cashfreeAppId || '').trim().length > 4;
+
   const activateVerifiedPlan = async (params: {
-    gateway: 'razorpay' | 'payu';
+    gateway: 'razorpay' | 'payu' | 'cashfree';
     orderId: string;
     paymentId: string;
     planId: string;
@@ -155,7 +188,9 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
     const activeUser = auth.currentUser || user;
     if (!activeUser) throw new Error('Google session expired. Please contact Support with your Payment ID.');
 
-    const subId = safeSubIdFromRef(params.gateway === 'razorpay' ? 'rzp' : 'payu', params.paymentId);
+    const prefix =
+      params.gateway === 'razorpay' ? 'rzp' : params.gateway === 'cashfree' ? 'cf' : 'payu';
+    const subId = safeSubIdFromRef(prefix, params.paymentId);
     const subRef = doc(db, 'subscriptions', subId);
     const userRef = doc(db, 'users', activeUser.uid);
 
@@ -356,7 +391,12 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
       priceInr: params.priceInr,
       credits: params.creditsGranted,
       paymentRef: params.paymentId,
-      gatewayLabel: params.gateway === 'razorpay' ? 'Razorpay' : 'PayU',
+      gatewayLabel:
+        params.gateway === 'razorpay'
+          ? 'Razorpay'
+          : params.gateway === 'cashfree'
+          ? 'Cashfree'
+          : 'PayU',
       isNewSignup,
       referralCode: finalOwnRefCode || undefined,
     });
@@ -555,8 +595,109 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
         return;
       }
 
+      if (cashfreeReady) {
+        trackCheckoutStart();
+        trackMetaEvent('InitiateCheckout', {
+          content_type: 'product',
+          content_ids: [selectedPlan.id],
+          content_name: selectedPlan.name,
+          value: selectedPlan.priceInr,
+          currency: 'INR',
+          num_items: 1,
+        });
+        const orderRes = await fetch('/api/payments/cashfree/create-order', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ planId: selectedPlan.id }),
+        });
+        const orderData = (await orderRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          orderId?: string;
+          paymentSessionId?: string;
+          mode?: 'sandbox' | 'production';
+          message?: string;
+        };
+
+        if (!orderRes.ok || !orderData.ok || !orderData.orderId || !orderData.paymentSessionId) {
+          setError(
+            orderData.message ||
+              'Cashfree checkout is not ready yet. Ask admin to verify App ID & Secret Key in Admin → Payments.'
+          );
+          return;
+        }
+
+        const loaded = await loadCashfreeScript();
+        const CashfreeFn = (window as unknown as { Cashfree?: CashfreeConstructor }).Cashfree;
+        if (!loaded || !CashfreeFn) {
+          setError('Could not load Cashfree checkout. Check your internet connection and retry.');
+          return;
+        }
+
+        const cashfree = CashfreeFn({
+          mode: orderData.mode === 'sandbox' ? 'sandbox' : 'production',
+        });
+        const result = await cashfree.checkout({
+          paymentSessionId: orderData.paymentSessionId,
+          redirectTarget: '_modal',
+        });
+
+        if (result?.error?.message) {
+          setError(result.error.message || 'Cashfree payment cancelled or failed.');
+          return;
+        }
+
+        const latestToken =
+          (await (auth.currentUser || checkoutUser)?.getIdToken(false).catch(() => null)) || idToken;
+        const verifyRes = await fetch('/api/payments/cashfree/verify', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${latestToken}`,
+          },
+          body: JSON.stringify({
+            orderId: orderData.orderId,
+            planId: selectedPlan.id,
+          }),
+        });
+        const verifyData = (await verifyRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          verified?: boolean;
+          orderId?: string;
+          paymentId?: string;
+          planId?: string;
+          planName?: string;
+          priceInr?: number;
+          creditsGranted?: number;
+          message?: string;
+        };
+
+        if (!verifyRes.ok || !verifyData.verified || !verifyData.orderId || !verifyData.paymentId) {
+          setError(
+            verifyData.message ||
+              `Cashfree order ${orderData.orderId} is not confirmed as paid yet.`
+          );
+          return;
+        }
+
+        await activateVerifiedPlan({
+          gateway: 'cashfree',
+          orderId: verifyData.orderId,
+          paymentId: verifyData.paymentId,
+          planId: verifyData.planId || selectedPlan.id,
+          planName: verifyData.planName || selectedPlan.name,
+          priceInr: verifyData.priceInr ?? selectedPlan.priceInr,
+          creditsGranted: verifyData.creditsGranted ?? selectedPlan.videoCredits,
+        });
+        return;
+      }
+
       setError(
-        'Direct online payment gateway is not enabled yet. Please ask admin to turn ON Razorpay (or PayU) with valid API keys inside Admin → Payments.'
+        'Direct online payment gateway is not enabled yet. Please ask admin to activate Cashfree, Razorpay, or PayU with valid API keys inside Admin → Payments.'
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not start payment checkout. Please retry.');
@@ -733,7 +874,13 @@ export function UpgradeModal({ open, reason, onClose }: UpgradeModalProps) {
               </span>
               <span className="inline-flex items-center gap-1 font-bold text-[#3730A3]">
                 <CreditCard className="h-3.5 w-3.5" />
-                {razorpayReady ? 'Razorpay (UPI / Card)' : payuReady ? 'PayU Checkout' : 'Gateway Setup Required'}
+                {cashfreeReady
+                  ? 'Cashfree (UPI / Card)'
+                  : razorpayReady
+                  ? 'Razorpay (UPI / Card)'
+                  : payuReady
+                  ? 'PayU Checkout'
+                  : 'Gateway Setup Required'}
               </span>
             </div>
 
