@@ -152,11 +152,25 @@ export const ChartBarSchema = z.object({
 });
 export type ChartBar = z.infer<typeof ChartBarSchema>;
 
+export const ExternalAssetSourceSchema = z.enum(['iconify', 'pixabay', 'dicebear', 'builtin', 'none']);
+export type ExternalAssetSource = z.infer<typeof ExternalAssetSourceSchema>;
+
 export const SceneItemSchema = z.object({
   startMs: z.number().int().min(0).max(APP_CONFIG.maxDurationMs),
   endMs: z.number().int().min(100).max(APP_CONFIG.maxDurationMs),
   kind: SceneKindSchema,
-  beats: z.array(z.object({pose:z.enum(poses).optional(),character:z.enum(characters).optional(),ms:z.number().int().nonnegative(),illustration:z.enum(motifNames).optional(),label:z.string().max(120)})).max(40).optional(),
+  beats: z.array(z.object({
+    pose:z.enum(poses).optional(),
+    character:z.enum(characters).optional(),
+    ms:z.number().int().nonnegative(),
+    illustration:z.enum(motifNames).optional(),
+    label:z.string().max(120),
+    visualQuery:z.string().max(80).optional(),
+    visualSource:ExternalAssetSourceSchema.optional(),
+    mediaUrl:z.string().max(120_000).optional(),
+    mediaKind:z.enum(['sticker','illustration','photo']).optional(),
+    mediaCredit:z.string().max(64).optional(),
+  })).max(40).optional(),
   focusMs: z.number().int().nonnegative().optional(),
   headline: z.string().trim().min(1).max(72),
   sublabel: z.string().trim().max(72).optional(),

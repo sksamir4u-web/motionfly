@@ -1,7 +1,8 @@
 import {paintStyle} from './stylePaint.ts';
 import {shot,arrive,decorate,references} from './director.ts';
 import {propAt,paintProp} from './props.ts';
-import {performer,setDesign} from './actors.ts';
+import {performer,setDesign,characters,type CharacterId} from './actors.ts';
+import {avatarKeyForBeat} from './avatarArt.ts';
 import { cueAt, motionCues, sceneIndex } from './motionCues.ts';
 import { illustrate } from './illustrations.ts';
 import {
@@ -26,6 +27,7 @@ export interface RenderOptions {
   productImage?: HTMLImageElement | null;
   brandName?: string;
   voiceEnergy?: number; // Normalized 0..1 amplitude from spoken waveform
+  sceneAssets?: Map<string, HTMLImageElement>;
 }
 
 export const STYLE_PALETTES: Record<ResolvedStyle, ColorPalette> = DEFAULT_PALETTES;
@@ -1862,7 +1864,8 @@ export function renderFrame(
     const prop=override && rule.object!=='auto'?{kind:rule.object,word:anchor?.word??'',ms:anchor?.startMs??scene.startMs}:propAt(spoken,timeMs);
     const art=anchor && opts.directorArt;
     const move=shot(seed,phrase?plan.captions.indexOf(phrase):cut,rule,calm);
-    const hero=art || prop?.kind || (relevant && cue.motif);
+    const externalImg=beat?.mediaUrl ? opts.sceneAssets?.get(beat.mediaUrl) : undefined;
+    const hero=externalImg ? 'external' : (art || prop?.kind || (relevant && cue.motif));
     const presenter=!hero && !!plan.creative;
     const lineText=phrase?.text??'';
     const isWarnLine=/\b(rust|rusted|rusty|stain|dirty|dust|damage|broken|crack|leak|error|problem|issue|wrong|mistake|jang|zang|ganda|kharab|nuksan|daag|dikkat|na ho|nahi)\b|जंग|ज़ंग|गंदा|खराब|नुकसान|समस्या|गलती|नहीं|नही/iu.test(lineText);
@@ -1877,6 +1880,11 @@ export function renderFrame(
       fallbackPose
     );
     const sceneSeed=seed+activeIdx*3+cut;
+    const beatIdx=beat && scene.beats ? Math.max(0,scene.beats.indexOf(beat)) : 0;
+    const resolvedChar:CharacterId=beat?.character && characters.includes(beat.character)
+      ? beat.character
+      : characters[(activeIdx+beatIdx+seed)%characters.length];
+    const dicebearImg=opts.sceneAssets?.get(avatarKeyForBeat(resolvedChar,beat?.pose||'present',sceneSeed));
     if(plan.creative){
       ctx.save();ctx.scale(w/540,h/960);
       setDesign(ctx,layout,timeMs/1000,palette.ink,palette.accent);
@@ -1918,18 +1926,75 @@ export function renderFrame(
       ctx.strokeStyle=hot;ctx.lineWidth=5;ctx.beginPath();ctx.arc(0,135,r,0,Math.PI*2);ctx.stroke();
       ctx.fillStyle=palette.ink;ctx.beginPath();ctx.moveTo(0,135);ctx.lineTo(20,198);ctx.lineTo(32,177);ctx.lineTo(55,171);ctx.fill();
     }
+    const drawPoseBadge=(bx:number,by:number,size:number)=>{
+      const isAlert=actorPose==='warn'||actorPose==='shock'||isWarnLine;
+      const badgeColor=isAlert?'#ef4444':actorPose==='clean'?'#0ea5e9':actorPose==='fix'?'#f59e0b':actorPose==='celebrate'?'#22c55e':palette.accent;
+      ctx.save();
+      ctx.translate(bx,by+Math.sin(timeMs*.006)*3);
+      ctx.fillStyle=badgeColor;
+      ctx.beginPath();ctx.arc(0,0,size,0,Math.PI*2);ctx.fill();
+      ctx.strokeStyle='#ffffff';ctx.lineWidth=3.5;ctx.stroke();
+      ctx.fillStyle='#ffffff';
+      ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.font=`900 ${Math.round(size*1.05)}px system-ui, sans-serif`;
+      const glyph=isAlert?'!':actorPose==='clean'?'✦':actorPose==='fix'?'⚙':actorPose==='celebrate'?'✓':actorPose==='think'?'?':actorPose==='point'?'→':'★';
+      ctx.fillText(glyph,0,1);
+      ctx.restore();
+    };
     if(hero){
       ctx.translate(side*(layout===0?80:28)*(1-impact)+drift,(flipped?0:22)+drift);
       ctx.rotate(side*((layout===2 ? .23:.08)*(1-impact)+.024*Math.sin(elapsed/430)));
       ctx.scale(.82+.22*impact,.82+.22*impact);
       ctx.shadowColor='rgba(9,5,50,.24)';ctx.shadowBlur=0;ctx.shadowOffsetY=h*.003;
-      if(hero==='climb'){
-        ctx.save();ctx.translate(-68,20);ctx.scale(.71,.71);
-        performer(ctx,sceneSeed,'celebrate',timeMs,voiceEnergy,'motivation',beat?.character);ctx.restore();
-        ctx.translate(96,33);ctx.scale(.46,.46);
+      if(hero==='external' && externalImg){
+        if(beat?.mediaKind==='illustration' || beat?.mediaKind==='photo'){
+          // Rounded studio frame with cover crop and gentle Ken Burns motion
+          const fw=352,fh=236;
+          ctx.save();
+          roundRectPath(ctx,-fw/2,-fh/2,fw,fh,28);
+          ctx.clip();
+          const coverScale=Math.max(fw/externalImg.naturalWidth,fh/externalImg.naturalHeight)*(1.04+.04*Math.sin(elapsed*.0008));
+          const dw=externalImg.naturalWidth*coverScale,dh=externalImg.naturalHeight*coverScale;
+          ctx.drawImage(externalImg,-dw/2,-dh/2,dw,dh);
+          ctx.restore();
+          ctx.save();
+          roundRectPath(ctx,-fw/2,-fh/2,fw,fh,28);
+          ctx.strokeStyle='#ffffffcc';ctx.lineWidth=4;ctx.stroke();
+          ctx.restore();
+        }else{
+          // Floating full-color Iconify SVG sticker with crisp silhouette & glow
+          const glow=ctx.createRadialGradient(0,0,28,0,0,140);
+          glow.addColorStop(0,hexToRgba(palette.accentSecondary,.42));
+          glow.addColorStop(1,hexToRgba(palette.accentSecondary,0));
+          ctx.fillStyle=glow;ctx.beginPath();ctx.arc(0,0,140,0,Math.PI*2);ctx.fill();
+          const maxDim=232;
+          const sc=Math.min(maxDim/Math.max(1,externalImg.naturalWidth),maxDim/Math.max(1,externalImg.naturalHeight));
+          const dw=externalImg.naturalWidth*sc,dh=externalImg.naturalHeight*sc;
+          ctx.drawImage(externalImg,-dw/2,-dh/2,dw,dh);
+        }
+        // Subtle DiceBear character reaction badge tucked at bottom-right
+        if(dicebearImg){
+          const cx=136,cy=96,cr=42;
+          ctx.save();
+          ctx.shadowColor='rgba(15,23,42,.28)';ctx.shadowBlur=12;ctx.shadowOffsetY=4;
+          ctx.beginPath();ctx.arc(cx,cy,cr+4,0,Math.PI*2);ctx.fillStyle='#ffffff';ctx.fill();
+          ctx.shadowBlur=0;ctx.shadowOffsetY=0;
+          ctx.save();
+          ctx.beginPath();ctx.arc(cx,cy,cr,0,Math.PI*2);ctx.clip();
+          ctx.drawImage(dicebearImg,cx-cr,cy-cr,cr*2,cr*2);
+          ctx.restore();
+          ctx.restore();
+          if(actorPose==='warn'||actorPose==='shock'||isWarnLine) drawPoseBadge(cx+30,cy-28,16);
+        }
+      }else{
+        if(hero==='climb'){
+          ctx.save();ctx.translate(-68,20);ctx.scale(.71,.71);
+          performer(ctx,sceneSeed,'celebrate',timeMs,voiceEnergy,'motivation',resolvedChar);ctx.restore();
+          ctx.translate(96,33);ctx.scale(.46,.46);
+        }
+        if(art){const s=Math.min(320/art.naturalWidth,237/art.naturalHeight);ctx.drawImage(art,-art.naturalWidth*s/2,-art.naturalHeight*s/2,art.naturalWidth*s,art.naturalHeight*s)}else if(prop)paintProp(ctx,prop,timeMs,side);
+        else if(relevant && cue.motif)illustrate(ctx,cue.motif,elapsed,voiceEnergy,hot,cue.variation,cue.word);
       }
-      if(art){const s=Math.min(320/art.naturalWidth,237/art.naturalHeight);ctx.drawImage(art,-art.naturalWidth*s/2,-art.naturalHeight*s/2,art.naturalWidth*s,art.naturalHeight*s)}else if(prop)paintProp(ctx,prop,timeMs,side);
-      else if(relevant && cue.motif)illustrate(ctx,cue.motif,elapsed,voiceEnergy,hot,cue.variation,cue.word);
     }else if(presenter){
       const actorArrival=easeOutCubic(clamp01(age/300));
       ctx.translate(0,(flipped?0:22)+22*(1-actorArrival));
@@ -1938,7 +2003,27 @@ export function renderFrame(
       halo.addColorStop(0,hexToRgba(palette.accentSecondary,.58));
       halo.addColorStop(1,hexToRgba(palette.accentSecondary,0));
       ctx.fillStyle=halo;ctx.fillRect(-178,-185,356,358);
-      performer(ctx,sceneSeed,actorPose,timeMs,voiceEnergy,plan.creative!.topic,beat?.character);
+      if(dicebearImg){
+        const r=122;
+        const bob=Math.sin(timeMs*.004+sceneSeed)*4.5+voiceEnergy*5;
+        ctx.save();
+        ctx.translate(0,-6+bob);
+        ctx.shadowColor='rgba(15,23,42,.22)';ctx.shadowBlur=18;ctx.shadowOffsetY=8;
+        ctx.beginPath();ctx.arc(0,0,r+8,0,Math.PI*2);
+        ctx.fillStyle='#ffffff';ctx.fill();
+        ctx.shadowBlur=0;ctx.shadowOffsetY=0;
+        ctx.beginPath();ctx.arc(0,0,r+8,0,Math.PI*2);
+        ctx.strokeStyle=isWarnLine||actorPose==='warn'||actorPose==='shock'?'#ef4444':palette.accent;
+        ctx.lineWidth=4;ctx.stroke();
+        ctx.save();
+        ctx.beginPath();ctx.arc(0,0,r,0,Math.PI*2);ctx.clip();
+        ctx.drawImage(dicebearImg,-r,-r,r*2,r*2);
+        ctx.restore();
+        ctx.restore();
+        drawPoseBadge(92,-88+bob,24);
+      }else{
+        performer(ctx,sceneSeed,actorPose,timeMs,voiceEnergy,plan.creative!.topic,resolvedChar);
+      }
     }else{
       ctx.rotate(-.09*side+age*.00004);
       for(let i=0;i<5;i++){

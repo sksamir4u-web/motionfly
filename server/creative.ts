@@ -78,7 +78,18 @@ export function finishDirection(plan:ScenePlan,script:string,brief?:Brief,measur
       const protect=/\d|नहीं|बिना|नही|मत|\b(no|not|never|without)\b/iu.test(cue.text);
       const pose=illustration==='warning' && b.pose==='celebrate'?'warn' as const:
         profile.tone==='serious' && b.pose==='celebrate'?'explain' as const:b.pose;
-      return {...b,pose,character:b.character,illustration,label:(!protect&&label&&cue.text.includes(label))?label:cue.text};
+      return {
+        ...b,
+        pose,
+        character:b.character,
+        illustration,
+        visualQuery:b.visualQuery,
+        visualSource:b.visualSource,
+        mediaUrl:b.mediaUrl,
+        mediaKind:b.mediaKind,
+        mediaCredit:b.mediaCredit,
+        label:(!protect&&label&&cue.text.includes(label))?label:cue.text,
+      };
     }).filter(b=>b!==undefined);
     const first=beats?.[0];
     return {...s,beats,illustration:s.showProduct?undefined:first?.illustration,

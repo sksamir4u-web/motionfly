@@ -65,7 +65,17 @@ export function speechPhrases(words:WordTimestamp[],duration:number):CaptionCue[
   return cues;
 }
 
-export type Direction = {pose?:Pose;character?:CharacterId;id:number; focus:string; illustration:Motif|'none'; headline:string; product:boolean};
+export type Direction = {
+  pose?:Pose;
+  character?:CharacterId;
+  id:number;
+  focus:string;
+  illustration:Motif|'none';
+  headline:string;
+  product:boolean;
+  visualQuery?:string;
+  visualSource?:'iconify'|'pixabay'|'dicebear'|'builtin'|'none';
+};
 const priority = (m:Motif)=>['warning','clean','repair','shield','water','fire','car','delivery','battery','quality','compare','result','upload','download','edit','voice','script','camera','money','fitness','food','travel','house'].includes(m)?3:
   ['reel','tech','idea','goal','planet','book','speed'].includes(m)?1:2;
 
@@ -118,7 +128,9 @@ export function directSpeech(plan:ScenePlan,words:WordTimestamp[],directions:Dir
     const product=!!plan.showProductImage && (direction?.product || hero?.motif==='shop');
     const pose=direction?.pose && poses.includes(direction.pose)?direction.pose:undefined;
     const rawChar=direction?.character && characters.includes(direction.character)?direction.character:undefined;
-    return {cue,hero,product,pose,character:rawChar,headline:safe,index:i,weight:hero?.score??0};
+    const visualQuery=direction?.visualQuery?.trim().slice(0,80)||undefined;
+    const visualSource=direction?.visualSource;
+    return {cue,hero,product,pose,character:rawChar,visualQuery,visualSource,headline:safe,index:i,weight:hero?.score??0};
   });
   // Ensure consecutive shots cycle cleanly across distinct characters when omitted or repeated.
   let prevChar: CharacterId | undefined;
@@ -165,7 +177,15 @@ export function directSpeech(plan:ScenePlan,words:WordTimestamp[],directions:Dir
     const headline=combined.length<=48?combined:primary?.headline||s.headline;
     const kind=closing?'closing':'kinetic';
     const emphasisWord=tokens(headline).filter(w=>w.length<=32).sort((a,b)=>b.length-a.length)[0];
-    const beats=parts.map(p=>({ms:p.hero?.word.startMs??p.cue.startMs,illustration:p.hero?.motif,pose:p.pose,character:p.character,label:p.headline}));
+    const beats=parts.map(p=>({
+      ms:p.hero?.word.startMs??p.cue.startMs,
+      illustration:p.hero?.motif,
+      pose:p.pose,
+      character:p.character,
+      visualQuery:p.visualQuery,
+      visualSource:p.visualSource,
+      label:p.headline,
+    }));
     return {startMs,endMs,headline,emphasisWord,beats,focusMs:primary?.hero?.word.startMs??words.find(w=>w.startMs>=startMs && w.startMs<endMs)?.startMs??startMs,kind,illustration:showProduct?undefined:motif,
       visual:'none',object3d:'none',particles:'none',cameraMove:i%2?'drift':'push_in',
       showProduct,showLogoHero:closing,transition:i%2?'slide':'fade',

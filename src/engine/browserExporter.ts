@@ -6,6 +6,7 @@ import { renderFrame } from '../shared/sceneRenderer.ts';
 import { ThreeMotionLayer } from './threeBackdrop.ts';
 import { computeVoiceEnvelope, startProceduralAudioMix } from './audioMix.ts';
 import { preloadImage } from '../lib/imageTools.ts';
+import { preloadSceneAssets } from '../lib/sceneAssets.ts';
 import {
   canEncodeMp4Offline,
   encodeMp4Offline,
@@ -107,10 +108,11 @@ async function renderAttempt(params: Parameters<typeof exportVideoInBrowser>[0],
     await document.fonts.ready;
   }
 
-  const [logoImage, productImage,directorArt] = await Promise.all([
-    
+  const [logoImage, productImage, directorArt, sceneAssets] = await Promise.all([
     preloadImage(params.logoUrl),
-    preloadImage(params.productImageUrl),preloadImage(params.plan.direction?.art).catch(()=>null),
+    preloadImage(params.productImageUrl),
+    preloadImage(params.plan.direction?.art).catch(()=>null),
+    preloadSceneAssets(params.plan),
   ]);
   const voiceEnvelope = computeVoiceEnvelope(params.voiceBuffer, APP_CONFIG.fps);
 
@@ -156,6 +158,7 @@ async function renderAttempt(params: Parameters<typeof exportVideoInBrowser>[0],
       productImage,
       brandName: params.brandName,
       voiceEnergy,
+      sceneAssets,
     });
   };
 

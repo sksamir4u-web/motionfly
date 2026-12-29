@@ -1,5 +1,6 @@
 import {TrainDirector} from './TrainDirector.tsx';
 import { AdminGeoPricingCard } from './AdminGeoPricingCard.tsx';
+import { AdminMediaLibrariesCard } from './AdminMediaLibrariesCard.tsx';
 import { AdminPreApprovedProCard } from './AdminPreApprovedProCard.tsx';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -2469,6 +2470,7 @@ export function AdminPanel() {
           </div>
 
           <AdminGeoPricingCard pinToken={pinToken} />
+          <AdminMediaLibrariesCard pinToken={pinToken} />
         </div>
       )}
 

@@ -7,6 +7,7 @@ import { renderFrame } from '../shared/sceneRenderer.ts';
 import { ThreeMotionLayer } from '../engine/threeBackdrop.ts';
 import { computeVoiceEnvelope, startProceduralAudioMix } from '../engine/audioMix.ts';
 import { preloadImage } from '../lib/imageTools.ts';
+import { preloadSceneAssets } from '../lib/sceneAssets.ts';
 
 interface VideoPreviewProps {
   plan: ScenePlan;
@@ -34,6 +35,7 @@ export function VideoPreview({
   const threeRef = useRef<ThreeMotionLayer | null>(null);
   const logoImgRef = useRef<HTMLImageElement | null>(null);
   const productImgRef = useRef<HTMLImageElement | null>(null);
+  const sceneAssetsRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const rafRef = useRef<number>(0);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioHandleRef = useRef<{ startedAt: number; stop: () => void; setMuted: (m: boolean) => void } | null>(null);
@@ -82,6 +84,7 @@ export function VideoPreview({
       productImage: productImgRef.current,
       brandName,
       voiceEnergy,
+      sceneAssets: sceneAssetsRef.current,
     });
   };
 
@@ -155,14 +158,16 @@ export function VideoPreview({
     threeRef.current = new ThreeMotionLayer(width, height);
     let active = true;
     const init = async () => {
-      const [logoImg, productImg] = await Promise.all([
+      const [logoImg, productImg, assetsMap] = await Promise.all([
         preloadImage(logoUrl),
         preloadImage(productImageUrl),
+        preloadSceneAssets(plan),
       ]);
       if (document.fonts && document.fonts.ready) await document.fonts.ready;
       if (!active) return;
       logoImgRef.current = logoImg;
       productImgRef.current = productImg;
+      sceneAssetsRef.current = assetsMap;
       paint(0);
     };
     void init();

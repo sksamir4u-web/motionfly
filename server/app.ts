@@ -70,6 +70,12 @@ import {
   verifyResendDomainsAndKey,
   verifyResendWebhookSignature,
 } from './adapters/resend.ts';
+import {
+  fetchProxiedAsset,
+  getMediaAssetsStatus,
+  resolvePlanMediaAssets,
+  setRuntimePixabayKey,
+} from './adapters/mediaAssets.ts';
 import { store } from './store.ts';
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
@@ -461,6 +467,8 @@ export function createApiApp(): express.Express {
 
     result.plan.captions = fitCaptions(result.plan.captions, result.plan.durationMs);
     if(planWords?.length) result.plan=finishDirection(directSpeech(result.plan,planWords,result.directions),parsed.data.transcript,result.brief,!!measured,parsed.data.videoSources?.dominantBrandColor);
+    // Enrich beats with free Iconify color graphics and (if configured) Pixabay visuals
+    result.plan = await resolvePlanMediaAssets(result.plan);
     const title = parsed.data.transcript.split(/[.!?।\n]/)[0].trim().slice(0, 48) || 'MotionFly AI video';
     const { job } = store.createJob({
       idempotencyKey: `plan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -1800,6 +1808,48 @@ export function createApiApp(): express.Express {
       creditsGranted: verified.plan.videoCredits,
       verifiedAt: verified.verifiedAt,
     });
+  });
+
+  // ---- Free External Graphics Proxy (Iconify + Pixabay — strict allowlist, zero SSRF) ----
+  app.get('/api/assets/proxy', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    if (!rawUrl || rawUrl.length > 1000) {
+      res.status(400).json({ ok: false, error: 'Missing or invalid image URL.' });
+      return;
+    }
+    const fetched = await fetchProxiedAsset(rawUrl);
+    if (!fetched.ok) {
+      res.status(fetched.status).json({ ok: false, error: fetched.error });
+      return;
+    }
+    res.setHeader('Content-Type', fetched.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(fetched.buffer);
+  });
+
+  app.get('/api/admin/media/status', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!(await isAdminAuthorized(req))) {
+      res.status(403).json({ ok: false, message: 'Admin authorization required.' });
+      return;
+    }
+    res.json({ ok: true, ...getMediaAssetsStatus() });
+  });
+
+  app.post('/api/admin/media/config', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!(await isAdminAuthorized(req))) {
+      res.status(403).json({ ok: false, message: 'Admin authorization required.' });
+      return;
+    }
+    const parsed = z.object({ pixabayApiKey: z.string().max(160) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Invalid media configuration.' });
+      return;
+    }
+    setRuntimePixabayKey(parsed.data.pixabayApiKey);
+    res.json({ ok: true, ...getMediaAssetsStatus() });
   });
 
   app.post('/api/jobs/:jobId/complete', (req, res) => {
