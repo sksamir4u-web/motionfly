@@ -132,26 +132,46 @@ export function directSpeech(plan:ScenePlan,words:WordTimestamp[],directions:Dir
     const visualSource=direction?.visualSource;
     return {cue,hero,product,pose,character:rawChar,visualQuery,visualSource,headline:safe,index:i,weight:hero?.score??0};
   });
-  // Ensure consecutive shots cycle cleanly across distinct characters when omitted or repeated.
+  // Build a domain-appropriate character pool so videos never randomly inject off-topic roles (e.g. chef in a rust video).
+  const fullScript = plan.captions.map((c) => c.text).join(' ');
+  const domainPool: CharacterId[] =
+    /rust|jang|zang|clean|saaf|safai|spray|stain|daag|wash|polish|car|bike|auto|engine|repair|fix|theek|marammat|wrench|paint|coating|जंग|साफ|सफाई|गाड़ी|कार|बाइक|मरम्मत/iu.test(fullScript)
+      ? ['technician', 'cleaner', 'shopper', 'host']
+      : /food|recipe|cook|kitchen|khana|masala|restaurant|खाना|रसोई|रेसिपी/iu.test(fullScript)
+      ? ['chef', 'shopper', 'creator', 'host']
+      : /gym|workout|fitness|protein|muscle|run|exercise|जिम|फिटनेस|कसरत/iu.test(fullScript)
+      ? ['athlete', 'creator', 'doctor', 'host']
+      : /doctor|health|clinic|hospital|medicine|pain|skin|hair|sehat|डॉक्टर|सेहत|स्वास्थ्य/iu.test(fullScript)
+      ? ['doctor', 'cleaner', 'shopper', 'host']
+      : /study|exam|course|school|class|learn|student|maths|science|पढ़ाई|परीक्षा|स्कूल/iu.test(fullScript)
+      ? ['student', 'creator', 'business', 'host']
+      : /business|sales|profit|bank|money|loan|invest|upi|payment|revenue|growth|बिजनेस|बिक्री|पैसे|बैंक/iu.test(fullScript)
+      ? ['business', 'shopper', 'creator', 'host']
+      : ['creator', 'host', 'shopper', 'business'];
+
   let prevChar: CharacterId | undefined;
   for (let i = 0; i < shots.length; i++) {
     const s = shots[i];
-    if (!s.character || s.character === prevChar) {
-      const startIdx = s.character ? (characters.indexOf(s.character) + 1) % characters.length : i % characters.length;
-      let nextChar = characters[startIdx];
-      if (nextChar === prevChar) nextChar = characters[(startIdx + 1) % characters.length];
+    const allowed = s.character && domainPool.includes(s.character) ? s.character : undefined;
+    if (!allowed || allowed === prevChar) {
+      let nextChar = domainPool[i % domainPool.length];
+      if (nextChar === prevChar) {
+        nextChar = domainPool[(domainPool.indexOf(nextChar) + 1) % domainPool.length];
+      }
       s.character = nextChar;
+    } else {
+      s.character = allowed;
     }
     prevChar = s.character;
   }
-  // Prefer distinct clauses and real pauses. Enforce a minimum hold without drifting
-  // any cut off the original spoken boundary.
+
+  // Keep dynamic high-retention cuts across distinct spoken phrases (no boring long static holds).
   const chosen=[shots[0]];
   for(const shot of shots.slice(1)){
     const prev=chosen.at(-1)!;
     const gap=shot.cue.startMs-prev.cue.startMs;
-    if(duration-shot.cue.startMs<380 || gap<600) continue;
-    if(!shot.hero && gap<1150 && !shot.product && !prev.hero && !plan.showBrandLogo) continue;
+    if(duration-shot.cue.startMs<350 || gap<550) continue;
+    if(!shot.hero && !shot.visualQuery && gap<950 && !shot.product && !prev.hero) continue;
     chosen.push(shot);
   }
   while(chosen.length>20){
@@ -164,14 +184,19 @@ export function directSpeech(plan:ScenePlan,words:WordTimestamp[],directions:Dir
     }
     chosen.splice(remove,1);
   }
-  const feature=chosen.find(s=>s.product) || chosen.find(s=>!s.hero) || chosen[0];
+  const feature=chosen.find(s=>s.product) || chosen[0];
   const scenes=chosen.map((s,i):SceneItem=>{
     const startMs=i?s.cue.startMs:0;
     const endMs=chosen[i+1]?.cue.startMs??duration;
     const parts=shots.slice(s.index,chosen[i+1]?.index??shots.length);
     const primary=parts.find(p=>p.hero);
     const motif=primary?.hero?.motif;
-    const showProduct=!!plan.showProductImage && (s===feature || (s.product && chosen.indexOf(feature)+2<=i && chosen.filter(t=>t.product).indexOf(s)===1));
+    // Show product photo selectively on hero/CTA/product-mention beats (max 2 times) so motion scenes dominate!
+    const productShots=chosen.filter(t=>t.product);
+    const showProduct=!!plan.showProductImage && (
+      (s.product && (productShots.indexOf(s)===0 || (productShots.indexOf(s)===1 && i>=chosen.indexOf(feature)+2))) ||
+      (!productShots.length && (i===0 || i===chosen.length-1))
+    );
     const closing=parts.length===1 && endMs-startMs<=1600 && !!plan.showBrandLogo && !showProduct && !motif && i===chosen.length-1 && chosen.length>1;
     const combined=s.headline;
     const headline=combined.length<=48?combined:primary?.headline||s.headline;

@@ -25,54 +25,78 @@ const ALLOWED_PROXY_HOSTS = new Set([
   'api.openverse.org',
 ]);
 
-// Fallback English visual queries mapped from built-in motif names
+// Fallback English visual queries mapped to exact, clean full-color Iconify/Openverse terms
 const MOTIF_TO_QUERY: Record<string, string> = {
-  warning: 'warning triangle alert',
-  clean: 'sparkle spray bottle',
-  repair: 'wrench tool repair',
-  shield: 'shield protection check',
-  water: 'water droplet splash',
-  fire: 'fire flame hot',
-  car: 'car vehicle auto',
-  delivery: 'package box delivery',
-  battery: 'battery charging lightning',
-  quality: 'trophy gold medal',
-  compare: 'balance scale compare',
-  result: 'green check mark',
-  money: 'money coins rupee',
-  shop: 'shopping bag cart',
-  fitness: 'dumbbell workout gym',
-  food: 'cooking food bowl',
-  travel: 'airplane mountain travel',
-  route: 'map route pin',
-  house: 'house home building',
-  tech: 'robot technology laptop',
-  code: 'laptop coding software',
-  idea: 'light bulb idea',
-  goal: 'target bullseye arrow',
-  clock: 'stopwatch timer clock',
-  chart: 'chart increasing growth',
-  dashboard: 'analytics chart screen',
-  banking: 'bank credit card',
-  education: 'graduation books study',
-  book: 'open book reading',
-  health: 'stethoscope health medical',
-  heart: 'red heart care',
-  camera: 'camera photography lens',
-  voice: 'studio microphone audio',
-  edit: 'video editing clapperboard',
-  upload: 'cloud upload arrow',
-  download: 'cloud download arrow',
-  devices: 'smartphone laptop devices',
-  offer: 'gift discount tag',
-  reel: 'clapper board video',
-  speed: 'rocket fast speed',
-  resolution: 'hd television screen',
-  planet: 'globe earth world',
-  climb: 'mountain peak flag',
-  action: 'pointer click hand',
-  script: 'writing pencil notebook',
+  warning: 'warning',
+  clean: 'sparkles',
+  repair: 'wrench',
+  shield: 'shield',
+  water: 'droplet',
+  fire: 'fire',
+  car: 'automobile',
+  delivery: 'package',
+  battery: 'battery',
+  quality: 'trophy',
+  compare: 'balance scale',
+  result: 'check mark',
+  money: 'money bag',
+  shop: 'shopping cart',
+  fitness: 'dumbbell',
+  food: 'cooking',
+  travel: 'airplane',
+  route: 'compass',
+  house: 'house',
+  tech: 'robot',
+  code: 'laptop',
+  idea: 'light bulb',
+  goal: 'bullseye',
+  clock: 'stopwatch',
+  chart: 'chart increasing',
+  dashboard: 'bar chart',
+  banking: 'credit card',
+  education: 'graduation cap',
+  book: 'open book',
+  health: 'stethoscope',
+  heart: 'red heart',
+  camera: 'camera',
+  voice: 'microphone',
+  edit: 'clapper board',
+  upload: 'inbox tray',
+  download: 'arrow down',
+  devices: 'mobile phone',
+  offer: 'wrapped gift',
+  reel: 'film frames',
+  speed: 'rocket',
+  resolution: 'television',
+  planet: 'globe',
+  climb: 'mountain',
+  action: 'pointing',
+  script: 'memo',
 };
+
+const STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'your', 'our', 'are', 'was',
+  'not', 'all', 'can', 'will', 'new', 'get', 'how', 'use', 'more', 'very', 'out',
+  'into', 'about', 'alert', 'icon', 'symbol', 'graphic', 'vector', 'illustration',
+  'image', 'photo', 'picture', 'style', 'flat', 'color', 'metal', 'thing', 'item',
+]);
+
+// Block off-topic fantasy/weapon/unrelated icon names from ever leaking into SaaS/product videos
+const BLOCKED_ICON_WORDS = /(sword|weapon|dagger|axe|bow|gun|rifle|pistol|skull|bone|zombie|dragon|ghost|demon|monster|pirate|castle|magic|wand|spell|potion|vampire|blood|coffin|grave|tomb|knife|blade|spear|arrow-bow|knight|goblin)/i;
+
+function meaningfulTokens(raw: string): string[] {
+  return cleanQuery(raw)
+    .split(' ')
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+}
+
+function isIconRelevant(iconId: string, query: string): boolean {
+  const iconName = (iconId.split(':')[1] || iconId).toLowerCase().replace(/[-_]/g, ' ');
+  if (BLOCKED_ICON_WORDS.test(iconName) && !BLOCKED_ICON_WORDS.test(query)) return false;
+  const qTokens = meaningfulTokens(query);
+  if (qTokens.length === 0) return false;
+  return qTokens.some((tok) => iconName.includes(tok) || (tok.length >= 5 && iconName.includes(tok.slice(0, 4))));
+}
 
 interface CacheEntry<T> {
   value: T;
@@ -199,7 +223,7 @@ export function isAllowedProxyUrl(rawUrl: string): URL | null {
 }
 
 /**
- * Fetches a verified external image from allowlisted hosts (Pixabay / Iconify)
+ * Fetches a verified external image from allowlisted hosts (Pixabay / Openverse / Iconify)
  * for same-origin canvas rendering without tainting WebCodecs/MP4 exports.
  */
 export async function fetchProxiedAsset(rawUrl: string): Promise<{
@@ -247,39 +271,44 @@ export async function searchIconifyGraphic(
   const q = cleanQuery(rawQuery);
   if (!q || q.length < 2) return null;
 
-  const cacheKey = `${q}`;
+  const cacheKey = `color:${q}`;
   const cached = getCached(iconifyCache, cacheKey);
   if (cached.hit && cached.value) {
     return { ...cached.value, iconId: q };
   }
   if (cached.hit && !cached.value) return null;
 
-  const words = q.split(' ').filter((w) => w.length >= 3);
-  const attempts: Array<{ query: string; prefixes?: string }> = [
-    { query: q, prefixes: ICONIFY_COLOR_PREFIXES },
-    ...words.slice(0, 3).map((w) => ({ query: w, prefixes: ICONIFY_COLOR_PREFIXES })),
-    { query: q },
-    ...(words[0] ? [{ query: words[0] }] : []),
+  // Search ONLY clean, vibrant full-color vector/emoji sets (never unfiltered game-icons weapons/fantasy!)
+  const tokens = meaningfulTokens(q);
+  const attempts: string[] = [
+    q,
+    ...tokens.slice(0, 3),
   ];
 
   try {
     let ranked: string[] = [];
-    for (const attempt of attempts) {
+    for (const term of attempts) {
       const searchUrl =
-        `https://api.iconify.design/search?query=${encodeURIComponent(attempt.query)}&limit=10` +
-        (attempt.prefixes ? `&prefixes=${encodeURIComponent(attempt.prefixes)}` : '');
+        `https://api.iconify.design/search?query=${encodeURIComponent(term)}&limit=12` +
+        `&prefixes=${encodeURIComponent(ICONIFY_COLOR_PREFIXES)}`;
       const res = await fetchWithTimeout(searchUrl);
       if (!res.ok) continue;
       const data = (await res.json()) as { icons?: string[] };
       const icons = Array.isArray(data.icons) ? data.icons : [];
-      if (icons.length > 0) {
-        ranked = [...icons]
-          .filter((id) => typeof id === 'string' && id.includes(':'))
-          .sort((a, b) => {
-            const pa = ICONIFY_SET_PRIORITY.get(a.split(':')[0]) || 0;
-            const pb = ICONIFY_SET_PRIORITY.get(b.split(':')[0]) || 0;
-            return pb - pa;
-          });
+      const filtered = icons
+        .filter((id) => typeof id === 'string' && id.includes(':') && isIconRelevant(id, term))
+        .sort((a, b) => {
+          const pa = ICONIFY_SET_PRIORITY.get(a.split(':')[0]) || 0;
+          const pb = ICONIFY_SET_PRIORITY.get(b.split(':')[0]) || 0;
+          // Prefer exact token match in icon name + higher-quality color set
+          const aName = (a.split(':')[1] || '').toLowerCase();
+          const bName = (b.split(':')[1] || '').toLowerCase();
+          const exactA = aName === term.replace(/\s+/g, '-') ? 6 : 0;
+          const exactB = bName === term.replace(/\s+/g, '-') ? 6 : 0;
+          return pb + exactB - (pa + exactA);
+        });
+      if (filtered.length > 0) {
+        ranked = filtered;
         break;
       }
     }
@@ -340,25 +369,30 @@ export async function searchPixabayVisual(
       ? ['vector', 'illustration', 'photo']
       : ['illustration', 'vector', 'photo'];
 
+  const qTokens = meaningfulTokens(q);
   for (const imageType of types) {
     try {
       const apiUrl =
         `https://pixabay.com/api/?key=${encodeURIComponent(apiKey)}` +
         `&q=${encodeURIComponent(q)}&image_type=${imageType}` +
-        `&safesearch=true&per_page=5&min_width=400`;
+        `&safesearch=true&per_page=8&min_width=400`;
       const res = await fetchWithTimeout(apiUrl);
       if (!res.ok) continue;
 
       const data = (await res.json()) as {
-        hits?: Array<{ webformatURL?: string; previewURL?: string; user?: string }>;
+        hits?: Array<{ webformatURL?: string; tags?: string }>;
       };
       const hit = Array.isArray(data.hits)
-        ? data.hits.find((h) => h.webformatURL && isAllowedProxyUrl(h.webformatURL))
+        ? data.hits.find((h) => {
+            if (!h.webformatURL || !isAllowedProxyUrl(h.webformatURL)) return false;
+            if (qTokens.length === 0) return true;
+            const tagText = String(h.tags || '').toLowerCase();
+            return qTokens.some((tok) => tagText.includes(tok));
+          })
         : undefined;
       if (!hit?.webformatURL) continue;
 
       const asset: ResolvedMediaAsset = {
-        // Serve through our strict allowlisted proxy to keep canvas export CORS-clean
         mediaUrl: `/api/assets/proxy?url=${encodeURIComponent(hit.webformatURL)}`,
         mediaKind: imageType === 'photo' ? 'photo' : 'illustration',
         mediaCredit: 'Pixabay',
@@ -379,34 +413,35 @@ export async function searchOpenverseVisual(
   preferIllustration = true
 ): Promise<ResolvedMediaAsset | null> {
   const q = cleanQuery(rawQuery);
-  if (!q || q.length < 2) return null;
+  const qTokens = meaningfulTokens(q);
+  if (!q || qTokens.length === 0) return null;
 
   const cacheKey = `${preferIllustration ? 'illu' : 'any'}:${q}`;
   const cached = getCached(openverseCache, cacheKey);
   if (cached.hit) return cached.value;
 
-  const attempts = preferIllustration
-    ? ['&category=illustration', '']
-    : [''];
+  // Prefer crisp illustrations first; only accept hits whose title actually matches the spoken concept
+  const attempts = preferIllustration ? ['&category=illustration'] : ['&category=illustration', ''];
 
   for (const extra of attempts) {
     try {
       const apiUrl =
-        `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}` +
-        `&license_type=commercial&page_size=5${extra}`;
+        `https://api.openverse.org/v1/images/?q=${encodeURIComponent(qTokens.slice(0, 2).join(' '))}` +
+        `&license_type=commercial&page_size=8${extra}`;
       const res = await fetchWithTimeout(apiUrl, 4500);
       if (!res.ok) continue;
 
       const data = (await res.json()) as {
-        results?: Array<{ id?: string; thumbnail?: string; source?: string }>;
+        results?: Array<{ id?: string; title?: string; thumbnail?: string; source?: string }>;
       };
       const hit = Array.isArray(data.results)
-        ? data.results.find(
-            (r) =>
-              typeof r.thumbnail === 'string' &&
-              r.thumbnail.startsWith('https://api.openverse.org/v1/images/') &&
-              isAllowedProxyUrl(r.thumbnail)
-          )
+        ? data.results.find((r) => {
+            if (typeof r.thumbnail !== 'string' || !r.thumbnail.startsWith('https://api.openverse.org/v1/images/') || !isAllowedProxyUrl(r.thumbnail)) {
+              return false;
+            }
+            const title = String(r.title || '').toLowerCase();
+            return qTokens.some((tok) => title.includes(tok));
+          })
         : undefined;
       if (!hit?.thumbnail) continue;
 
@@ -427,8 +462,9 @@ export async function searchOpenverseVisual(
 }
 
 /**
- * Enriches every beat in a generated ScenePlan with free Iconify color graphics,
- * zero-key Openverse illustrations/photos, and (when configured) Pixabay visuals.
+ * Enriches every beat in a generated ScenePlan with strictly relevant,
+ * full-color Iconify graphics, verified Openverse illustrations, or Pixabay visuals.
+ * If no external asset matches accurately, our hand-crafted animated canvas diagram takes over.
  */
 export async function resolvePlanMediaAssets(plan: ScenePlan): Promise<ScenePlan> {
   const hasPixabay = Boolean(getEffectivePixabayKey());
@@ -443,54 +479,47 @@ export async function resolvePlanMediaAssets(plan: ScenePlan): Promise<ScenePlan
     for (const beat of beats) {
       if (beat.mediaUrl) continue;
       if (beat.visualSource === 'none' || beat.visualSource === 'dicebear') continue;
-      // Keep custom animated canvas diagrams when OpenAI explicitly chose 'builtin' and no query overrides it
-      if (beat.visualSource === 'builtin' && beat.illustration && !beat.visualQuery) continue;
+      // Preserve crisp custom animated canvas diagrams when explicitly selected
+      if (beat.visualSource === 'builtin' && beat.illustration) continue;
 
-      const query = cleanQuery(
-        beat.visualQuery || (beat.illustration ? MOTIF_TO_QUERY[beat.illustration] || beat.illustration : '')
-      );
+      const motifFallback = beat.illustration ? MOTIF_TO_QUERY[beat.illustration] || beat.illustration : '';
+      const rawQuery = beat.visualQuery?.trim() || motifFallback;
+      const query = cleanQuery(rawQuery);
       if (!query) continue;
 
-      // Avoid blowing up request time on very long reels (cap at 12 unique lookups)
-      if (jobs.length >= 12) break;
+      // Support rich fast-cut reels up to 18 beats
+      if (jobs.length >= 18) break;
 
       const job = (async () => {
         let resolved: ResolvedMediaAsset | null = null;
 
         if (beat.visualSource === 'pixabay') {
-          if (hasPixabay) {
-            resolved = await searchPixabayVisual(query, 'illustration');
-          }
-          // Automatically fall back to zero-key Openverse when Pixabay isn't configured or misses
-          if (!resolved) {
-            resolved = await searchOpenverseVisual(query, true);
-          }
-        }
-        if (!resolved && beat.visualSource !== 'builtin') {
-          const iconHit = await searchIconifyGraphic(query, usedIcons);
-          if (iconHit) {
-            usedIcons.add(iconHit.iconId);
-            resolved = {
-              mediaUrl: iconHit.mediaUrl,
-              mediaKind: iconHit.mediaKind,
-              mediaCredit: iconHit.mediaCredit,
-            };
-          }
-        }
-        if (!resolved && beat.visualSource !== 'builtin') {
           if (hasPixabay) resolved = await searchPixabayVisual(query, 'illustration');
           if (!resolved) resolved = await searchOpenverseVisual(query, true);
         }
-        // Fallback: if OpenAI marked 'builtin' with a query, enrich only when no built-in illustration exists
+        if (!resolved && beat.visualSource === 'iconify') {
+          const iconHit = await searchIconifyGraphic(query, usedIcons);
+          if (iconHit) {
+            usedIcons.add(iconHit.iconId);
+            resolved = { mediaUrl: iconHit.mediaUrl, mediaKind: iconHit.mediaKind, mediaCredit: iconHit.mediaCredit };
+          }
+          // Try the exact clean motif name if OpenAI's phrase was too specific
+          if (!resolved && motifFallback && motifFallback !== query) {
+            const fallbackIcon = await searchIconifyGraphic(motifFallback, usedIcons);
+            if (fallbackIcon) {
+              usedIcons.add(fallbackIcon.iconId);
+              resolved = { mediaUrl: fallbackIcon.mediaUrl, mediaKind: fallbackIcon.mediaKind, mediaCredit: fallbackIcon.mediaCredit };
+            }
+          }
+        }
+        // Only try external fallback when no strong built-in animated diagram exists
         if (!resolved && !beat.illustration) {
           const iconHit = await searchIconifyGraphic(query, usedIcons);
           if (iconHit) {
             usedIcons.add(iconHit.iconId);
-            resolved = {
-              mediaUrl: iconHit.mediaUrl,
-              mediaKind: iconHit.mediaKind,
-              mediaCredit: iconHit.mediaCredit,
-            };
+            resolved = { mediaUrl: iconHit.mediaUrl, mediaKind: iconHit.mediaKind, mediaCredit: iconHit.mediaCredit };
+          } else {
+            resolved = await searchOpenverseVisual(query, true);
           }
         }
 

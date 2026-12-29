@@ -1095,7 +1095,20 @@ export function StudioComposer({
       }
 
       const direction=await loadDirection(plan.creative?.topic??'general',activeText||plan.motionWords?.map(v=>v.word).join(' ')||plan.captions.map(c=>c.text).join(' '));
-      if(direction) plan={...plan,...direction};
+      const hasAiBeats = plan.scenes.some((s) => Boolean(s.beats?.length));
+      if (direction) {
+        if (hasAiBeats) {
+          // Preserve OpenAI scenes, characters, Iconify/Openverse graphics, and animated illustrations.
+          // Only borrow accent/music preferences from legacy direction rules.
+          plan = {
+            ...plan,
+            direction: direction.direction ?? plan.direction,
+            musicMood: direction.musicMood ?? plan.musicMood,
+          };
+        } else {
+          plan = { ...plan, ...direction };
+        }
+      }
       setResultPlan(plan);
       setResultVoiceBuffer(voiceBuf);
 
