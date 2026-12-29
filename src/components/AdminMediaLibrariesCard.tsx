@@ -10,6 +10,7 @@ interface MediaStatusResponse {
   ok: boolean;
   iconifyEnabled: boolean;
   dicebearEnabled: boolean;
+  openverseEnabled: boolean;
   pixabayConfigured: boolean;
   pixabaySource: 'admin' | 'env' | 'none';
 }
@@ -120,30 +121,23 @@ export function AdminMediaLibrariesCard({ pinToken }: AdminMediaLibrariesCardPro
           <p className="text-xs text-[#4B5563]">9 commercial-safe cartoon styles generated locally.</p>
         </div>
 
-        <div
-          className={`rounded-xl border p-3 space-y-1 ${
-            status?.pixabayConfigured
-              ? 'border-emerald-200 bg-emerald-50/70'
-              : 'border-amber-200 bg-amber-50/70'
-          }`}
-        >
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-1">
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-bold text-[#141624] flex items-center gap-1.5">
-              <ImageIcon className="h-3.5 w-3.5 text-[#3730A3]" />
-              Pixabay API
+              <ImageIcon className="h-3.5 w-3.5 text-emerald-700" />
+              Openverse
             </span>
-            {status?.pixabayConfigured ? (
-              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-            ) : (
-              <span className="text-[11px] font-semibold text-amber-800">Optional key</span>
-            )}
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
           </div>
-          <p className="text-xs text-[#4B5563]">
-            {status?.pixabayConfigured
-              ? `Connected (${status.pixabaySource === 'env' ? 'server env' : 'admin key'}).`
-              : 'Add a free key below for millions of illustrations.'}
-          </p>
+          <p className="text-xs text-[#4B5563]">800M+ free commercial illustrations &amp; photos. No key needed.</p>
         </div>
+      </div>
+
+      <div className="text-xs text-[#5C5962]">
+        <span className="font-semibold text-[#141624]">Optional bonus:</span>{' '}
+        {status?.pixabayConfigured
+          ? `Pixabay connected (${status.pixabaySource === 'env' ? 'server env' : 'admin key'}).`
+          : 'You can add a free Pixabay key later if needed — Openverse is already active without any key.'}
       </div>
 
       <form onSubmit={(e) => void handleSave(e)} className="flex flex-col sm:flex-row gap-2.5">

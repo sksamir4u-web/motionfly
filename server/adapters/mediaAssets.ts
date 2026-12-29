@@ -22,6 +22,7 @@ const ALLOWED_PROXY_HOSTS = new Set([
   'pixabay.com',
   'cdn.pixabay.com',
   'api.iconify.design',
+  'api.openverse.org',
 ]);
 
 // Fallback English visual queries mapped from built-in motif names
@@ -80,6 +81,7 @@ interface CacheEntry<T> {
 
 const iconifyCache = new Map<string, CacheEntry<ResolvedMediaAsset | null>>();
 const pixabayCache = new Map<string, CacheEntry<ResolvedMediaAsset | null>>();
+const openverseCache = new Map<string, CacheEntry<ResolvedMediaAsset | null>>();
 
 export interface ResolvedMediaAsset {
   mediaUrl: string;
@@ -103,6 +105,7 @@ export function getMediaAssetsStatus() {
   return {
     iconifyEnabled: true,
     dicebearEnabled: true,
+    openverseEnabled: true,
     pixabayConfigured: Boolean(getEffectivePixabayKey()),
     pixabaySource: runtimePixabayKey
       ? 'admin'
@@ -371,9 +374,61 @@ export async function searchPixabayVisual(
   return null;
 }
 
+export async function searchOpenverseVisual(
+  rawQuery: string,
+  preferIllustration = true
+): Promise<ResolvedMediaAsset | null> {
+  const q = cleanQuery(rawQuery);
+  if (!q || q.length < 2) return null;
+
+  const cacheKey = `${preferIllustration ? 'illu' : 'any'}:${q}`;
+  const cached = getCached(openverseCache, cacheKey);
+  if (cached.hit) return cached.value;
+
+  const attempts = preferIllustration
+    ? ['&category=illustration', '']
+    : [''];
+
+  for (const extra of attempts) {
+    try {
+      const apiUrl =
+        `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}` +
+        `&license_type=commercial&page_size=5${extra}`;
+      const res = await fetchWithTimeout(apiUrl, 4500);
+      if (!res.ok) continue;
+
+      const data = (await res.json()) as {
+        results?: Array<{ id?: string; thumbnail?: string; source?: string }>;
+      };
+      const hit = Array.isArray(data.results)
+        ? data.results.find(
+            (r) =>
+              typeof r.thumbnail === 'string' &&
+              r.thumbnail.startsWith('https://api.openverse.org/v1/images/') &&
+              isAllowedProxyUrl(r.thumbnail)
+          )
+        : undefined;
+      if (!hit?.thumbnail) continue;
+
+      const asset: ResolvedMediaAsset = {
+        mediaUrl: `/api/assets/proxy?url=${encodeURIComponent(hit.thumbnail)}`,
+        mediaKind: extra.includes('illustration') ? 'illustration' : 'photo',
+        mediaCredit: 'Openverse',
+      };
+      setCached(openverseCache, cacheKey, asset);
+      return asset;
+    } catch {
+      continue;
+    }
+  }
+
+  setCached(openverseCache, cacheKey, null);
+  return null;
+}
+
 /**
- * Enriches every beat in a generated ScenePlan with free Iconify color graphics
- * and (when configured) Pixabay illustrations/vectors/photos chosen by OpenAI.
+ * Enriches every beat in a generated ScenePlan with free Iconify color graphics,
+ * zero-key Openverse illustrations/photos, and (when configured) Pixabay visuals.
  */
 export async function resolvePlanMediaAssets(plan: ScenePlan): Promise<ScenePlan> {
   const hasPixabay = Boolean(getEffectivePixabayKey());
@@ -402,8 +457,14 @@ export async function resolvePlanMediaAssets(plan: ScenePlan): Promise<ScenePlan
       const job = (async () => {
         let resolved: ResolvedMediaAsset | null = null;
 
-        if (beat.visualSource === 'pixabay' && hasPixabay) {
-          resolved = await searchPixabayVisual(query, 'illustration');
+        if (beat.visualSource === 'pixabay') {
+          if (hasPixabay) {
+            resolved = await searchPixabayVisual(query, 'illustration');
+          }
+          // Automatically fall back to zero-key Openverse when Pixabay isn't configured or misses
+          if (!resolved) {
+            resolved = await searchOpenverseVisual(query, true);
+          }
         }
         if (!resolved && beat.visualSource !== 'builtin') {
           const iconHit = await searchIconifyGraphic(query, usedIcons);
@@ -416,8 +477,9 @@ export async function resolvePlanMediaAssets(plan: ScenePlan): Promise<ScenePlan
             };
           }
         }
-        if (!resolved && hasPixabay && beat.visualSource !== 'builtin') {
-          resolved = await searchPixabayVisual(query, 'illustration');
+        if (!resolved && beat.visualSource !== 'builtin') {
+          if (hasPixabay) resolved = await searchPixabayVisual(query, 'illustration');
+          if (!resolved) resolved = await searchOpenverseVisual(query, true);
         }
         // Fallback: if OpenAI marked 'builtin' with a query, enrich only when no built-in illustration exists
         if (!resolved && !beat.illustration) {
