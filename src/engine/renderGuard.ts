@@ -29,7 +29,10 @@ export async function guardedExport<T>(
         control.signal.addEventListener('abort',()=>reject(control.signal.reason),{once:true});
         timer = setInterval(()=>{
           const now = performance.now();
-          if (now-last > (fraction < 0 ? 15000 : 8000) || now-started > duration+25000)
+          // The optional AAC worker has a 30s deadline. Give it time to return the original on timeout.
+          const finishing = !recovery && fraction >= .96;
+          const idleLimit = finishing ? 35000 : fraction < 0 ? 15000 : 8000;
+          if (now-last > idleLimit || now-started > duration+25000+(finishing ? 35000 : 0))
             control.abort(new Error('Video rendering stalled. Keep this tab open and retry.'));
         },500);
       });
