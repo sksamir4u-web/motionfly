@@ -1,3 +1,4 @@
+import {compatibleAudio} from '../shared/aac';
 import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import { startProceduralAudioMix } from './audioMix.ts';
 import type { ScenePlan } from '../shared/sceneSchema.ts';
@@ -326,7 +327,7 @@ export async function encodeMp4Offline(params: {
       throw new Error('Encoded MP4 buffer was empty.');
     }
 
-    const blob = new Blob([buffer], { type: 'video/mp4' });
+    const blob = await compatibleAudio(new Blob([buffer], { type: 'video/mp4' }), audioConfig.codec, signal);
     const exactDurationMs = Math.round((totalFrames / fps) * 1000);
     onProgress?.(1, 'checking_video');
     return {

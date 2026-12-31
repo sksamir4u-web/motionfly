@@ -20,3 +20,11 @@ test('Projected camera is stable when seeking and varies across frames',()=>{
   for(const time of [25,500,25])tiltStage(ctx,time,.4,1);
   assert.deepEqual(frames[0],frames[2]);assert.notDeepEqual(frames[0],frames[1]);assert.ok(frames.flat().every(Number.isFinite));
 });
+
+test('a voice on the right channel drives the camera',()=>{
+  const silence=new Float32Array(24000),voice=silence.slice();
+  voice.fill(.65,8000,14000);
+  const levels=speechFrames({duration:1,sampleRate:24000,numberOfChannels:2,getChannelData:i=>i?voice:silence});
+  assert.ok(levels[15]>.7);
+  assert.equal(levels[0],0);
+});
