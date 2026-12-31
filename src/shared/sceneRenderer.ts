@@ -1,3 +1,4 @@
+import {tiltStage} from './perspective.ts';
 import {paintStyle} from './stylePaint.ts';
 import {shot,arrive,decorate,references} from './director.ts';
 import {propAt,paintProp} from './props.ts';
@@ -2017,6 +2018,7 @@ export function renderFrame(
     ctx.scale(zoom,zoom);
     decorate(ctx,move.stage,age,dark?hot:moodAccent);
     arrive(ctx,move.entry,hero?elapsed:age,move.duration);
+    tiltStage(ctx,age,voiceEnergy,side);
     drawBurstSparks();
 
     if(motionMode===2){

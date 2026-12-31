@@ -76,6 +76,12 @@ async function findSupportedAudioConfig(
       }
     }
   }
+  // Preserve frame-by-frame rendering when H.264 is available without AAC.
+  const opus={codec:'opus',sampleRate:48000,numberOfChannels:2,bitrate:160000};
+  try{
+    if(typeof MediaSource!=='undefined' && MediaSource.isTypeSupported('audio/mp4; codecs="opus"') &&
+      (await AudioEncoder.isConfigSupported(opus)).supported)return opus;
+  }catch{ /* Fall back to MediaRecorder. */ }
   return null;
 }
 
@@ -176,7 +182,7 @@ export async function encodeMp4Offline(params: {
       frameRate: fps,
     },
     audio: {
-      codec: 'aac',
+      codec: audioConfig.codec==='opus'?'opus':'aac',
       numberOfChannels: audioConfig.numberOfChannels,
       sampleRate: audioConfig.sampleRate,
     },
