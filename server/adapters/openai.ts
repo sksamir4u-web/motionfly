@@ -1,3 +1,4 @@
+import {speechWords} from '../../src/shared/timing.ts';
 import {characters,poses} from '../../src/shared/actors.ts';
 import {briefFields,readBrief,type Brief} from '../creative.ts';
 import {speechPhrases, type Direction} from '../speechDirector.ts';
@@ -907,18 +908,7 @@ export async function transcribeAudioWithOpenAI(
       };
     }
 
-    const words: WordTimestamp[] = [];
-    if (Array.isArray(data.words) && data.words.length > 0) {
-      for (const w of data.words) {
-        const text = w.word?.trim();
-        if (!text || typeof w.start !== 'number' || typeof w.end !== 'number') continue;
-        words.push({
-          word: text.slice(0, 48),
-          startMs: Math.max(0, Math.round(w.start * 1000)),
-          endMs: Math.max(Math.round(w.start * 1000) + 60, Math.round(w.end * 1000)),
-        });
-      }
-    }
+    const words=speechWords(data.words,typeof data.duration==='number' && data.duration>0?Math.round(data.duration*1000):40000);
 
     const durationMs =
       typeof data.duration === 'number' && data.duration > 0
